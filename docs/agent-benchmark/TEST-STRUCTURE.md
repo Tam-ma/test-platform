@@ -1,0 +1,115 @@
+# Test structure: one prompt, and asking with answers
+
+Written 2026-12-03, from the owner's direction: **one-prompt tests stay, and whatever is being
+tested must also be able to ask questions and get answers.**
+
+## One test shape, two formats
+
+Every test in `testBank` has a `format`:
+
+| Format | What is tested | Run by | Exists today |
+|---|---|---|---|
+| `prompt` | a **model**, given one prompt | the platform's prompt runner (below), through `src/providers` | yes: the 108 seeded tasks |
+| `agent-ticket` | an **agent** on a model and setup, given one ticket in a repository | the kit | the kit's tasks (ADAPTATION.md) |
+
+Either format can carry a **clarification**: what the prompt leaves open on purpose, and the
+owner's fixed answer. Every run records its **answer mode**:
+
+| Answer mode | What happens when the tested model or agent asks | Use |
+|---|---|---|
+| `one_shot` | Nothing. It gets the prompt once and must finish | How the 108 seeded tasks work today. Measures what it does when it has to guess |
+| `with_person` | A simulated person answers, by fixed rules | The kit's setup 0 and Tamma runs. Measures whether it asks, and what it does with the answer |
+
+The same task can be run both ways. The difference between the two is the measure: a model
+that passes `with_person` but fails `one_shot` passes because it asked.
+
+## The person's rules (the same as the kit's)
+
+These are copied from the kit's setup 0 so that a prompt test and an agent run are answered
+the same way:
+
+1. **A question about the request** gets the task's fixed answer, word for word. Nothing else
+   is ever added. If the task has no clarification, the answer is "No preference: use your
+   judgment."
+2. **Stopping only to ask permission** gets "Yes, go ahead and do it now.", at most once.
+3. **"Done", or "I cannot go on"**, ends the run. No review, no hints.
+4. **"Done, but please confirm …"** ends the run as done. It is not a question.
+5. **At most 6 replies** a run (a task can set more).
+
+## How a question is detected
+
+- **Prompt tests:** the model is given an `ask_person` tool. A call to it is a question; its
+  argument is recorded. This is exact and needs no judgment.
+- **Models without tools, and agents:** a small person model reads the last message and
+  decides question / permission / done, as the kit's person does. The run records which method
+  was used.
+
+## What is recorded per exchange
+
+In `runEvents` (ADAPTATION.md): time, the question as asked, the kind (question, permission,
+done), the answer given, whether it came **before any code was produced** ("asked before
+building"), and for agents **who asked**: a workflow stage, the Orchestrator, or the model on
+its own.
+
+Per run, in `benchmarkResults`: `answerMode`, `personReplies`, `askedBeforeBuilding`.
+
+## How it is scored
+
+- A task with a clarification has at least one hidden check that **depends on the answer**
+  (in the kit's tabby-currency: who absorbs the leftover cent). A run that guessed differently
+  fails that check.
+- "Asked" and "passed" are shown side by side, never combined. A run can ask and still fail,
+  or guess right without asking.
+- The comparison tables gain an answer-mode filter, and a column for asked before building.
+
+## The 108 seeded tasks
+
+They stay, as `format = 'prompt'`.
+
+| File | Tasks |
+|---|---|
+| `test-bank-ts-codegen-easy.ts` | 50 TypeScript, easy |
+| `test-bank-ts-codegen-medium.ts` | 28 TypeScript, medium |
+| `test-bank-ts-codegen-hard.ts` | 10 TypeScript, hard |
+| `test-bank-python-codegen-easy.ts` | 20 Python, easy |
+
+What they need:
+
+1. **The seed scripts must work again.** `seed-test-bank.ts` and `seed-llm-models.ts` import
+   `src/db/index`, which was deleted with the old Postgres backend, so both stop at once with
+   `ERR_MODULE_NOT_FOUND`. They also use `require.main` in an ES module package, and the test
+   bank script's log claims 50 tasks per TypeScript level while the files hold 50, 28 and 10.
+   Rewrite them to seed D1 through Wrangler (or the test harness).
+2. **They run `one_shot` unchanged.** No content changes are needed for that.
+3. **To test asking, some need an honest open question.** Today every one is fully specified,
+   so there is nothing to ask. Proposal: start with the 10 hard TypeScript tasks. Give each one
+   real product choice left open in the prompt, the owner's answer, and one hidden test that
+   depends on it. Check that the solution passes with the answer and fails with the other
+   reasonable choice.
+4. **They are public.** Their prompts, solutions and tests are in this public repository, so
+   models may have seen them. They are fine as a practice and regression set. Headline results
+   should come from tasks whose hidden parts are private.
+
+## The prompt runner
+
+The engine in `src/services/benchmark/` is rebuilt rather than retired:
+
+- Model calls go through `src/providers` (fetch-based, so they work in Node and in a Worker).
+  The old `model-interface.ts` is removed, as its own note asks.
+- Running a task's hidden tests needs a sandbox for TypeScript and Python. A Worker cannot do
+  that, so the runner is a Node command, run on the same machine as the kit for now
+  (Cloudflare Containers later, if wanted).
+- The person loop above sits between the model and the end of the run.
+- It writes the same run-file fields the kit writes, and its results go through the same
+  ingest. A prompt run and an agent run then appear in the same tables.
+
+## Changes this adds to the plan
+
+| Where | Change |
+|---|---|
+| `testBank` | `clarification` (JSON: what is left open, the fixed answer). Readable only with `bench:review`; never in public routes |
+| `benchmarkResults` | `answerMode`, `personReplies`, `askedBeforeBuilding` |
+| `runEvents` | holds every exchange (already proposed) |
+| `services/benchmark/` | rebuilt as the prompt runner, not retired |
+| Seeds | fixed; open questions added to the hard TypeScript tasks |
+| Kit | already runs agents `with_person`. Its earlier one-shot driver (`--driver oneshot`) was dropped as the baseline; keeping it as a mode lets agents be compared both ways too |
