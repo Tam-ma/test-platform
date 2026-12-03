@@ -9,10 +9,12 @@
     "test:simple": "ts-node src/index.spec.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "wrangler d1 migrations apply aibaas --local",
-    "db:seed": "tsx src/db/seeds/seed-test-bank.ts",
-    "db:seed-models": "tsx src/db/seeds/seed-llm-models.ts",
+    "db:seed": "tsx src/db/seeds/write-seed.ts tasks && wrangler d1 execute aibaas --local --file .wrangler/seeds/tasks.sql",
+    "db:seed-models": "tsx src/db/seeds/write-seed.ts models && wrangler d1 execute aibaas --local --file .wrangler/seeds/models.sql",
     "benchmark": "tsx src/scripts/run-benchmark.ts",
-    "benchmark:example": "tsx src/scripts/run-benchmark.ts --model=claude-3-5-sonnet-20241022 --difficulty=easy --limit=5 --verbose"
+    "benchmark:example": "tsx src/scripts/run-benchmark.ts --model=claude-3-5-sonnet-20241022 --difficulty=easy --limit=5 --verbose",
+    "db:seed:local": "tsx src/db/seeds/write-seed.ts && wrangler d1 execute aibaas --local --file .wrangler/seeds/all.sql",
+    "db:seed:remote": "tsx src/db/seeds/write-seed.ts && wrangler d1 execute aibaas --remote --file .wrangler/seeds/all.sql"
   },
   "dependencies": {
     "@hono/zod-validator": "^0.7.4",
