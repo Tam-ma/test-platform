@@ -75,23 +75,23 @@ Written 2026-12-03. Source: `docs/epics.md` (dated 2025-11-03), `docs/PRD.md`,
 | 2.1 Provider abstraction | **Keep** | Built (PR #4). Not used to run agents (the kit does), but useful later for summaries or re-scoring inside the platform |
 | 2.2 Anthropic provider | **Keep** | Built in 2.1. Model ids in seeds and scripts are stale (`claude-3-5-sonnet-20241022`) |
 | 2.3 OpenAI provider | **Keep** | Built in 2.1 |
-| 2.4 Dynamic model discovery | **Change** | The kit decides which models run. Replace with a **catalog** of agents, agent versions, models and list prices, filled from ingested runs and the kit's `pricing.json` |
+| 2.4 Dynamic model discovery | **Change** | The kit decides which models run. Replace with a **catalog** of agents, agent versions, models and list prices, filled from ingested runs and the kit's `pricing.json`, refreshed from each vendor's `/models` list (UP-TO-DATE.md) |
 | 2.5 Additional providers | **Drop** | Google is already there. Add others only when a judge or feature needs one |
 
 ### Epic 3: Test Bank Management
 
 | Story | Verdict | Why |
 |---|---|---|
-| 3.1 Task repository schema | **Change** | Built for single prompts (PR #5). Keep it working as a separate "prompt" track, but agent tasks need their own table: task versions, tags, roles expected, calibration. Hidden parts stay out of the public repo |
+| 3.1 Task repository schema | **Change** | Built for single prompts (PR #5). Reshape `testBank` to also hold kit task versions (a `format` column, tags, roles expected, calibration; see ADAPTATION.md). Hidden parts stay out of the public repo |
 | 3.2 Task quality assurance | **Change** | The kit already does this (`verify.mjs`: untouched fails, reference passes, every bad variant fails; `verify-quality.mjs`; the calibration bar). The platform records the outcome per task version |
 | 3.3 Contamination prevention | **Change** | Becomes: hidden parts in a private repo, task versions by content hash, retire a task once it is published or passed 3 of 3 by the baseline |
-| 3.4 Initial test bank (3,150 tasks) | **Drop** | Tasks are authored and calibrated in the kit. There are 3 today and 2 big ones coming |
+| 3.4 Initial test bank (3,150 tasks) | **Change** | Drop the 3,150 target. Keep the 108 seeded one-prompt tasks, fix their seed scripts and add open questions to some (TEST-STRUCTURE.md). Agent tasks are authored in the kit |
 
 ### Epic 4: Benchmark Execution Engine
 
 | Story | Verdict | Why |
 |---|---|---|
-| 4.1 Task execution engine | **Drop** | The kit's runner is the engine, and it needs a Mac. Retire the scaffold in `src/services/benchmark/` |
+| 4.1 Task execution engine | **Change** | For agents, the kit is the engine (it needs a Mac). For one-prompt tests, rebuild `src/services/benchmark/` as a prompt runner on `src/providers`, with the ask-and-answer loop (TEST-STRUCTURE.md) |
 | 4.2 Automated scoring | **Change** | Scoring happens in the kit (`kit_checks`, quality checks). The platform stores and shows it, and recomputes only the aggregates |
 | 4.3 Result storage & time series | **Change** | The core of the new plan: D1 rows per run, raw JSON in R2. "Time series" becomes "per app version" |
 | 4.4 Orchestration & scheduling | **Drop** | Batches are started by hand on the Mac and share plan limits with other work |
@@ -106,7 +106,7 @@ Written 2026-12-03. Source: `docs/epics.md` (dated 2025-11-03), `docs/PRD.md`,
 | 5.1 Staff review interface | **Change** | Becomes "owner review of a run": read the diff, the verdicts and the video, settle a judge disagreement or a check dispute |
 | 5.2 Community voting | **Drop** | Unfair input to a controlled benchmark |
 | 5.3 AI self-review | **Drop** | Already measured differently: the agent's own "done" against the judges (false done) |
-| 5.4 Elite panel (8 judges) | **Change** | Store N verdicts per run with the kit's rubric (task done, tests pass, 1–5 per quality heading, reasons). Panel size is data, not 8. The model list is stale |
+| 5.4 Elite panel (8 judges) | **Change** | Store N verdicts per run with the kit's rubric (task done, tests pass, 1–5 per quality heading, reasons). Panel size is data, not 8. The 2025 model list is replaced by the kit's judges (UP-TO-DATE.md) |
 | 5.5 Score aggregation (40/25/20/7.5/7.5) | **Drop** | Conflicts with "quality is never folded into pass/fail". Replaced by agreement and false-done figures |
 | 5.5 Advanced analytics (second 5.5) | **Drop** | Duplicate number, no current need |
 | 5.6 Business intelligence dashboard | **Drop** | No current need |

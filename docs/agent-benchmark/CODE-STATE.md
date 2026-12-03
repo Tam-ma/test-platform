@@ -100,6 +100,11 @@ Cannot find module 'eslint-plugin-react-refresh'
 - **CLAUDE.md** lists four mounted routes; `src/index.ts` also mounts `/v1` and `/test-bank`.
 - **The benchmark engine** (`src/services/benchmark/`) and its script are Node-only and use old
   model ids (`claude-3-5-sonnet-20241022`). Not mounted in the Worker.
+- **The seed scripts do not run.** `npx tsx src/db/seeds/seed-test-bank.ts` stops at once:
+  `Error [ERR_MODULE_NOT_FOUND]: Cannot find module '…/src/db/index'`. `seed-llm-models.ts`
+  imports the same deleted module. Nothing in the repo can load the 108 seeded tasks or the
+  model catalog into D1 today.
+- **CI runs on Node 20**, which reached end of life in April 2026.
 
 None of these were changed in this PR. Fixes are proposed as Epic B0 in
 [PROPOSED-SHAPE.md](./PROPOSED-SHAPE.md).

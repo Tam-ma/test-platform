@@ -11,6 +11,9 @@ hidden checks, quality checks, two judges, time, cost and how often they needed 
 |---|---|
 | [EPIC-REVIEW.md](./EPIC-REVIEW.md) | For every existing epic and story: keep, change or drop, and why. Where the platform's model fits the agent benchmark and where it conflicts |
 | [PROPOSED-SHAPE.md](./PROPOSED-SHAPE.md) | The epics and stories the repo should have to host tasks, runners, results ingestion, comparison tables, videos and judge verdicts. What is reused and what is stale |
+| [ADAPTATION.md](./ADAPTATION.md) | How each existing table, route and piece of code is reshaped to hold the kit's runs |
+| [TEST-STRUCTURE.md](./TEST-STRUCTURE.md) | One-prompt tests stay; any test can also let the tested model or agent ask and get fixed answers |
+| [UP-TO-DATE.md](./UP-TO-DATE.md) | Current judges, model catalog, Node and dependency versions |
 | [CODE-STATE.md](./CODE-STATE.md) | Does it install, build and pass its tests today? The real output |
 
 ## In short
@@ -23,9 +26,16 @@ hidden checks, quality checks, two judges, time, cost and how often they needed 
 - **The platform should be the system of record and the viewer, not the runner.** Runs need a
   Mac (the Tamma Desktop window is driven through Accessibility and screen-recorded). The kit
   runs them and pushes its results JSON and videos to the platform.
-- **Reuse:** the Worker + D1 + Drizzle stack, organizations and roles, API keys (for the kit to
+- **Reuse by adapting:** the benchmark tables (`testBank`, `benchmarkRuns`, `benchmarkResults`,
+  `judgeReviews`, `staffReviews`, `llmModels`) are reshaped to hold the kit's tasks, batches, runs
+  and verdicts (ADAPTATION.md). Also the Worker + D1 + Drizzle stack, organizations and roles, API keys (for the kit to
   push results), the `/v1` API, the web shell, the test harness, and the judge-review idea.
-- **Drop or park:** the 3,150-task test bank, the in-Worker execution engine, community voting,
+- **One-prompt tests stay**, and every test gains an answer mode: `one_shot`, or `with_person`
+  where the tested model or agent can ask and gets the owner's fixed answer, by the kit's rules.
+  The 108 seeded tasks are kept; their seed scripts are broken and need fixing.
+- **Up to date:** the 2025 judge panel and the 2024 model catalog are replaced (the kit's two
+  judges, current Anthropic, OpenAI and Google ids); Node 20 and the major dependencies move on.
+- **Drop or park:** the 3,150-task target, running agents inside the Worker, community voting,
   self-review as a score, the fixed 8-model panel, the 40/25/20/7.5/7.5 blend, billing, SSO,
   real-time and Prometheus/Grafana.
 - **Code today:** the API installs, passes 69 of 69 tests and bundles for Workers. The web app

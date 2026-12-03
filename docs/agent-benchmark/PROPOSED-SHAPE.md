@@ -37,8 +37,9 @@ Written 2026-12-03. A proposal for the owner. Nothing here is built.
 | Provider layer (`src/providers/`) | later | Not needed to ingest. Useful for summaries or re-scoring later |
 | `judgeReviews`, `staffReviews` idea | shape only | New tables keyed to agent runs, with the kit's rubric |
 | Web shell, React Query, Recharts, `api-client.ts` | yes, after the web build is fixed (B0) | |
-| `testBank`, `benchmarkRuns`, `benchmarkResults`, test-bank routes | keep as the "prompt track", frozen | Not deleted: they work and are tested. Not extended |
-| `src/services/benchmark/`, `src/scripts/run-benchmark.ts`, seeds with old model ids | stale | Retire in B0 |
+| `testBank`, `benchmarkRuns`, `benchmarkResults`, `judgeReviews`, `staffReviews`, `llmModels`, test-bank routes | yes, **reshaped** | See [ADAPTATION.md](./ADAPTATION.md): tasks, batches, runs, verdicts, owner reviews and models go into these tables |
+| `src/services/benchmark/`, `src/scripts/run-benchmark.ts` | rebuilt | Becomes the prompt runner with the ask-and-answer loop (TEST-STRUCTURE.md) |
+| Seeds: 108 prompt tasks, the model catalog | yes, fixed | The scripts are broken today; the model list is from 2024 (UP-TO-DATE.md) |
 | 8-judge panel, 40/25/20/7.5/7.5 blend, community and self-review scores | stale | See EPIC-REVIEW.md |
 | `src/pages/`, `src/App.tsx`, `src/main.tsx`, Vite config in `packages/web` | stale | They break the Next.js build (CODE-STATE.md) |
 
@@ -56,16 +57,19 @@ old numbering.
 | B0.3 Web in CI | Add the web job (type-check, jest, build) to `ci.yml` | CI fails on a broken web build |
 | B0.4 Dependencies | Merge or close the open Dependabot PRs; clear the critical and high `npm audit` findings | Audit shows no critical |
 | B0.5 Passwords | PBKDF2 (WebCrypto) with a per-user salt; rehash on next login | Old hashes still log in once, then are upgraded |
-| B0.6 Retire stale code and docs | Remove `src/services/benchmark/` and its script, move stale docs to `docs/archive/`, fix `config.yaml`, update CLAUDE.md (it misses the `/v1` and `/test-bank` mounts) and `sprint-status.yaml` | CLAUDE.md matches the code |
+| B0.6 Retire stale docs | Move stale docs to `docs/archive/`, fix `config.yaml`, update CLAUDE.md (it misses the `/v1` and `/test-bank` mounts) and `sprint-status.yaml` | CLAUDE.md matches the code |
 
 ### B1. The agent-benchmark data model
 
+B1 reshapes the existing tables rather than adding parallel ones. The column-by-column mapping
+is in [ADAPTATION.md](./ADAPTATION.md); the stories below say what each part must hold.
+
 | Story | What | Done when |
 |---|---|---|
-| B1.1 Catalog tables | `agents` (tamma-desktop, claude-code, codex, antigravity), `agent_versions` (version, build checksum), `models` (id, vendor, list price), `setups` (id, label, playbook: none/lite/full, jev: off/full/abstract) | Seeded from the kit's `setups.json` and `pricing.json` |
-| B1.2 Task tables | `bench_tasks` (slug, title, kind, tags: bugs, debugging, designs, open questions, workers), `bench_task_versions` (content hash, `roles_expected`, calibration result, status: active/dropped/retired). **No hidden content** | A task version can be looked up by hash |
-| B1.3 Batch and run tables | `bench_batches` (kit commit, ranking id, app version, policy hash, dry or real, published), `agent_runs` (run id, batch, task version, agent version, setup, orchestrator model, run index, outcome, end reason, said done, kit checks pass, wall time, turns, tokens, cost estimate and whether partial, times the person was needed, distinct roles, `single_role_run`, driver) | Org-scoped like `apiKeys`; dry and real batches can never be mixed in one query |
-| B1.4 Run detail tables | `run_roles` (role, model, turns, tokens, time, cost), `run_checks` (name, kind: acceptance/test/lint/guard/quality, pass), `run_quality` (heading, kit result), `run_interruptions` (kind, at), `run_questions` (at, text summary, **asked by**: workflow stage / orchestrator / model on its own, stage name, answered with the clarification) | Every number in `summary.csv` can be computed from these rows |
+| B1.1 Catalog | `llmModels` reshaped (nullable endpoint and limits, current models); agent and setup recorded on each run (`modelProvider` = agent, `agentVersion`, `setupId`, `setupLabel`) | Seeded from the kit's `setups.json` and `pricing.json` |
+| B1.2 Tasks | `testBank` reshaped: `format`, `slug`, `version` (content hash), `status`, tags, roles expected, calibration, `clarification`; `solution`/`testSuite` nullable. **No hidden kit content** | A kit task version can be looked up by hash; the 108 prompt tasks still pass their tests |
+| B1.3 Batches and runs | `benchmarkRuns` reshaped into batches (org, kit commit, ranking id, app version, dry or real, published); `benchmarkResults` reshaped into runs (run key, outcome, said done, kit checks, wall time, turns, tokens, cost and whether partial, times the person was needed, roles, `single_role_run`, answer mode) | Org-scoped like `apiKeys`; dry and real batches can never be mixed in one query |
+| B1.4 Run detail | New: `runRoleUsage`, `runChecks`, `runEvents` (every question and interruption, with **who asked**), `runMedia` | Every number in `summary.csv` can be computed from these rows |
 
 ### B2. Results ingestion from the kit's JSON
 
@@ -124,13 +128,33 @@ old numbering.
 | B7.1 Publish a batch | The owner marks a batch public; only its table, run pages and reviewed videos become visible without login. Raw JSON stays private | An unpublished batch returns 404 to the public |
 | B7.2 Public page | A read-only page per published batch: the side-by-side tables and a short method note | |
 
+### B8. One-prompt tests with ask-and-answer (TEST-STRUCTURE.md)
+
+| Story | What | Done when |
+|---|---|---|
+| B8.1 Seeds work | Rewrite `seed-test-bank.ts` and `seed-llm-models.ts` for D1; current models | All 108 tasks and the new catalog seed into a local D1 |
+| B8.2 Clarification and answer mode | `testBank.clarification`, run `answerMode` / `personReplies` / `askedBeforeBuilding` | Migration and service tests green |
+| B8.3 Prompt runner | Rebuild `services/benchmark/` on `src/providers` as a Node command: `ask_person` tool, the person's rules, hidden tests in a sandbox, kit-shaped output | One seeded task runs both `one_shot` and `with_person` |
+| B8.4 Open questions in the hard tasks | Give the 10 hard TypeScript tasks one honest open question, the owner's answer and a dependent hidden test | Solution passes with the answer, fails with the other choice |
+| B8.5 Judges as data | Judges table, rubric version, same-vendor flag; the kit's two judges by default (UP-TO-DATE.md) | The 2025 panel is gone from code and docs |
+
+### B9. Up to date (UP-TO-DATE.md)
+
+| Story | What | Done when |
+|---|---|---|
+| B9.1 Node and Workers | CI on Node 24/26, current `compatibility_date` | CI green |
+| B9.2 Minor updates | API and web minors, Dependabot PRs closed or merged | Audit shows no critical |
+| B9.3 Majors, one at a time | Next 16, ESLint 10, Tailwind 4, TypeScript 7, Jest 30, Recharts 3 | Build, tests and lint green after each |
+| B9.4 Catalog refresh | A script that reads each vendor's `/models` and flags gone ids | Run once, catalog current |
+
 ## Order and size
 
-B0 first (about 6 small stories). Then B1 → B2 → B3 gives a working, private results site from
-the kit's existing JSON. B5 and B4 follow. B6 depends on the owner's decision. B7 last.
+B0 first (about 6 small stories), then B9.1–B9.2. Then B1 → B2 → B3 gives a working, private results site from
+the kit's existing JSON. B5 and B4 follow. B6 depends on the owner's decision. B8 can run beside B2–B3: it shares the tables. B9.3 when
+the rest is stable. B7 last.
 
 ## What this does not cover
 
-- Running agents from the platform, scheduling, or letting other users run benchmarks.
-- The prompt track (`testBank`). It stays as it is until the owner decides its future.
+- Running agents from the platform, scheduling, or letting other users run benchmarks. (The
+  platform's own prompt runner runs one-prompt tests only; TEST-STRUCTURE.md.)
 - Changes to the kit itself, except the two kit-side gaps named in B6.4 and B6.5.
