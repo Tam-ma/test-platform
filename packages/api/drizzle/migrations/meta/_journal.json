@@ -29,6 +29,13 @@
       "when": 1781642707143,
       "tag": "0003_loose_menace",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796305816614,
+      "tag": "0004_bench_tables",
+      "breakpoints": true
     }
   ]
 }

@@ -213,10 +213,12 @@ export class ModelConfigService {
       throw new Error(`Model not found: ${data.modelId}`)
     }
 
-    // Calculate costs in micro-dollars
-    const inputCostUsd = Math.round((data.inputTokens / 1_000_000) * model.inputPricePer1M)
-    const outputCostUsd = Math.round((data.outputTokens / 1_000_000) * model.outputPricePer1M)
-    const totalCostUsd = inputCostUsd + outputCostUsd
+    // Calculate costs in micro-dollars (null when the model's price is unknown)
+    const { inputCostUsd, outputCostUsd, totalCostUsd } = calculateCost(
+      model,
+      data.inputTokens,
+      data.outputTokens
+    )
 
     const usageRecord: InsertModelUsage = {
       id: nanoid(),
@@ -379,7 +381,8 @@ export class ModelConfigService {
       .from(modelUsage)
       .where(and(eq(modelUsage.userModelConfigId, configId), sql`${modelUsage.timestamp} >= ${startOfMonth}`))
 
-    const currentMonthCostUsd = monthUsage.reduce((sum, u) => sum + u.totalCostUsd, 0)
+    // Usage of a model with no known price has no cost and is not counted against the budget.
+    const currentMonthCostUsd = monthUsage.reduce((sum, u) => sum + (u.totalCostUsd ?? 0), 0)
 
     // Calculate today's usage
     const startOfDay = new Date()
@@ -414,10 +417,14 @@ export function calculateCost(
   inputTokens: number,
   outputTokens: number
 ): {
-  inputCostUsd: number
-  outputCostUsd: number
-  totalCostUsd: number
+  inputCostUsd: number | null
+  outputCostUsd: number | null
+  totalCostUsd: number | null
 } {
+  // An unknown price gives an unknown cost, never zero.
+  if (model.inputPricePer1M == null || model.outputPricePer1M == null) {
+    return { inputCostUsd: null, outputCostUsd: null, totalCostUsd: null }
+  }
   const inputCostUsd = Math.round((inputTokens / 1_000_000) * model.inputPricePer1M)
   const outputCostUsd = Math.round((outputTokens / 1_000_000) * model.outputPricePer1M)
   const totalCostUsd = inputCostUsd + outputCostUsd
@@ -428,7 +435,8 @@ export function calculateCost(
 /**
  * Format micro-dollars to USD string
  */
-export function formatCost(microDollars: number): string {
+export function formatCost(microDollars: number | null): string {
+  if (microDollars == null) return 'unknown'
   const dollars = microDollars / 1_000_000
   return `$${dollars.toFixed(6)}`
 }
