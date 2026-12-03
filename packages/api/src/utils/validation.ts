@@ -188,6 +188,9 @@ export function validateScopes(scopes: string[]): { valid: boolean; error?: stri
     'delete:api_keys',
     'read:profile',
     'write:profile',
+    'bench:tasks',
+    'bench:ingest',
+    'bench:read',
     'admin:all'
   ]
 
