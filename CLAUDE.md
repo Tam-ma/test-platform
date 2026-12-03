@@ -51,7 +51,7 @@ npm test             # jest + RTL  (single: npx jest -t "renders")
 ### API (`packages/api`)
 - Entry `src/index.ts`: one root Hono `app`. A global middleware builds the Drizzle client per request (`drizzle(c.env.DB, { schema })`) onto `c.get('db')`. Routes mounted: `/auth`, `/api-keys`, `/models`, `/organizations`.
 - `Env` bindings: `DB` (D1), `KV`, `JWT_SECRET`, `RESEND_API_KEY?`, `ENVIRONMENT` (`wrangler.jsonc`).
-- Layers are `routes/ → services/ → db/schema.ts` (no controllers layer). Auth is JWT via `@tsndr/cloudflare-worker-jwt` (`utils/jwt.ts`); passwords are SHA-256 in `utils/crypto.ts`. Email via Resend (`email.service.ts`; needs `RESEND_API_KEY` — a missing key disables sending, it is never hardcoded).
+- Layers are `routes/ → services/ → db/schema.ts` (no controllers layer). Auth is JWT via `@tsndr/cloudflare-worker-jwt` (`utils/jwt.ts`); passwords are PBKDF2-HMAC-SHA-256 (with legacy SHA-256 upgrade on login) in `utils/crypto.ts`. Email via Resend (`email.service.ts`; needs `RESEND_API_KEY` — a missing key disables sending, it is never hardcoded).
 
 ### Multi-tenancy + RBAC (the model everything hangs off)
 - **Every user belongs to ≥1 organization.** Registration auto-creates a personal org (owner membership). The access token carries `activeOrgId`; `POST /organizations/switch` re-mints it.
