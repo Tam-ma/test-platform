@@ -7,6 +7,7 @@
     "cf-typegen": "wrangler types --env-interface CloudflareBindings",
     "test": "vitest",
     "test:simple": "ts-node src/index.spec.ts",
+    "type-check": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "wrangler d1 migrations apply aibaas --local",
     "db:seed": "tsx src/db/seeds/write-seed.ts tasks && wrangler d1 execute aibaas --local --file .wrangler/seeds/tasks.sql",
@@ -32,12 +33,14 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261202.1",
     "@types/bcryptjs": "^2.4.6",
     "@types/better-sqlite3": "^7.6.13",
     "better-sqlite3": "^13.2.0",
     "dotenv": "^17.2.3",
     "drizzle-kit": "^0.31.11",
     "tsx": "^4.20.6",
+    "typescript": "^6.0.3",
     "vitest": "^4.1.12",
     "wrangler": "^4.170.0"
   },
