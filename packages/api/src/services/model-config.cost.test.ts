@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { calculateCost, formatCost } from './model-config.service'
-import type { SelectLLMModel } from '../db/schema'
+import type { LLMModel } from '../db/schema'
 
 const model = (input: number | null, output: number | null) =>
-  ({ inputPricePer1M: input, outputPricePer1M: output }) as SelectLLMModel
+  ({ inputPricePer1M: input, outputPricePer1M: output }) as LLMModel
 
 describe('cost of a request', () => {
   it('uses the list price in micro-dollars per 1M tokens', () => {
