@@ -1,4 +1,3 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import LoginPage from '@/app/login/page';
@@ -6,25 +5,25 @@ import { AuthProvider } from '@/contexts/AuthContext';
 import * as authService from '@/lib/services/auth.service';
 
 // Mock Next.js router
-const mockPush = vi.fn();
+const mockPush = jest.fn();
 const mockSearchParams = {
-  get: vi.fn(() => null),
+  get: jest.fn(() => null),
 };
 
-vi.mock('next/navigation', () => ({
+jest.mock('next/navigation', () => ({
   useRouter: () => ({
     push: mockPush,
   }),
   useSearchParams: () => mockSearchParams,
 }));
 
-vi.mock('@/lib/services/auth.service');
-vi.mock('@/lib/services/token.service');
+jest.mock('@/lib/services/auth.service');
+jest.mock('@/lib/services/token.service');
 
 describe('LoginPage', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(authService.authService.getSession).mockRejectedValue(new Error('Not authenticated'));
+    jest.clearAllMocks();
+    jest.mocked(authService.authService.getSession).mockRejectedValue(new Error('Not authenticated'));
   });
 
   it('should render login form', async () => {
@@ -134,7 +133,7 @@ describe('LoginPage', () => {
       },
     };
 
-    vi.mocked(authService.authService.login).mockResolvedValue(mockLoginResponse);
+    jest.mocked(authService.authService.login).mockResolvedValue(mockLoginResponse);
     
     render(
       <AuthProvider>
@@ -167,7 +166,7 @@ describe('LoginPage', () => {
   it('should display error message on login failure', async () => {
     const user = userEvent.setup();
     
-    vi.mocked(authService.authService.login).mockRejectedValue({
+    jest.mocked(authService.authService.login).mockRejectedValue({
       response: {
         status: 401,
         data: { message: 'Invalid email or password' },

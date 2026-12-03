@@ -113,7 +113,7 @@ export const AuthIndicator: React.FC = () => {
 
             <button
               onClick={() => {
-                router.push('/profile');
+                router.push('/change-password');
                 setShowDropdown(false);
               }}
               className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 flex items-center"
@@ -134,12 +134,12 @@ export const AuthIndicator: React.FC = () => {
                   d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"
                 />
               </svg>
-              My Profile
+              Change password
             </button>
 
             <button
               onClick={() => {
-                router.push('/settings');
+                router.push('/settings/api-keys');
                 setShowDropdown(false);
               }}
               className="w-full text-left px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 flex items-center"

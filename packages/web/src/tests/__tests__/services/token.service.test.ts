@@ -1,4 +1,3 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { tokenService } from '@/lib/services/token.service';
 
 describe('tokenService', () => {
@@ -116,19 +115,19 @@ describe('tokenService', () => {
 
   describe('scheduleTokenRefresh', () => {
     it('should schedule token refresh callback', async () => {
-      vi.useFakeTimers();
-      const callback = vi.fn().mockResolvedValue(undefined);
+      jest.useFakeTimers();
+      const callback = jest.fn().mockResolvedValue(undefined);
 
       tokenService.scheduleTokenRefresh(1000, callback); // 1000 seconds
 
       // Should refresh at 75% of lifetime (750 seconds)
-      vi.advanceTimersByTime(750000);
+      jest.advanceTimersByTime(750000);
 
-      await vi.runAllTimersAsync();
+      await jest.runAllTimersAsync();
 
       expect(callback).toHaveBeenCalledTimes(1);
 
-      vi.useRealTimers();
+      jest.useRealTimers();
     });
   });
 });

@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { APIKeysPage } from '@/pages/settings/APIKeysPage';
+import { APIKeysPage } from '@/components/settings/APIKeysPage';
 
 const createWrapper = () => {
   const queryClient = new QueryClient({

@@ -26,8 +26,8 @@ export default function VerifyEmailPage() {
   const [resendMessage, setResendMessage] = useState('');
   const [backgroundImage] = useState(() => backgroundImages[Math.floor(Math.random() * backgroundImages.length)]);
 
-  const token = searchParams.get('token');
-  const email = searchParams.get('email');
+  const token = searchParams?.get('token');
+  const email = searchParams?.get('email');
 
   useEffect(() => {
     if (token) {
