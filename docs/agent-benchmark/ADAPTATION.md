@@ -28,12 +28,17 @@ A row becomes one **version** of a kit task. The existing single-prompt rows sta
 | `tags` | what the ticket contains | open questions, bugs, debugging (e.g. workerd), designs |
 | `primaryRole`, `roleEvaluations` | **roles expected** | `roles_expected` |
 | `expectedMetrics` | **calibration** | setup 0 passes k of 3, time, cost |
-| `starterCode` | a pointer to the template (repo + commit), not the code | |
-| `solution`, `testSuite` | **nullable**; always empty for kit tasks | the reference and hidden checks are never stored (README.md, decision 1) |
+| `starterCode` | the template the agent starts from (a zip in private R2; the column holds its key and hash) | `template/` |
+| `solution` | the reference solution (zip in private R2, key and hash here) | `reference/` |
+| `testSuite` | the hidden checks: acceptance and quality (zip in private R2, key and hash here) | `acceptance/`, `quality/` |
+| — | **`badVariants`** (new): known-bad versions used to prove the checks work (zip in private R2) | `bad/`, `quality/bad/` |
 | — | **`checkCounts`** (new) | number of acceptance, regression and quality checks, so tables can say "26 checks" |
 
-PR #5 made `testSuite` required. For `format = 'prompt'` it stays required (validated in the
-service); the column itself becomes nullable.
+**The hidden parts live in the platform, the same way the 108 seeded tasks' solutions and tests
+already do:** in the test bank, behind the existing super-admin-only `/test-bank` routes, never
+in this repository. Big files go to a private R2 bucket; D1 keeps the key and hash. The kit
+fetches a task version from the platform when it runs it (an API key with `bench:tasks`), and
+checks the hash. `testSuite` stays required for both formats, as PR #5 made it.
 
 ### `benchmarkRuns` → a batch
 
@@ -113,9 +118,10 @@ Unchanged. They track the platform's own API use, not benchmark runs.
 
 | Code today | Change |
 |---|---|
-| `routes/test-bank.routes.ts`, `services/test-bank.service.ts`, `types/test-bank.types.ts` | Accept `format`; validate `solution`/`testSuite` only for `prompt`; list filters by format and status |
-| `routes/v1.routes.ts` | Add `/v1/bench`: ingest (API key with `bench:ingest`), batches, runs, comparison tables, export |
-| `auth/permissions.ts` | Add `bench:ingest`, `bench:read`, `bench:review`, `bench:publish` and give them to roles |
+| `routes/test-bank.routes.ts`, `services/test-bank.service.ts`, `types/test-bank.types.ts` | Accept `format`; for `agent-ticket`, `solution`/`testSuite` hold bundle keys; list filters by format and status |
+| `routes/test-bank.routes.ts` | Upload a kit task version with its bundles (super admin). The kit's `verify.mjs` result is recorded with it |
+| `routes/v1.routes.ts` | Add `/v1/bench`: task fetch for the kit (`bench:tasks`), ingest (`bench:ingest`), batches, runs, comparison tables, export |
+| `auth/permissions.ts` | Add `bench:tasks`, `bench:ingest`, `bench:read`, `bench:review`, `bench:publish` and give them to roles |
 | `services/benchmark/`, `scripts/run-benchmark.ts` | Rebuild as the prompt runner with the ask-and-answer loop (TEST-STRUCTURE.md). The kit runs the agents |
 | `db/seeds/seed-llm-models.ts`, `seed-test-bank.ts` | Fix (both import a deleted `src/db/index`). Current models and prices (UP-TO-DATE.md); the 108 seeded tasks stay as `format = 'prompt'` |
 | `web` dashboard | Batches, the side-by-side table, the run page. After the web build is fixed (B0.2) |

@@ -44,15 +44,14 @@ hidden checks, quality checks, two judges, time, cost and how often they needed 
 
 ## Decisions the owner needs to make
 
-1. **Where hidden task parts live.** This repo is public. Hidden acceptance checks, reference
-   solutions, known-bad variants, quality checks and the `clarification_answer` must not be
-   published, or the tasks are spoiled. Proposal: public parts here, hidden parts in a private
-   repository (see PROPOSED-SHAPE.md, Epic B6).
-2. **Whether the kit moves here** or stays in the Tamma repository and only pushes results.
-3. **What is public.** Proposal: everything private to the Tamma organization by default; the
+1. **Whether the kit's runner moves here** or stays in the Tamma repository. Either way it
+   reads tasks from the platform's test bank and pushes results back. (A kit task's hidden
+   parts, its checks, reference solution, known-bad variants and fixed answer, are stored in
+   the test bank like the seeded tasks' solutions and tests, not in any repository.)
+2. **What is public.** Proposal: everything private to the Tamma organization by default; the
    owner publishes a batch by hand.
-4. **The old plan.** Whether to mark epics 4.1, 4.6, 4.7, 5.2, 5.3, 8, 9 and 10 as dropped in
+3. **The old plan.** Whether to mark epics 4.1, 4.6, 4.7, 5.2, 5.3, 8, 9 and 10 as dropped in
    `docs/sprint-status.yaml`, and move stale design documents to `docs/archive/`.
-5. **The committed private key** (`packages/api/keys/private.pem`). Nothing in the code reads
+4. **The committed private key** (`packages/api/keys/private.pem`). Nothing in the code reads
    it. It should be removed and, if it was ever used anywhere, replaced. Removing it from the
    tree does not remove it from history.

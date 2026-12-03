@@ -82,9 +82,9 @@ Written 2026-12-03. Source: `docs/epics.md` (dated 2025-11-03), `docs/PRD.md`,
 
 | Story | Verdict | Why |
 |---|---|---|
-| 3.1 Task repository schema | **Change** | Built for single prompts (PR #5). Reshape `testBank` to also hold kit task versions (a `format` column, tags, roles expected, calibration; see ADAPTATION.md). Hidden parts stay out of the public repo |
+| 3.1 Task repository schema | **Change** | Built for single prompts (PR #5). Reshape `testBank` to also hold kit task versions (a `format` column, tags, roles expected, calibration; see ADAPTATION.md). Their hidden parts go in the existing `solution`/`testSuite` columns (as private R2 bundles), never in the repo |
 | 3.2 Task quality assurance | **Change** | The kit already does this (`verify.mjs`: untouched fails, reference passes, every bad variant fails; `verify-quality.mjs`; the calibration bar). The platform records the outcome per task version |
-| 3.3 Contamination prevention | **Change** | Becomes: hidden parts in a private repo, task versions by content hash, retire a task once it is published or passed 3 of 3 by the baseline |
+| 3.3 Contamination prevention | **Change** | Becomes: hidden parts only in the test bank (super admin, and the kit's API key), task versions by content hash, retire a task once it is published or passed 3 of 3 by the baseline |
 | 3.4 Initial test bank (3,150 tasks) | **Change** | Drop the 3,150 target. Keep the 108 seeded one-prompt tasks, fix their seed scripts and add open questions to some (TEST-STRUCTURE.md). Agent tasks are authored in the kit |
 
 ### Epic 4: Benchmark Execution Engine

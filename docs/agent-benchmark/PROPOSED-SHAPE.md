@@ -67,7 +67,7 @@ is in [ADAPTATION.md](./ADAPTATION.md); the stories below say what each part mus
 | Story | What | Done when |
 |---|---|---|
 | B1.1 Catalog | `llmModels` reshaped (nullable endpoint and limits, current models); agent and setup recorded on each run (`modelProvider` = agent, `agentVersion`, `setupId`, `setupLabel`) | Seeded from the kit's `setups.json` and `pricing.json` |
-| B1.2 Tasks | `testBank` reshaped: `format`, `slug`, `version` (content hash), `status`, tags, roles expected, calibration, `clarification`; `solution`/`testSuite` nullable. **No hidden kit content** | A kit task version can be looked up by hash; the 108 prompt tasks still pass their tests |
+| B1.2 Tasks | `testBank` reshaped: `format`, `slug`, `version` (content hash), `status`, tags, roles expected, calibration, `clarification`, `badVariants`. A kit task's hidden parts go in `starterCode`/`solution`/`testSuite`/`badVariants` as private R2 bundles, like the seeded tasks' solutions and tests | A kit task version can be looked up by hash; the 108 prompt tasks still pass their tests |
 | B1.3 Batches and runs | `benchmarkRuns` reshaped into batches (org, kit commit, ranking id, app version, dry or real, published); `benchmarkResults` reshaped into runs (run key, outcome, said done, kit checks, wall time, turns, tokens, cost and whether partial, times the person was needed, roles, `single_role_run`, answer mode) | Org-scoped like `apiKeys`; dry and real batches can never be mixed in one query |
 | B1.4 Run detail | New: `runRoleUsage`, `runChecks`, `runEvents` (every question and interruption, with **who asked**), `runMedia` | Every number in `summary.csv` can be computed from these rows |
 
@@ -115,8 +115,8 @@ is in [ADAPTATION.md](./ADAPTATION.md); the stories below say what each part mus
 
 | Story | What | Done when |
 |---|---|---|
-| B6.1 Where the kit lives (decision) | Option A: the kit stays in the Tamma repo and only pushes results. Option B: runner and public task parts move here under `kit/`; hidden parts (acceptance, quality, reference, bad variants, `clarification_answer`) go to a private repo the runner reads by path. Recommendation: **B**, once the current batches finish | The owner has chosen |
-| B6.2 Task registry | Register each task version with its public parts (ticket, STORY.md, demo screenshots once approved), tags, roles expected and calibration (setup 0 passes k of 3) | The three current tasks and the two big ones are listed |
+| B6.1 Kit reads tasks from the platform | `GET /v1/bench/tasks/:version` (API key with `bench:tasks`) returns the ticket and the bundles; the runner checks each hash. Whether the runner's code also moves here is the owner's call, after the current batches finish | A run uses a task fetched from the platform, not from local task folders |
+| B6.2 Task upload | A kit command uploads a task version to the test bank: ticket, STORY.md, template, reference, hidden checks, bad variants, fixed answer, tags, roles expected, and the `verify.mjs` result. Calibration (setup 0 passes k of 3) is computed from ingested runs | The current tasks are in the test bank and the kit runs them from there |
 | B6.3 Runner registry | Record runner version, driver (daemon, UI, plain agent with person) and kit commit per batch | Every run shows how it was driven |
 | B6.4 Plain-agent drivers | The kit has a driver for plain Claude Code with the person. Codex and Antigravity need the same driver, with the same person and rules | One run of each, ingested |
 | B6.5 Question attribution in the kit | The results need a per-question record of who asked (workflow stage, Orchestrator, model on its own). The kit's results files had no such field on 2026-12-03 | The field is in the run JSON and ingested by B1.4 |
@@ -150,7 +150,7 @@ is in [ADAPTATION.md](./ADAPTATION.md); the stories below say what each part mus
 ## Order and size
 
 B0 first (about 6 small stories), then B9.1–B9.2. Then B1 → B2 → B3 gives a working, private results site from
-the kit's existing JSON. B5 and B4 follow. B6 depends on the owner's decision. B8 can run beside B2–B3: it shares the tables. B9.3 when
+the kit's existing JSON. B5 and B4 follow. B6.1–6.2 come after B1. B8 can run beside B2–B3: it shares the tables. B9.3 when
 the rest is stable. B7 last.
 
 ## What this does not cover
