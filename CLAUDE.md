@@ -61,7 +61,7 @@ npm test             # jest + RTL  (single: npx jest -t "renders")
 
 ### Data model (`src/db/schema.ts`, Drizzle/SQLite)
 Tenancy/auth: `users` (incl. `systemRole`), `organizations`, `userOrganizations`, `verificationTokens`, `passwordResetTokens`, `apiKeys`, `apiKeyUsage`.
-Benchmarking: `testBank` → `benchmarkRuns` → `benchmarkResults`, scored across `staffReviews`/`userReviews`/`judgeReviews`. Models: `llmModels`, `userModelConfigs`, `modelUsage`. Plus `systemConfig`. Final score weights: **40% automated / 25% staff / 20% user / 7.5% self / 7.5% judge** (`docs/BENCHMARKING-METHODOLOGY.md`).
+Benchmarking: `testBank` → `benchmarkRuns` → `benchmarkResults`, scored across `staffReviews`/`userReviews`/`judgeReviews`. Reshaped to also hold the agent benchmark kit's runs (`testBank.format` = `prompt` | `agent-ticket`; a `benchmarkRuns` row is a batch, a `benchmarkResults` row one run), with run detail in `runRoleUsage`, `runChecks`, `runEvents`, `runMedia`, and the judge panel in `judges` (see `docs/agent-benchmark/ADAPTATION.md` once merged). Models: `llmModels`, `userModelConfigs`, `modelUsage`. Plus `systemConfig`. Final score weights: **40% automated / 25% staff / 20% user / 7.5% self / 7.5% judge** (`docs/BENCHMARKING-METHODOLOGY.md`).
 
 ### Benchmark engine (`src/services/benchmark/`)
 The core product domain, but still **scaffold**: real multi-provider model calls, yet Node/CLI-only (shells out, uses `fs`/`child_process`), not mounted as an HTTP route, and parts of scoring are stubbed. Don't assume it runs inside the Worker.
