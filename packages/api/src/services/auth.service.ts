@@ -17,6 +17,7 @@ import {
 import {
   hashPassword,
   verifyPassword,
+  needsPasswordRehash,
   generateToken,
   generateId,
 } from '../utils/crypto'
@@ -219,6 +220,18 @@ export class AuthService {
     const isValidPassword = await verifyPassword(password, user.passwordHash)
     if (!isValidPassword) {
       throw new Error('Invalid email or password')
+    }
+
+    // Transparently upgrade legacy SHA-256 (or weaker PBKDF2) hashes on login
+    if (needsPasswordRehash(user.passwordHash)) {
+      const upgradedHash = await hashPassword(password)
+      await this.db
+        .update(users)
+        .set({
+          passwordHash: upgradedHash,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, user.id))
     }
 
     // Note: We allow login even if email is not verified

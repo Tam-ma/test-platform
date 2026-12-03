@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer } from 'drizzle-orm/sqlite-core'
+import { sqliteTable, text, integer, index, uniqueIndex } from 'drizzle-orm/sqlite-core'
 import { sql } from 'drizzle-orm'
 
 /**
@@ -134,7 +134,19 @@ export type InsertAPIKeyUsage = typeof apiKeyUsage.$inferInsert
  * Test Bank table - Pre-built tasks with ground truth solutions
  */
 export const testBank = sqliteTable('test_bank', {
-  id: text('id').primaryKey(),
+  id: text('id').primaryKey(), // kit tasks: '<slug>@<version>'
+
+  // What kind of test this is (docs/agent-benchmark/TEST-STRUCTURE.md)
+  format: text('format').notNull().default('prompt'), // 'prompt' (a model, one prompt) | 'agent-ticket' (an agent, a ticket in a repo)
+  slug: text('slug'), // kit task name, e.g. 'expense-split'; one slug has many versions
+  version: text('version'), // content hash of the task version
+  status: text('status').notNull().default('active'), // 'active' | 'dropped' | 'retired'
+  project: text('project'), // the app the ticket is about
+  regressionOf: text('regression_of'), // the task version this one re-tests
+  // What the prompt leaves open on purpose and the owner's fixed answer (JSON).
+  // Hidden: never returned by public routes.
+  clarification: text('clarification'),
+  checkCounts: text('check_counts'), // JSON: { acceptance, regression, quality }
 
   // Task metadata
   language: text('language').notNull(), // 'typescript', 'python', 'csharp', 'java', 'go', 'ruby', 'rust'
@@ -145,11 +157,12 @@ export const testBank = sqliteTable('test_bank', {
   title: text('title').notNull(),
   description: text('description').notNull(),
   prompt: text('prompt').notNull(),
-  starterCode: text('starter_code'),
+  starterCode: text('starter_code'), // agent-ticket: the template bundle's R2 key and hash (JSON)
 
-  // Ground truth
-  solution: text('solution').notNull(),
-  testSuite: text('test_suite').notNull(), // JSON string
+  // Ground truth. Hidden: only super admins and the kit's API key can read these.
+  solution: text('solution').notNull(), // agent-ticket: the reference bundle's R2 key and hash (JSON)
+  testSuite: text('test_suite').notNull(), // JSON string. agent-ticket: the hidden checks bundle (acceptance + quality)
+  badVariants: text('bad_variants'), // agent-ticket: known-bad variants bundle, used to prove the checks work
   expectedMetrics: text('expected_metrics'), // JSON string
 
   // Role-based evaluation
@@ -161,20 +174,35 @@ export const testBank = sqliteTable('test_bank', {
   createdBy: text('created_by'),
   tags: text('tags'), // JSON array of strings
   source: text('source'),
-})
+}, (table) => [
+  uniqueIndex('test_bank_slug_version_unique').on(table.slug, table.version),
+  index('test_bank_format_status_idx').on(table.format, table.status),
+])
 
 /**
  * Benchmark Runs table - Groups results from same monthly run
  */
 export const benchmarkRuns = sqliteTable('benchmark_runs', {
   id: text('id').primaryKey(),
+  // A batch of runs. Private to its organization until published.
+  organizationId: text('organization_id').references(() => organizations.id),
+  label: text('label'),
+  kitCommit: text('kit_commit'),
+  rankingId: text('ranking_id'),
+  appVersion: text('app_version'),
+  policyHash: text('policy_hash'),
+  driver: text('driver'), // how runs were driven: 'daemon', 'ui', 'agent-with-person', 'prompt'
+  dryRun: integer('dry_run', { mode: 'boolean' }).notNull().default(false), // dry and real batches are never compared
+  publishedAt: integer('published_at', { mode: 'timestamp' }),
   startedAt: integer('started_at', { mode: 'timestamp' }).notNull(),
   completedAt: integer('completed_at', { mode: 'timestamp' }),
   status: text('status').notNull().default('running'), // 'running', 'completed', 'failed'
   totalModels: integer('total_models').notNull(),
   totalTasks: integer('total_tasks').notNull(),
-  metadata: text('metadata'), // JSON string
-})
+  metadata: text('metadata'), // JSON string, redacted
+}, (table) => [
+  index('benchmark_runs_org_idx').on(table.organizationId),
+])
 
 /**
  * Benchmark Results table - Historical results from benchmark runs
@@ -183,10 +211,21 @@ export const benchmarkResults = sqliteTable('benchmark_results', {
   id: text('id').primaryKey(),
   runId: text('run_id').notNull().references(() => benchmarkRuns.id, { onDelete: 'cascade' }),
 
-  // Model info (captured at runtime)
+  runKey: text('run_key'), // the kit's run_id, e.g. 's1__orch-claude-opus-5-5__task-x__run-2'
+
+  // Model info (captured at runtime). For agent runs: the orchestrator's model.
   modelId: text('model_id').notNull(),
-  modelProvider: text('model_provider'),
+  modelProvider: text('model_provider'), // agent runs: the agent, e.g. 'tamma-desktop', 'claude-code', 'codex'
   modelName: text('model_name'),
+  agentVersion: text('agent_version'),
+  setupId: text('setup_id'),
+  setupLabel: text('setup_label'),
+  runIndex: integer('run_index'),
+
+  // How questions were handled (TEST-STRUCTURE.md)
+  answerMode: text('answer_mode').notNull().default('one_shot'), // 'one_shot' | 'with_person'
+  personReplies: integer('person_replies'),
+  askedBeforeBuilding: integer('asked_before_building', { mode: 'boolean' }),
 
   // Task reference
   taskId: text('task_id').notNull().references(() => testBank.id),
@@ -196,15 +235,33 @@ export const benchmarkResults = sqliteTable('benchmark_results', {
   rawResponse: text('raw_response'),
 
   // Automated metrics
-  compiles: integer('compiles', { mode: 'boolean' }),
-  testPassRate: integer('test_pass_rate'), // 0-100
+  compiles: integer('compiles', { mode: 'boolean' }), // agent runs: every kit check passed
+  testPassRate: integer('test_pass_rate'), // 0-100. agent runs: the project's own tests (100 or 0)
   codeQualityScore: integer('code_quality_score'), // 0-1000 (0.00-10.00 * 100)
-  latencyMs: integer('latency_ms'),
+  latencyMs: integer('latency_ms'), // agent runs: wall time
   inputTokens: integer('input_tokens'),
   outputTokens: integer('output_tokens'),
   costUsd: integer('cost_usd'), // in micro-dollars (multiply by 1000000)
+  turns: integer('turns'),
+  cacheReadTokens: integer('cache_read_tokens'),
+  cacheWriteTokens: integer('cache_write_tokens'),
+  costIsPartial: integer('cost_is_partial', { mode: 'boolean' }), // some usage had no known price
 
-  // Multi-judge scores (0-1000, representing 0.00-10.00 * 100)
+  // Agent run outcome (the kit's results file)
+  outcome: text('outcome'),
+  endReason: text('end_reason'),
+  saidDone: integer('said_done', { mode: 'boolean' }),
+  falseDone: integer('false_done', { mode: 'boolean' }), // said done, but the checks failed
+  judgesAgreed: integer('judges_agreed', { mode: 'boolean' }),
+  neededPerson: integer('needed_person'), // times the person was needed
+  distinctRoles: integer('distinct_roles'),
+  singleRoleRun: integer('single_role_run', { mode: 'boolean' }),
+  filesChanged: integer('files_changed'),
+  linesAdded: integer('lines_added'),
+  linesRemoved: integer('lines_removed'),
+  rawRef: text('raw_ref'), // R2 key of the full redacted results file
+
+  // Multi-judge scores (0-1000, representing 0.00-10.00 * 100). Not set for agent runs: no blended score.
   staffScore: integer('staff_score'),
   userScore: integer('user_score'),
   selfReviewScore: integer('self_review_score'),
@@ -217,7 +274,10 @@ export const benchmarkResults = sqliteTable('benchmark_results', {
   startedAt: integer('started_at', { mode: 'timestamp' }),
   completedAt: integer('completed_at', { mode: 'timestamp' }),
   createdAt: integer('created_at', { mode: 'timestamp' }).notNull().default(sql`(unixepoch())`),
-})
+}, (table) => [
+  uniqueIndex('benchmark_results_run_key_unique').on(table.runId, table.runKey),
+  index('benchmark_results_task_idx').on(table.taskId),
+])
 
 /**
  * Staff Reviews table - Expert human evaluations
@@ -228,12 +288,14 @@ export const staffReviews = sqliteTable('staff_reviews', {
   benchmarkResultId: text('benchmark_result_id').notNull().references(() => benchmarkResults.id, { onDelete: 'cascade' }),
 
   // Evaluation criteria (0-1000 each, representing 0.00-10.00 * 100)
-  correctness: integer('correctness').notNull(),
-  codeQuality: integer('code_quality').notNull(),
-  bestPractices: integer('best_practices').notNull(),
-  efficiency: integer('efficiency').notNull(),
+  // Optional for agent runs, where the owner records whether the task is done.
+  correctness: integer('correctness'),
+  codeQuality: integer('code_quality'),
+  bestPractices: integer('best_practices'),
+  efficiency: integer('efficiency'),
+  taskDone: integer('task_done', { mode: 'boolean' }),
 
-  overallScore: integer('overall_score').notNull(), // 0-1000
+  overallScore: integer('overall_score'), // 0-1000
   notes: text('notes'),
   reviewedAt: integer('reviewed_at', { mode: 'timestamp' }).notNull().default(sql`(unixepoch())`),
 })
@@ -259,16 +321,112 @@ export const judgeReviews = sqliteTable('judge_reviews', {
   id: text('id').primaryKey(),
   benchmarkResultId: text('benchmark_result_id').notNull().references(() => benchmarkResults.id, { onDelete: 'cascade' }),
 
-  judgeModel: text('judge_model').notNull(), // e.g., 'anthropic/claude-opus-4.1'
-  judgeRole: text('judge_role').notNull(), // e.g., 'code-quality-expert'
-  score: integer('score').notNull(), // 0-1000
-  weight: integer('weight').notNull(), // 0-1000 (representing 0.000-1.000 * 1000)
+  judgeModel: text('judge_model').notNull(), // e.g., 'claude-fable-5-2'
+  judgeRole: text('judge_role').notNull(), // the judge's name, e.g. 'fable', 'neon'
+  score: integer('score').notNull(), // 0-1000. Kit verdicts: quality 1-5 stored x100
+  weight: integer('weight').notNull(), // 0-1000. Kit verdicts: equal, never used in a blend
   reasoning: text('reasoning'),
-  criticalIssues: text('critical_issues'), // JSON array
-  suggestions: text('suggestions'), // JSON array
+  criticalIssues: text('critical_issues'), // JSON array. Kit verdicts: per-heading scores
+  suggestions: text('suggestions'), // JSON array. Kit verdicts: per-heading reasons
+
+  // Kit verdict fields
+  taskDone: integer('task_done', { mode: 'boolean' }),
+  testsPass: integer('tests_pass', { mode: 'boolean' }),
+  testsEvidence: text('tests_evidence'),
+  status: text('status'), // e.g. 'ok', 'failed', 'timed_out'
+  changedItsCopy: integer('changed_its_copy', { mode: 'boolean' }), // the judge edited the code it was judging
+  rubricVersion: text('rubric_version'),
+  seconds: integer('seconds'),
+  costUsd: integer('cost_usd'), // micro-dollars
 
   reviewedAt: integer('reviewed_at', { mode: 'timestamp' }).notNull().default(sql`(unixepoch())`),
+}, (table) => [
+  index('judge_reviews_result_idx').on(table.benchmarkResultId),
+])
+
+/**
+ * Judges - who judges runs. Data, not code: change the panel without a deploy.
+ */
+export const judges = sqliteTable('judges', {
+  id: text('id').primaryKey(), // e.g. 'fable'
+  modelId: text('model_id').notNull(), // e.g. 'claude-fable-5-2'
+  vendor: text('vendor').notNull(), // to flag a judge judging its own vendor's model
+  tool: text('tool').notNull(), // what it runs through, e.g. 'claude-code', 'antigravity', 'codex'
+  rubricVersion: text('rubric_version').notNull(),
+  active: integer('active', { mode: 'boolean' }).notNull().default(true),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull().default(sql`(unixepoch())`),
 })
+
+/**
+ * Per run and role: which account and model did the work, and what it cost (kit: ai.by_role)
+ */
+export const runRoleUsage = sqliteTable('run_role_usage', {
+  id: text('id').primaryKey(),
+  benchmarkResultId: text('benchmark_result_id').notNull().references(() => benchmarkResults.id, { onDelete: 'cascade' }),
+  role: text('role').notNull(), // e.g. 'orchestrator', 'architect', 'developer', 'judge', 'person'
+  accountLabel: text('account_label'), // stable label like 'claude-1', never the account name
+  modelId: text('model_id'),
+  turns: integer('turns'),
+  inputTokens: integer('input_tokens'),
+  outputTokens: integer('output_tokens'),
+  cacheReadTokens: integer('cache_read_tokens'),
+  cacheWriteTokens: integer('cache_write_tokens'),
+  seconds: integer('seconds'),
+  costUsd: integer('cost_usd'), // micro-dollars; null when the price is unknown
+}, (table) => [
+  index('run_role_usage_result_idx').on(table.benchmarkResultId),
+])
+
+/**
+ * Per run: each check and whether it passed (kit: kit_checks.checks, quality results)
+ */
+export const runChecks = sqliteTable('run_checks', {
+  id: text('id').primaryKey(),
+  benchmarkResultId: text('benchmark_result_id').notNull().references(() => benchmarkResults.id, { onDelete: 'cascade' }),
+  checkId: text('check_id').notNull(),
+  kind: text('kind').notNull(), // 'acceptance' | 'regression' | 'test' | 'lint' | 'guard' | 'quality'
+  pass: integer('pass', { mode: 'boolean' }).notNull(),
+  detail: text('detail'),
+}, (table) => [
+  index('run_checks_result_idx').on(table.benchmarkResultId),
+])
+
+/**
+ * Per run: every question, permission request and interruption, and the answer given
+ * (kit: needed_person.list; prompt runner: ask_person calls)
+ */
+export const runEvents = sqliteTable('run_events', {
+  id: text('id').primaryKey(),
+  benchmarkResultId: text('benchmark_result_id').notNull().references(() => benchmarkResults.id, { onDelete: 'cascade' }),
+  seq: integer('seq').notNull(), // order within the run
+  at: integer('at'), // seconds from the start of the run
+  kind: text('kind').notNull(), // 'question' | 'permission' | 'done' | 'cannot_continue' | 'interruption'
+  stage: text('stage'), // workflow stage, when known
+  askedBy: text('asked_by'), // 'workflow' | 'orchestrator' | 'model'; null when the kit didn't say
+  detectedBy: text('detected_by'), // 'tool' (ask_person) | 'person_model'
+  question: text('question'),
+  answer: text('answer'),
+  beforeBuilding: integer('before_building', { mode: 'boolean' }),
+}, (table) => [
+  index('run_events_result_idx').on(table.benchmarkResultId),
+])
+
+/**
+ * Per run: recordings and timelines in private R2
+ */
+export const runMedia = sqliteTable('run_media', {
+  id: text('id').primaryKey(),
+  benchmarkResultId: text('benchmark_result_id').notNull().references(() => benchmarkResults.id, { onDelete: 'cascade' }),
+  kind: text('kind').notNull(), // 'video' | 'timeline'
+  r2Key: text('r2_key').notNull(),
+  sizeBytes: integer('size_bytes'),
+  sha256: text('sha256'),
+  durationSeconds: integer('duration_seconds'),
+  reviewedForPublishing: integer('reviewed_for_publishing', { mode: 'boolean' }).notNull().default(false),
+  createdAt: integer('created_at', { mode: 'timestamp' }).notNull().default(sql`(unixepoch())`),
+}, (table) => [
+  index('run_media_result_idx').on(table.benchmarkResultId),
+])
 
 // Type exports for TypeScript
 export type TestBankTask = typeof testBank.$inferSelect
@@ -289,6 +447,17 @@ export type InsertUserReview = typeof userReviews.$inferInsert
 export type JudgeReview = typeof judgeReviews.$inferSelect
 export type InsertJudgeReview = typeof judgeReviews.$inferInsert
 
+export type Judge = typeof judges.$inferSelect
+export type InsertJudge = typeof judges.$inferInsert
+export type RunRoleUsage = typeof runRoleUsage.$inferSelect
+export type InsertRunRoleUsage = typeof runRoleUsage.$inferInsert
+export type RunCheck = typeof runChecks.$inferSelect
+export type InsertRunCheck = typeof runChecks.$inferInsert
+export type RunEvent = typeof runEvents.$inferSelect
+export type InsertRunEvent = typeof runEvents.$inferInsert
+export type RunMedia = typeof runMedia.$inferSelect
+export type InsertRunMedia = typeof runMedia.$inferInsert
+
 /**
  * LLM Models table - Global catalog of available AI models
  */
@@ -301,19 +470,20 @@ export const llmModels = sqliteTable('llm_models', {
   displayName: text('display_name').notNull(), // 'Claude 3.5 Sonnet', 'GPT-4 Turbo', etc.
 
   // API configuration
-  apiEndpoint: text('api_endpoint').notNull(), // Base API URL
+  apiEndpoint: text('api_endpoint'), // Base API URL. Null for models used only through an agent
   apiVersion: text('api_version'), // API version if applicable
 
   // Model capabilities
-  contextWindow: integer('context_window').notNull(), // Max tokens in context
-  maxOutputTokens: integer('max_output_tokens').notNull(), // Max output tokens
+  contextWindow: integer('context_window'), // Max tokens in context; null when unknown
+  maxOutputTokens: integer('max_output_tokens'), // Max output tokens; null when unknown
   supportsStreaming: integer('supports_streaming', { mode: 'boolean' }).notNull().default(true),
   supportsFunctions: integer('supports_functions', { mode: 'boolean' }).notNull().default(false),
   supportsVision: integer('supports_vision', { mode: 'boolean' }).notNull().default(false),
 
   // Pricing (in micro-dollars per 1M tokens)
-  inputPricePer1M: integer('input_price_per_1m').notNull(), // e.g., 3000000 for $3.00
-  outputPricePer1M: integer('output_price_per_1m').notNull(), // e.g., 15000000 for $15.00
+  // Null when unknown: shown as unknown, never as zero.
+  inputPricePer1M: integer('input_price_per_1m'), // e.g., 3000000 for $3.00
+  outputPricePer1M: integer('output_price_per_1m'), // e.g., 15000000 for $15.00
 
   // Model metadata
   releaseDate: integer('release_date', { mode: 'timestamp' }),
@@ -387,9 +557,10 @@ export const modelUsage = sqliteTable('model_usage', {
   totalTokens: integer('total_tokens').notNull(),
 
   // Cost calculation
-  inputCostUsd: integer('input_cost_usd').notNull(), // in micro-dollars
-  outputCostUsd: integer('output_cost_usd').notNull(),
-  totalCostUsd: integer('total_cost_usd').notNull(),
+  // In micro-dollars. Null when the model's price is unknown.
+  inputCostUsd: integer('input_cost_usd'),
+  outputCostUsd: integer('output_cost_usd'),
+  totalCostUsd: integer('total_cost_usd'),
 
   // Performance
   latencyMs: integer('latency_ms'),

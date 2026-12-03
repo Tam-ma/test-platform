@@ -262,13 +262,10 @@ Key functions:
 ### 1. Seed the Database
 
 ```bash
-# Generate migration
-npm run db:generate
-
-# Apply migration
+# Apply existing migrations locally
 npm run db:migrate
 
-# Seed models (requires ANTHROPIC_API_KEY, OPENAI_API_KEY, GOOGLE_API_KEY env vars)
+# Seed the local model catalog
 npm run db:seed-models
 ```
 
@@ -277,7 +274,7 @@ npm run db:seed-models
 ```typescript
 // User adds their API key
 const config = await createUserModelConfig('user-123', {
-  modelId: 'anthropic/claude-3-5-sonnet-20241022',
+  modelId: 'anthropic/claude-sonnet-5-5',
   apiKey: process.env.ANTHROPIC_API_KEY,
   nickname: 'My Production Claude',
   customTemperature: 700,

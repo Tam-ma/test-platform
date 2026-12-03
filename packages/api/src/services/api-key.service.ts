@@ -14,8 +14,8 @@ import {
 } from '../db/schema'
 import {
   generateAPIKey,
-  hashPassword,
-  verifyPassword,
+  hashApiKey,
+  verifyApiKey,
   generateId,
 } from '../utils/crypto'
 import { validateAPIKey, validateAPIKeyName, validateScopes, validateRateLimit, validateIPAddress } from '../utils/validation'
@@ -113,7 +113,7 @@ export class APIKeyService {
     const { key: plainKey, prefix } = generateAPIKey('ak')
 
     // Hash the API key for storage
-    const keyHash = await hashPassword(plainKey)
+    const keyHash = await hashApiKey(plainKey)
 
     // Create API key record
     const keyId = generateId()
@@ -364,7 +364,7 @@ export class APIKeyService {
 
     // Verify the key hash
     for (const key of potentialKeys) {
-      const isValid = await verifyPassword(apiKey, key.keyHash)
+      const isValid = await verifyApiKey(apiKey, key.keyHash)
       if (isValid) {
         // Check if key is active
         if (key.status !== 'active') {

@@ -47,7 +47,7 @@ export default function ResetPasswordPage() {
   const [apiError, setApiError] = useState<string | null>(null);
   const [backgroundImage] = useState(() => backgroundImages[Math.floor(Math.random() * backgroundImages.length)]);
 
-  const token = searchParams.get('token');
+  const token = searchParams?.get('token');
 
   const {
     register,
