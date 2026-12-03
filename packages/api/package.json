@@ -7,6 +7,7 @@
     "cf-typegen": "wrangler types --env-interface CloudflareBindings",
     "test": "vitest",
     "test:simple": "ts-node src/index.spec.ts",
+    "type-check": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "wrangler d1 migrations apply aibaas --local",
     "db:seed": "tsx src/db/seeds/seed-test-bank.ts",
@@ -30,12 +31,14 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260702.1",
     "@types/bcryptjs": "^2.4.6",
     "@types/better-sqlite3": "^7.6.13",
     "better-sqlite3": "^12.11.1",
     "dotenv": "^17.2.3",
     "drizzle-kit": "^0.31.7",
     "tsx": "^4.20.6",
+    "typescript": "^6.0.3",
     "vitest": "^4.0.8",
     "wrangler": "^4.4.0"
   },

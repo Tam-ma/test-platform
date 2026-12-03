@@ -8,10 +8,10 @@ import { nanoid } from 'nanoid'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import { llmModels, userModelConfigs, modelUsage, systemConfig } from '../db/schema'
 import type {
-  SelectLLMModel,
-  SelectUserModelConfig,
+  LLMModel as SelectLLMModel,
+  UserModelConfig as SelectUserModelConfig,
   InsertModelUsage,
-  SelectSystemConfig,
+  SystemConfig as SelectSystemConfig,
 } from '../db/schema'
 
 export class ModelConfigService {
@@ -273,12 +273,8 @@ export class ModelConfigService {
     if (options?.startDate) conditions.push(sql`${modelUsage.timestamp} >= ${options.startDate}`)
     if (options?.endDate) conditions.push(sql`${modelUsage.timestamp} <= ${options.endDate}`)
 
-    let query = this.db.select().from(modelUsage).where(and(...conditions)) as any
-    if (options?.limit) {
-      query = query.limit(options.limit) as any
-    }
-
-    const usage = await query
+    const query = this.db.select().from(modelUsage).where(and(...conditions))
+    const usage = options?.limit ? await query.limit(options.limit) : await query
 
     const totalRequests = usage.length
     const successfulRequests = usage.filter((u) => u.success).length

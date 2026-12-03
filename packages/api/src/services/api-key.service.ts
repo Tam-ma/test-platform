@@ -3,7 +3,7 @@
  * Handles API key generation, validation, and usage tracking
  */
 
-import { eq, and, desc, gte, lte, or, like } from 'drizzle-orm'
+import { eq, and, desc, gte, lte, or, like, type SQL } from 'drizzle-orm'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import {
   apiKeys,
@@ -63,7 +63,6 @@ export interface TrackUsageOptions {
 
 export interface APIKeyWithStats extends APIKey {
   usageCount?: number
-  lastUsedAt?: Date
 }
 
 export class APIKeyService {
@@ -158,7 +157,7 @@ export class APIKeyService {
     const { organizationId, status, search, limit = 20, offset = 0 } = options
 
     // Build query conditions — scope to the active organization (tenant)
-    const conditions = [eq(apiKeys.organizationId, organizationId)]
+    const conditions: (SQL | undefined)[] = [eq(apiKeys.organizationId, organizationId)]
 
     if (status) {
       conditions.push(eq(apiKeys.status, status))
