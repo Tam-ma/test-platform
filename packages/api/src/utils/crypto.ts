@@ -176,6 +176,31 @@ export async function verifyPassword(password: string, hash: string): Promise<bo
 }
 
 /**
+ * Hash an API key for storage: SHA-256, hex.
+ * API keys are 192 random bits, so a slow, salted hash adds nothing and would cost
+ * CPU time on every API request. Passwords use hashPassword instead.
+ */
+export async function hashApiKey(key: string): Promise<string> {
+  const hashBuffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))
+  return Array.from(new Uint8Array(hashBuffer), b => b.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * Check an API key against its stored SHA-256 hash, in constant time.
+ */
+export async function verifyApiKey(key: string, storedHash: string): Promise<boolean> {
+  if (typeof key !== 'string' || typeof storedHash !== 'string') {
+    return false
+  }
+  const stored = hexToBytes(storedHash)
+  if (!stored) {
+    return false
+  }
+  const hashBuffer = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))
+  return constantTimeEqual(new Uint8Array(hashBuffer), stored)
+}
+
+/**
  * Generate a random token
  */
 export function generateToken(length: number = 32): string {
@@ -193,7 +218,7 @@ export function generateId(): string {
 
 /**
  * Generate API key with prefix
- * Returns the key and prefix (hash should be generated separately using hashPassword)
+ * Returns the key and prefix (hash it separately with hashApiKey)
  */
 export function generateAPIKey(prefix: string = 'ak'): { key: string; prefix: string } {
   const randomPart = generateToken(24)

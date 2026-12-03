@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
   hashPassword,
+  hashApiKey,
+  verifyApiKey,
   verifyPassword,
   needsPasswordRehash,
   PBKDF2_SCHEME,
@@ -102,5 +104,21 @@ describe('password hashing (PBKDF2-HMAC-SHA-256)', () => {
     for (const malformed of malformedHashes) {
       await expect(verifyPassword('AnyPassword123!', malformed)).resolves.toBe(false)
     }
+  })
+})
+
+describe('API key hashing', () => {
+  it('stores a plain SHA-256 hex digest, the same format existing keys use', async () => {
+    const hash = await hashApiKey('ak_test')
+    expect(hash).toMatch(/^[0-9a-f]{64}$/)
+    expect(await hashApiKey('ak_test')).toBe(hash)
+  })
+
+  it('verifies the right key and rejects others and malformed hashes', async () => {
+    const hash = await hashApiKey('ak_right')
+    expect(await verifyApiKey('ak_right', hash)).toBe(true)
+    expect(await verifyApiKey('ak_wrong', hash)).toBe(false)
+    expect(await verifyApiKey('ak_right', 'not-a-hash')).toBe(false)
+    expect(await verifyApiKey('ak_right', await hashPassword('ak_right'))).toBe(false)
   })
 })
