@@ -1,0 +1,29 @@
+name: Desktop benchmark runner preflight
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/desktop-runner.yml
+      - benchmark/ui-driver/ax/**
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify architecture and compile the benchmark driver
+        run: |
+          test "$(uname -m)" = arm64
+          node --version
+          swift --version
+          swiftc benchmark/ui-driver/ax/AXToolServer.swift -o "$RUNNER_TEMP/ax-driver"
+      - name: Probe the runner login session and privacy permissions
+        run: |
+          caffeinate -di "$RUNNER_TEMP/ax-driver" --probe-permissions
