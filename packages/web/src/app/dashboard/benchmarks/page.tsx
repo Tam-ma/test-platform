@@ -1,0 +1,60 @@
+'use client'
+
+import { FormEvent, useState } from 'react'
+
+type Row = Record<string, string | number | boolean | null>
+
+const columns = {
+  task: 'Task', agent: 'Agent', setup: 'Setup', model: 'Model', agentVersion: 'Version',
+  runs: 'Runs', passed: 'Passed', measuredPasses: 'Runs with checks', falseDone: 'False done',
+  singleRoleRuns: 'Single role', askedBeforeBuilding: 'Asked first', medianSeconds: 'Median seconds',
+  knownCostUsd: 'Known cost (USD)', partialCost: 'Partial cost',
+}
+
+export default function Benchmarks() {
+  const [rows, setRows] = useState<Row[]>([])
+  const [message, setMessage] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  async function compare(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const base = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:3187'
+    const batch = encodeURIComponent(String(data.get('batch')).trim())
+    const url = new URL(`${base}/v1/bench/batches/${batch}/comparison`)
+    for (const field of ['agent', 'setup', 'model', 'task', 'agentVersion']) {
+      const value = String(data.get(field) || '').trim()
+      if (value) url.searchParams.set(field, value)
+    }
+    setRows([])
+    setMessage('')
+    setLoading(true)
+    try {
+      const response = await fetch(url, { headers: { 'X-API-Key': String(data.get('key')).trim() }, cache: 'no-store' })
+      if (!response.ok) throw new Error(`Comparison request failed (HTTP ${response.status}).`)
+      const result = await response.json()
+      setRows(result.data)
+      if (!result.data.length) setMessage('No runs match these filters.')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not load comparison.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return <main className="space-y-6">
+    <h1 className="text-3xl font-bold">Agent benchmark comparison</h1>
+    <form onSubmit={compare} className="grid gap-3 sm:grid-cols-3">
+      {Object.entries({ key: 'Benchmark read key', batch: 'Batch ID', agent: 'Agent', setup: 'Setup', model: 'Model', task: 'Task', agentVersion: 'Agent version' }).map(([field, label]) =>
+        <label key={field}>{label}<input className="block w-full rounded border p-2" name={field}
+          required={field === 'key' || field === 'batch'} autoComplete="off" type={field === 'key' ? 'password' : 'text'} /></label>)}
+      <button disabled={loading} className="rounded bg-blue-700 p-2 text-white">{loading ? 'Loading…' : 'Compare runs'}</button>
+    </form>
+    <p role="status">{message}</p>
+    {rows.length > 0 && <div className="overflow-x-auto"><table>
+      <thead><tr>{Object.values(columns).map(label => <th className="p-2 text-left" key={label}>{label}</th>)}</tr></thead>
+      <tbody>{rows.map(row => <tr key={JSON.stringify(row)}>{Object.keys(columns).map(key =>
+        <td className="border-t p-2" key={key}>{String(row[key] ?? '—')}</td>)}</tr>)}</tbody>
+    </table></div>}
+  </main>
+}

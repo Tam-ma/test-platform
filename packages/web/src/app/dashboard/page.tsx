@@ -48,6 +48,8 @@ export default function DashboardPage() {
         </p>
       </div>
 
+      <a className="mb-4 inline-block text-blue-700 underline" href="/dashboard/benchmarks">Compare agent benchmark runs</a>
+
       <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
         <div className="bg-white overflow-hidden shadow rounded-lg">
           <div className="p-5">

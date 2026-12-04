@@ -206,6 +206,18 @@ describe('/v1/bench ingest (B2)', () => {
     }
   })
 
+  it('compares only the selected setup and preserves incomplete costs', async () => {
+    const { batchId, plainKey } = await batchWithRuns()
+    const url = `/v1/bench/batches/${batchId}/comparison?setup=1`
+    const response = await send(plainKey, 'GET', url)
+    expect(response.status).toBe(200)
+    expect(((await response.json()) as { data: unknown }).data).toEqual([expect.objectContaining({
+      runs: 2, passed: 1, measuredPasses: 2, medianSeconds: 1200, knownCostUsd: 1.25, partialCost: true,
+    })])
+    const other = await key(['bench:read'])
+    expect((await send(other.plainKey, 'GET', url)).status).toBe(404)
+  })
+
   it('records person exchanges as events and the answer mode', async () => {
     await batchWithRuns()
     const [r] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.setupId, '0'))
