@@ -26,12 +26,4 @@ jobs:
           swiftc benchmark/ui-driver/ax/AXToolServer.swift -o "$RUNNER_TEMP/ax-driver"
       - name: Probe the runner login session and privacy permissions
         run: |
-          caffeinate -di swift - <<'SWIFT'
-          import ApplicationServices
-          import CoreGraphics
-          let session = CGSessionCopyCurrentDictionary() as? [String: Any]
-          print("Console session:", session?["kCGSSessionOnConsoleKey"] ?? "unknown")
-          print("Screen locked:", session?["CGSSessionScreenIsLocked"] ?? false)
-          print("Accessibility trusted:", AXIsProcessTrusted())
-          print("Screen capture authorized:", CGPreflightScreenCaptureAccess())
-          SWIFT
+          caffeinate -di "$RUNNER_TEMP/ax-driver" --probe-permissions

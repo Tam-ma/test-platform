@@ -1013,6 +1013,15 @@ func describe(_ t: [String: Any]) -> String { t.map { "\($0.key)=\($0.value)" }.
 
 // MARK: - main
 
+if CommandLine.arguments.dropFirst().elementsEqual(["--probe-permissions"]) {
+  let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+  print("Console session:", session?["kCGSSessionOnConsoleKey"] ?? "unknown")
+  print("Screen locked:", session?["CGSSessionScreenIsLocked"] ?? "unspecified")
+  print("Accessibility trusted:", AXIsProcessTrusted())
+  print("Screen capture authorized:", CGPreflightScreenCaptureAccess())
+  exit(0)
+}
+
 if !AXIsProcessTrusted() {
   print("UIDRIVER FAILED not_trusted: allow Accessibility for the app that runs the runner")
   fflush(stdout)
