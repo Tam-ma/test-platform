@@ -35,6 +35,7 @@ npm run db:generate  # drizzle-kit generate (schema -> drizzle/migrations)
 npm run db:migrate   # wrangler d1 migrations apply aibaas --local
 npm run deploy       # wrangler deploy --minify
 npm run cf-typegen   # regenerate Cloudflare binding types
+BENCH_API_KEY=ak_... npm run bench:ingest -- --dir <kit results folder> --batch <label> [--url <api>] [--dry]   # push kit results
 
 # Web — cd packages/web
 npm run dev          # next dev on port 3100
@@ -52,6 +53,9 @@ npm test             # jest + RTL  (single: npx jest -t "renders")
 - Entry `src/index.ts`: one root Hono `app`. A global middleware builds the Drizzle client per request (`drizzle(c.env.DB, { schema })`) onto `c.get('db')`. Routes mounted: `/auth`, `/api-keys`, `/models`, `/organizations`, `/v1` (API-key access) and `/test-bank` (super admin).
 - `Env` bindings: `DB` (D1), `KV`, `JWT_SECRET`, `RESEND_API_KEY?`, `ENVIRONMENT` (`wrangler.jsonc`).
 - Layers are `routes/ → services/ → db/schema.ts` (no controllers layer). Auth is JWT via `@tsndr/cloudflare-worker-jwt` (`utils/jwt.ts`); passwords are PBKDF2-HMAC-SHA-256 (with legacy SHA-256 upgrade on login) in `utils/crypto.ts`. Email via Resend (`email.service.ts`; needs `RESEND_API_KEY` — a missing key disables sending, it is never hardcoded).
+
+### Agent benchmark ingest (`/v1/bench`)
+`routes/bench.routes.ts` → `services/bench/`. The kit's per-run files (`tamma-benchmark-run/2`) are **redacted first** (`run-file.ts#redactRun`: local paths, account folders, e-mails dropped; account names become `claude-3f9a1c`-style labels), then mapped onto `benchmarkRuns`/`benchmarkResults` and the run detail tables. API-key scopes `bench:ingest` / `bench:read`. Same file twice = stored once; a changed file for the same `run_id` replaces the run. The redacted raw file goes to the optional R2 binding `BENCH_RAW` (not in `wrangler.jsonc` yet). `routes/bench.routes.test.ts` checks the rows against the kit's own `summary.csv` for the made-up files in `services/bench/fixtures/` — regenerate that CSV with the kit's `runner/summarize.mjs --dir` if the fixtures change.
 
 ### Multi-tenancy + RBAC (the model everything hangs off)
 - **Every user belongs to ≥1 organization.** Registration auto-creates a personal org (owner membership). The access token carries `activeOrgId`; `POST /organizations/switch` re-mints it.
