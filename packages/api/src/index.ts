@@ -47,7 +47,7 @@ app.use('/*', cors({
   },
   credentials: true, // Enable cookies for JWT refresh tokens
   allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowHeaders: ['Content-Type', 'Authorization'],
+  allowHeaders: ['Content-Type', 'Authorization', 'X-API-Key'],
   exposeHeaders: ['Set-Cookie'],
 }))
 

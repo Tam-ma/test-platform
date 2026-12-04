@@ -11,6 +11,7 @@ import { Hono, type Context } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import { requireScope } from '../middleware/auth.middleware'
+import { compareRuns } from '../services/bench/compare'
 import { BenchIngestService, IngestError } from '../services/bench/ingest.service'
 import type { HonoContext } from '../index'
 
@@ -54,6 +55,21 @@ benchRoutes.post('/batches/:id/runs', requireScope('bench:ingest'), async (c) =>
 benchRoutes.get('/batches/:id/runs', requireScope('bench:read'), async (c) => {
   try {
     return c.json({ data: await service(c).listRuns(c.get('activeOrgId')!, c.req.param('id')) })
+  } catch (e) {
+    if (e instanceof IngestError) return c.json({ error: e.message }, e.status)
+    throw e
+  }
+})
+
+benchRoutes.get('/batches/:id/comparison', requireScope('bench:read'), async (c) => {
+  try {
+    const runs = await service(c).listRuns(c.get('activeOrgId')!, c.req.param('id'))
+    const { agent, setup, model, task, agentVersion } = c.req.query()
+    const selected = runs.filter(r =>
+      (!agent || r.modelProvider === agent) && (!setup || r.setupId === setup) &&
+      (!model || r.modelId === model) && (!task || r.taskId === task) &&
+      (!agentVersion || r.agentVersion === agentVersion))
+    return c.json({ data: compareRuns(selected) })
   } catch (e) {
     if (e instanceof IngestError) return c.json({ error: e.message }, e.status)
     throw e
