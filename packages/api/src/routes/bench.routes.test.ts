@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
+import { createHash } from 'node:crypto'
 import { Hono } from 'hono'
 import { nanoid } from 'nanoid'
 import fs from 'node:fs'
@@ -228,6 +230,36 @@ describe('/v1/bench ingest (B2)', () => {
     expect((await send(plainKey, 'GET', url + '1')).status).toBe(404)
     const reader = await key(['bench:read'])
     expect((await send(reader.plainKey, 'GET', url)).status).toBe(403)
+  })
+
+  it('stores immutable run artifacts and streams them back within the organization', async () => {
+    const { batchId, plainKey, orgId, out } = await batchWithRuns()
+    const reader = await new APIKeyService({ db: h.db }).generateKey({
+      userId: (await h.db.select().from(users))[0].id, organizationId: orgId, name: 'reader', scopes: ['bench:read'],
+    })
+    const foreign = await key(['bench:read'])
+    const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {}', r2Buckets: ['BENCH_RAW'] }))
+    try {
+      const bucket = await mf.getR2Bucket('BENCH_RAW')
+      // Node request streams lose their known length crossing the Miniflare proxy.
+      const bindings = { BENCH_RAW: {
+        put: async (key: string, body: ReadableStream, options: Parameters<typeof bucket.put>[2]) =>
+          bucket.put(key, await new Response(body).arrayBuffer(), options),
+        get: bucket.get.bind(bucket), head: bucket.head.bind(bucket),
+      } }
+      for (const kind of ['diff', 'timeline', 'video']) {
+        const url = `/v1/bench/batches/${batchId}/runs/${out[0].body.data.id}/artifacts/${kind}`
+        const put = (body: string) => app().request(url, { method: 'PUT', body, headers: {
+          'X-API-Key': plainKey, 'X-Content-SHA256': createHash('sha256').update(body).digest('hex'),
+        } }, bindings)
+        expect((await put(kind)).status).toBe(201)
+        expect((await put(kind)).status).toBe(200)
+        expect((await put('changed')).status).toBe(409)
+        const get = (token: string) => app().request(url, { headers: { 'X-API-Key': token } }, bindings)
+        expect(await (await get(reader.plainKey)).text()).toBe(kind)
+        expect((await get(foreign.plainKey)).status).toBe(404)
+      }
+    } finally { await mf.dispose() }
   })
 
   it('records person exchanges as events and the answer mode', async () => {
