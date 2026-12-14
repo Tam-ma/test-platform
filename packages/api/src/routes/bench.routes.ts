@@ -11,6 +11,7 @@ import { Hono, type Context } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import { requireScope } from '../middleware/auth.middleware'
+import gridcalc from '../services/bench/tasks/gridcalc-sort.json'
 import { compareRuns } from '../services/bench/compare'
 import { BenchIngestService, IngestError } from '../services/bench/ingest.service'
 import type { HonoContext } from '../index'
@@ -25,6 +26,14 @@ const batchBody = z.object({
   kitCommit: z.string().max(80).optional(),
   driver: z.string().max(80).optional(),
   policyHash: z.string().max(128).optional(),
+})
+
+benchRoutes.get('/tasks/:task/:version', requireScope('bench:pull'), (c) => {
+  if (c.req.param('task') !== gridcalc.task || c.req.param('version') !== gridcalc.version) {
+    return c.json({ error: 'Task version not found' }, 404)
+  }
+  c.header('Cache-Control', 'private, no-store')
+  return c.json(gridcalc)
 })
 
 benchRoutes.post('/batches', requireScope('bench:ingest'), zValidator('json', batchBody), async (c) => {

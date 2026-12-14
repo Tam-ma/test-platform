@@ -191,6 +191,7 @@ export function validateScopes(scopes: string[]): { valid: boolean; error?: stri
     'bench:tasks',
     'bench:ingest',
     'bench:read',
+    'bench:pull',
     'admin:all'
   ]
 
