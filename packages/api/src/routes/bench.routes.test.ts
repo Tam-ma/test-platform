@@ -220,9 +220,10 @@ describe('/v1/bench ingest (B2)', () => {
 
   it('serves only the frozen runner payload to a pull key', async () => {
     const { plainKey } = await key(['bench:pull'])
-    const url = '/v1/bench/tasks/gridcalc-sort/9b86162a7e071751ef2b74ce847496d81a3c8ab3a94937d35ba8a5a87b469002'
+    const url = '/v1/bench/tasks/gridcalc-sort/92ce80acceae35fe445293b24ebadd9598d40c17a780d3542d14faabfed2c20e'
     const response = await send(plainKey, 'GET', url)
     expect(response.status).toBe(200)
+    expect((await send(plainKey, 'GET', '/v1/bench/batches')).status).toBe(403)
     expect(Object.keys(await response.json() as object).sort()).toEqual(['archive', 'sha256', 'task', 'ticket', 'version'])
     expect((await send(plainKey, 'GET', url + '1')).status).toBe(404)
     const reader = await key(['bench:read'])

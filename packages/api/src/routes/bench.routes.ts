@@ -32,6 +32,7 @@ benchRoutes.get('/tasks/:task/:version', requireScope('bench:pull'), (c) => {
   if (c.req.param('task') !== gridcalc.task || c.req.param('version') !== gridcalc.version) {
     return c.json({ error: 'Task version not found' }, 404)
   }
+  c.header('Cache-Control', 'private, no-store')
   return c.json(gridcalc)
 })
 
