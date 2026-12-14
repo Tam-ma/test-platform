@@ -218,6 +218,17 @@ describe('/v1/bench ingest (B2)', () => {
     expect((await send(other.plainKey, 'GET', url)).status).toBe(404)
   })
 
+  it('serves only the frozen runner payload to a pull key', async () => {
+    const { plainKey } = await key(['bench:pull'])
+    const url = '/v1/bench/tasks/gridcalc-sort/9b86162a7e071751ef2b74ce847496d81a3c8ab3a94937d35ba8a5a87b469002'
+    const response = await send(plainKey, 'GET', url)
+    expect(response.status).toBe(200)
+    expect(Object.keys(await response.json() as object).sort()).toEqual(['archive', 'sha256', 'task', 'ticket', 'version'])
+    expect((await send(plainKey, 'GET', url + '1')).status).toBe(404)
+    const reader = await key(['bench:read'])
+    expect((await send(reader.plainKey, 'GET', url)).status).toBe(403)
+  })
+
   it('records person exchanges as events and the answer mode', async () => {
     await batchWithRuns()
     const [r] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.setupId, '0'))
