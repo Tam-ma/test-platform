@@ -9,6 +9,9 @@
  */
 import { Hono, type Context } from 'hono'
 import { zValidator } from '@hono/zod-validator'
+import { createHash } from 'node:crypto'
+import { and, eq } from 'drizzle-orm'
+import { benchmarkResults, benchmarkRuns, runMedia } from '../db/schema'
 import { z } from 'zod'
 import { requireScope } from '../middleware/auth.middleware'
 import gridcalc from '../services/bench/tasks/gridcalc-sort.json'
@@ -83,6 +86,76 @@ benchRoutes.get('/batches/:id/comparison', requireScope('bench:read'), async (c)
     if (e instanceof IngestError) return c.json({ error: e.message }, e.status)
     throw e
   }
+})
+
+const artifactRoute = '/batches/:id/runs/:result/artifacts/:kind'
+const artifactTypes = new Map([['diff', 'application/octet-stream'], ['timeline', 'application/x-ndjson'], ['video', 'video/quicktime']])
+
+async function artifactKey(c: Context<HonoContext>) {
+  const { id, result, kind } = c.req.param()
+  if (!artifactTypes.has(kind)) return null
+  const org = c.get('activeOrgId')!
+  const rows = await c.get('db').select({ runKey: benchmarkResults.runKey }).from(benchmarkResults)
+    .innerJoin(benchmarkRuns, eq(benchmarkResults.runId, benchmarkRuns.id))
+    .where(and(eq(benchmarkResults.id, result), eq(benchmarkRuns.id, id), eq(benchmarkRuns.organizationId, org)))
+  return rows[0]?.runKey ? `artifacts/${org}/${id}/${encodeURIComponent(rows[0].runKey)}/${kind}` : null
+}
+
+benchRoutes.put(artifactRoute, requireScope('bench:ingest'), async c => {
+  const key = await artifactKey(c)
+  if (!key) return c.json({ error: 'Run or artifact not found' }, 404)
+  const bucket = c.env?.BENCH_RAW
+  if (!bucket) return c.json({ error: 'Artifact storage unavailable' }, 503)
+  const sha256 = c.req.header('X-Content-SHA256') ?? ''
+  if (!/^[a-f0-9]{64}$/.test(sha256)) return c.json({ error: 'Expected SHA-256 hex digest' }, 400)
+  const length = c.req.header('Content-Length')
+  if (!length || !/^\d+$/.test(length)) return c.json({ error: 'Content-Length required' }, 411)
+  if (Number(length) > 16 * 1024 * 1024) return c.json({ error: 'Single artifact exceeds 16 MiB' }, 413)
+  const kind = c.req.param('kind')
+  const bytes = await c.req.arrayBuffer()
+  if (bytes.byteLength !== Number(length) || (!bytes.byteLength && kind !== 'diff')) return c.json({ error: 'Invalid length' }, 400)
+  if (createHash('sha256').update(new Uint8Array(bytes)).digest('hex') !== sha256) return c.json({ error: 'Checksum mismatch' }, 422)
+  if (kind === 'video') {
+    if (String.fromCharCode(...new Uint8Array(bytes.slice(4, 8))) !== 'ftyp') return c.json({ error: 'Expected QuickTime file' }, 422)
+  } else {
+    let text: string
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+    catch { return c.json({ error: 'Expected UTF-8 text' }, 422) }
+    if (/\/(Users|home|Volumes)\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|-----BEGIN [^\n]*PRIVATE KEY|\b(?:sk-|ghp_|github_pat_)[\w-]{12,}/i.test(text)) {
+      return c.json({ error: 'Remove private data before upload' }, 422)
+    }
+    if (kind === 'diff' && text && !text.startsWith('diff --git ')) return c.json({ error: 'Expected Git diff' }, 422)
+    if (kind === 'timeline') {
+      try {
+        for (const line of text.trim().split('\n')) {
+          const row = JSON.parse(line)
+          if (Object.keys(row).sort().join(',') !== 'at,stage' || !Number.isFinite(Date.parse(row.at)) ||
+              !['started', 'patch_applied', 'request_failed', 'invalid_patch', 'incomplete_response'].includes(row.stage)) throw new Error()
+        }
+      } catch { return c.json({ error: 'Invalid baseline timeline' }, 422) }
+    }
+  }
+  const saved = await bucket.put(key, bytes, { sha256, onlyIf: new Headers({ 'If-None-Match': '*' }) })
+  const object = saved ?? await bucket.head(key)
+  if (object?.checksums.toJSON().sha256 !== sha256) return c.json({ error: 'Artifact content conflict' }, 409)
+  await c.get('db').insert(runMedia).values({
+    id: c.req.param('result') + '/' + kind, benchmarkResultId: c.req.param('result'), kind,
+    r2Key: key, sizeBytes: bytes.byteLength, sha256, reviewedForPublishing: false,
+  }).onConflictDoNothing()
+  return c.json({ status: saved ? 'new' : 'unchanged', sha256 }, saved ? 201 : 200)
+})
+
+benchRoutes.get(artifactRoute, requireScope('bench:read'), async c => {
+  const key = await artifactKey(c)
+  if (!key) return c.json({ error: 'Run or artifact not found' }, 404)
+  if (!c.env?.BENCH_RAW) return c.json({ error: 'Artifact storage unavailable' }, 503)
+  const object = await c.env?.BENCH_RAW.get(key)
+  if (!object) return c.json({ error: 'Artifact not found' }, 404)
+  return c.body(object.body, 200, {
+    'Content-Type': artifactTypes.get(c.req.param('kind'))!, 'Content-Disposition': 'attachment',
+    'X-Content-SHA256': object.checksums.toJSON().sha256 ?? '', 'Cache-Control': 'private, no-store',
+    'Content-Length': String(object.size), 'X-Content-Type-Options': 'nosniff',
+  })
 })
 
 export { benchRoutes }
