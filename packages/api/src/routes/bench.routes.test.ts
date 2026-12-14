@@ -241,24 +241,27 @@ describe('/v1/bench ingest (B2)', () => {
     const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {}', r2Buckets: ['BENCH_RAW'] }))
     try {
       const bucket = await mf.getR2Bucket('BENCH_RAW')
-      // Node request streams lose their known length crossing the Miniflare proxy.
-      const bindings = { BENCH_RAW: {
-        put: async (key: string, body: ReadableStream, options: Parameters<typeof bucket.put>[2]) =>
-          bucket.put(key, await new Response(body).arrayBuffer(), options),
-        get: bucket.get.bind(bucket), head: bucket.head.bind(bucket),
-      } }
-      for (const kind of ['diff', 'timeline', 'video']) {
+      const bindings = { BENCH_RAW: bucket }
+      for (const [kind, data] of [['diff', 'diff --git a/a b/a'], ['timeline', '{"at":"2026-01-01","stage":"started"}'], ['video', '\0\0\0\x14ftypqt  ']]) {
         const url = `/v1/bench/batches/${batchId}/runs/${out[0].body.data.id}/artifacts/${kind}`
-        const put = (body: string) => app().request(url, { method: 'PUT', body, headers: {
-          'X-API-Key': plainKey, 'X-Content-SHA256': createHash('sha256').update(body).digest('hex'),
+        const put = (body: string, digestBody = body) => app().request(url, { method: 'PUT', body, headers: {
+          'Content-Length': String(Buffer.byteLength(body)), 'X-API-Key': plainKey, 'X-Content-SHA256': createHash('sha256').update(digestBody).digest('hex'),
         } }, bindings)
-        expect((await put(kind)).status).toBe(201)
-        expect((await put(kind)).status).toBe(200)
-        expect((await put('changed')).status).toBe(409)
+        expect((await put(data, 'incorrect')).status).toBe(422)
+        expect((await app().request(url, { method: 'PUT', headers: { 'X-API-Key': reader.plainKey } }, bindings)).status).toBe(403)
+        expect((await put(data)).status).toBe(201)
+        expect((await put(data)).status).toBe(200)
+        expect((await put(data + ' ', data)).status).toBe(422)
+        expect((await put(data + ' ')).status).toBe(409)
         const get = (token: string) => app().request(url, { headers: { 'X-API-Key': token } }, bindings)
-        expect(await (await get(reader.plainKey)).text()).toBe(kind)
+        expect(await (await get(reader.plainKey)).text()).toBe(data)
         expect((await get(foreign.plainKey)).status).toBe(404)
       }
+      const replaced = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, { ...runFiles[0], end_reason: 'rescored' })
+      const newId = ((await replaced.json()) as {data: {id: string}}).data.id
+      const restored = await app().request(`/v1/bench/batches/${batchId}/runs/${newId}/artifacts/diff`,
+        { headers: { 'X-API-Key': reader.plainKey } }, bindings)
+      expect(await restored.text()).toBe('diff --git a/a b/a')
     } finally { await mf.dispose() }
   })
 
