@@ -30,6 +30,7 @@ export function createTestDb(): TestDbHandle {
   const raw = new Database(':memory:')
   raw.pragma('foreign_keys = ON')
   const db = drizzle(raw, { schema })
+  Object.assign(db, { batch: (queries: { run(): unknown }[]) => raw.transaction(() => queries.map(query => query.run()))() })
   migrate(db, { migrationsFolder: MIGRATIONS_DIR })
   return {
     db: db as unknown as DrizzleD1Database<typeof schema>,

@@ -7,6 +7,7 @@
  * posting a changed file for the same run (a re-score) replaces the old rows.
  */
 import { and, desc, eq } from 'drizzle-orm'
+import type { BatchItem } from 'drizzle-orm/batch'
 import { nanoid } from 'nanoid'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import type * as schema from '../../db/schema'
@@ -177,20 +178,13 @@ export class BenchIngestService {
 
     if (this.raw) await this.raw.put(rawRef, rawText)
     const taskId = await this.taskFor(r)
-    if (existing) await this.db.delete(benchmarkResults).where(eq(benchmarkResults.id, existing.id)) // cascades
-
-    const id = nanoid()
-    try {
-      await this.writeRun(id, batchId, taskId, rawRef, r)
-    } catch (e) {
-      await this.db.delete(benchmarkResults).where(eq(benchmarkResults.id, id))
-      throw e
-    }
+    const id = existing?.id ?? nanoid()
+    await this.writeRun(id, batchId, taskId, rawRef, r, Boolean(existing))
     await this.refreshBatch(batchId, r)
     return { status: existing ? 'replaced' : 'new', id, runKey: r.run_id }
   }
 
-  private async writeRun(id: string, batchId: string, taskId: string, rawRef: string, r: RunFile) {
+  private async writeRun(id: string, batchId: string, taskId: string, rawRef: string, r: RunFile, replacing: boolean) {
     const t = r.ai?.totals ?? {}
     const judged = Object.entries(r.verdicts?.judges ?? {}).filter(([, j]) => j.status === 'judged')
     const qualities = judged.map(([, j]) => j.quality).filter((q): q is number => typeof q === 'number')
@@ -198,7 +192,7 @@ export class BenchIngestService {
     const withPerson = exchanges.length > 0 || /with-person$/.test(r.driver ?? '')
     const roles = rolesUsed(r)
 
-    await this.db.insert(benchmarkResults).values({
+    const row = {
       id,
       runId: batchId,
       runKey: r.run_id,
@@ -237,11 +231,21 @@ export class BenchIngestService {
       rawRef,
       startedAt: when(r.started_at),
       completedAt: when(r.ended_at),
-    })
+    }
+
+    const statements: [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]] = [
+      replacing ? this.db.update(benchmarkResults).set(row).where(eq(benchmarkResults.id, id))
+        : this.db.insert(benchmarkResults).values(row),
+    ]
+    if (replacing) {
+      for (const table of [runRoleUsage, runChecks, runEvents, judgeReviews]) {
+        statements.push(this.db.delete(table).where(eq(table.benchmarkResultId, id)))
+      }
+    }
 
     const byRole = r.ai?.by_role ?? []
     if (byRole.length) {
-      await this.db.insert(runRoleUsage).values(
+      statements.push(this.db.insert(runRoleUsage).values(
         byRole.map((x) => ({
           id: nanoid(),
           benchmarkResultId: id,
@@ -256,12 +260,12 @@ export class BenchIngestService {
           seconds: int(x.seconds),
           costUsd: micro(x.cost_usd_est),
         })),
-      )
+      ))
     }
 
     const checks = r.kit_checks?.checks ?? []
     if (checks.length) {
-      await this.db.insert(runChecks).values(
+      statements.push(this.db.insert(runChecks).values(
         checks.map((c) => ({
           id: nanoid(),
           benchmarkResultId: id,
@@ -270,7 +274,7 @@ export class BenchIngestService {
           pass: c.ok,
           detail: c.detail ? c.detail.slice(0, 2000) : null,
         })),
-      )
+      ))
     }
 
     const events = [
@@ -299,13 +303,13 @@ export class BenchIngestService {
       }),
     ]
     if (events.length) {
-      await this.db
+      statements.push(this.db
         .insert(runEvents)
-        .values(events.map((e, i) => ({ id: nanoid(), benchmarkResultId: id, seq: i + 1, ...e })))
+        .values(events.map((e, i) => ({ id: nanoid(), benchmarkResultId: id, seq: i + 1, ...e }))))
     }
 
     if (judged.length || Object.keys(r.verdicts?.judges ?? {}).length) {
-      await this.db.insert(judgeReviews).values(
+      statements.push(this.db.insert(judgeReviews).values(
         Object.entries(r.verdicts?.judges ?? {}).map(([name, j]) => ({
           id: nanoid(),
           benchmarkResultId: id,
@@ -324,8 +328,9 @@ export class BenchIngestService {
           seconds: int(j.seconds),
           costUsd: micro(j.cost_usd_est),
         })),
-      )
+      ))
     }
+    await this.db.batch(statements)
   }
 
   /** Batch facts that come from its runs: counts, ranking, app version. */
