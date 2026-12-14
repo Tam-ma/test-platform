@@ -17,6 +17,7 @@ import {
   runChecks,
   runEvents,
   runRoleUsage,
+  runMedia,
   testBank,
 } from '../db/schema'
 import { APIKeyService } from '../services/api-key.service'
@@ -257,8 +258,14 @@ describe('/v1/bench ingest (B2)', () => {
         expect(await (await get(reader.plainKey)).text()).toBe(data)
         expect((await get(foreign.plainKey)).status).toBe(404)
       }
+      await h.db.update(runMedia).set({ reviewedForPublishing: true }).where(eq(runMedia.kind, 'video'))
+      const metadata = () => h.db.select().from(runMedia).orderBy(runMedia.id)
+      const before = await metadata()
+      expect(before).toHaveLength(3)
       const replaced = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, { ...runFiles[0], end_reason: 'rescored' })
       const newId = ((await replaced.json()) as {data: {id: string}}).data.id
+      expect(newId).toBe(out[0].body.data.id)
+      expect(await metadata()).toEqual(before)
       const restored = await app().request(`/v1/bench/batches/${batchId}/runs/${newId}/artifacts/diff`,
         { headers: { 'X-API-Key': reader.plainKey } }, bindings)
       expect(await restored.text()).toBe('diff --git a/a b/a')
