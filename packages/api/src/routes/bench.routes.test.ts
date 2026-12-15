@@ -281,9 +281,12 @@ describe('/v1/bench ingest (B2)', () => {
     const object = { checksums: { toJSON: () => ({ sha256: digest }) } }
     let exists = false
     let racing = false
+    let unavailable = false
     const bindings = { BENCH_RAW: {
       head: async () => exists ? object : null,
       put: async (_key: string, stream: ReadableStream) => {
+        if (racing || unavailable) await new Promise(resolve => setTimeout(resolve, 20))
+        if (unavailable) throw new Error('Storage unavailable')
         if (racing) { exists = true; return null }
         await stream.pipeTo(new WritableStream({ write() {} }))
         exists = true
@@ -301,6 +304,11 @@ describe('/v1/bench ingest (B2)', () => {
       exists = false
       racing = true
       expect((await upload()).status).toBe(200)
+      exists = false
+      racing = false
+      unavailable = true
+      expect((await upload()).status).toBe(503)
+      unavailable = false
       bytes[4] = 0
       expect((await upload()).status).toBe(422)
     } finally { vi.unstubAllGlobals() }

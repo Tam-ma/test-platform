@@ -125,7 +125,10 @@ benchRoutes.put(artifactRoute, requireScope('bench:ingest'), async c => {
     let storageFailed = false
     const stop = async () => {
       stopped = true
-      await writer?.abort().catch(() => {})
+      await Promise.all([
+        fixed?.readable.cancel().catch(() => {}),
+        writer?.abort().catch(() => {}),
+      ])
     }
     // A competing conditional write may finish without consuming this stream.
     // Stop feeding storage but continue validating every byte of the incoming request.
