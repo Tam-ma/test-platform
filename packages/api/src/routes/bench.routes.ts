@@ -110,37 +110,87 @@ benchRoutes.put(artifactRoute, requireScope('bench:ingest'), async c => {
   if (!/^[a-f0-9]{64}$/.test(sha256)) return c.json({ error: 'Expected SHA-256 hex digest' }, 400)
   const length = c.req.header('Content-Length')
   if (!length || !/^\d+$/.test(length)) return c.json({ error: 'Content-Length required' }, 411)
-  if (Number(length) > 16 * 1024 * 1024) return c.json({ error: 'Single artifact exceeds 16 MiB' }, 413)
+  const size = Number(length)
   const kind = c.req.param('kind')
-  const bytes = await c.req.arrayBuffer()
-  if (bytes.byteLength !== Number(length) || (!bytes.byteLength && kind !== 'diff')) return c.json({ error: 'Invalid length' }, 400)
-  if (createHash('sha256').update(new Uint8Array(bytes)).digest('hex') !== sha256) return c.json({ error: 'Checksum mismatch' }, 422)
-  if (kind === 'video') {
-    if (String.fromCharCode(...new Uint8Array(bytes.slice(4, 8))) !== 'ftyp') return c.json({ error: 'Expected QuickTime file' }, 422)
+  const largeVideo = kind === 'video' && size > 16 * 1024 * 1024
+  if (size > (kind === 'video' ? 96 : 16) * 1024 * 1024) return c.json({ error: 'Artifact too large' }, 413)
+  let saved: R2Object | null
+  if (largeVideo) {
+    const stream = c.req.raw.body
+    if (!stream) return c.json({ error: 'Missing video' }, 400)
+    const existing = await bucket.head(key)
+    const fixed = existing ? null : new FixedLengthStream(size)
+    const writer = fixed?.writable.getWriter()
+    let stopped = false
+    let storageFailed = false
+    const stop = async () => {
+      stopped = true
+      await Promise.all([
+        fixed?.readable.cancel().catch(() => {}),
+        writer?.abort().catch(() => {}),
+      ])
+    }
+    // A competing conditional write may finish without consuming this stream.
+    // Stop feeding storage but continue validating every byte of the incoming request.
+    const put = fixed ? bucket.put(key, fixed.readable, { sha256, onlyIf: new Headers({ 'If-None-Match': '*' }) })
+      .then(async object => { if (!object) await stop(); return object },
+        async () => { storageFailed = true; await stop(); return null }) : Promise.resolve(null)
+    const hash = createHash('sha256')
+    const prefix = new Uint8Array(8)
+    let count = 0
+    const reader = stream.getReader()
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (count < 8) prefix.set(value.subarray(0, 8 - count), count)
+        count += value.byteLength
+        if (count > size || (count >= 8 && String.fromCharCode(...prefix.slice(4)) !== 'ftyp')) throw new Error()
+        hash.update(value)
+        if (writer && !stopped) await writer.write(value).catch(() => { stopped = true })
+      }
+      if (count !== size || hash.digest('hex') !== sha256) throw new Error()
+    } catch {
+      await Promise.all([stop(), reader.cancel().catch(() => {})])
+      await put
+      return c.json({ error: 'Invalid video bytes' }, 422)
+    } finally { reader.releaseLock() }
+    if (writer && !stopped) await writer.close().catch(() => {})
+    saved = await put
+    if (storageFailed) return c.json({ error: 'Video storage unavailable' }, 503)
   } else {
-    let text: string
-    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
-    catch { return c.json({ error: 'Expected UTF-8 text' }, 422) }
-    if (/\/(Users|home|Volumes)\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|-----BEGIN [^\n]*PRIVATE KEY|\b(?:sk-|ghp_|github_pat_)[\w-]{12,}/i.test(text)) {
-      return c.json({ error: 'Remove private data before upload' }, 422)
+    const bytes = await c.req.arrayBuffer()
+    if (bytes.byteLength !== size || (!bytes.byteLength && kind !== 'diff')) return c.json({ error: 'Invalid length' }, 400)
+    if (createHash('sha256').update(new Uint8Array(bytes)).digest('hex') !== sha256) return c.json({ error: 'Checksum mismatch' }, 422)
+    if (kind === 'video') {
+      if (String.fromCharCode(...new Uint8Array(bytes.slice(4, 8))) !== 'ftyp') return c.json({ error: 'Expected QuickTime file' }, 422)
+    } else {
+      let text: string
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+      catch { return c.json({ error: 'Expected UTF-8 text' }, 422) }
+      if (/\/(Users|home|Volumes)\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|-----BEGIN [^\n]*PRIVATE KEY|\b(?:sk-|ghp_|github_pat_)[\w-]{12,}/i.test(text)) {
+        return c.json({ error: 'Remove private data before upload' }, 422)
+      }
+      if (kind === 'diff' && text && !text.startsWith('diff --git ')) return c.json({ error: 'Expected Git diff' }, 422)
+      if (kind === 'timeline') {
+        try {
+          for (const line of text.trim().split('\n')) {
+            const row = JSON.parse(line)
+            const ui = ['ui_tool', 'ui_event'].includes(row.stage)
+            const fields = ui ? 'at,name,stage' : 'at,stage'
+            if (Object.keys(row).sort().join(',') !== fields || (ui && (typeof row.name !== 'string' || !/^[A-Za-z][A-Za-z0-9_.-]{0,100}$/.test(row.name))) || typeof row.at !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:T[0-9:.]+Z)?$/.test(row.at) || !Number.isFinite(Date.parse(row.at)) ||
+                !['ui_tool', 'ui_event', 'ui_request', 'started', 'patch_applied', 'request_failed', 'invalid_patch', 'incomplete_response'].includes(row.stage)) throw new Error()
+          }
+        } catch { return c.json({ error: 'Invalid timeline' }, 422) }
+      }
     }
-    if (kind === 'diff' && text && !text.startsWith('diff --git ')) return c.json({ error: 'Expected Git diff' }, 422)
-    if (kind === 'timeline') {
-      try {
-        for (const line of text.trim().split('\n')) {
-          const row = JSON.parse(line)
-          if (Object.keys(row).sort().join(',') !== 'at,stage' || !Number.isFinite(Date.parse(row.at)) ||
-              !['started', 'patch_applied', 'request_failed', 'invalid_patch', 'incomplete_response'].includes(row.stage)) throw new Error()
-        }
-      } catch { return c.json({ error: 'Invalid baseline timeline' }, 422) }
-    }
+    saved = await bucket.put(key, bytes, { sha256, onlyIf: new Headers({ 'If-None-Match': '*' }) })
   }
-  const saved = await bucket.put(key, bytes, { sha256, onlyIf: new Headers({ 'If-None-Match': '*' }) })
   const object = saved ?? await bucket.head(key)
   if (object?.checksums.toJSON().sha256 !== sha256) return c.json({ error: 'Artifact content conflict' }, 409)
   await c.get('db').insert(runMedia).values({
     id: c.req.param('result') + '/' + kind, benchmarkResultId: c.req.param('result'), kind,
-    r2Key: key, sizeBytes: bytes.byteLength, sha256, reviewedForPublishing: false,
+    r2Key: key, sizeBytes: size, sha256, reviewedForPublishing: false,
   }).onConflictDoNothing()
   return c.json({ status: saved ? 'new' : 'unchanged', sha256 }, saved ? 201 : 200)
 })
