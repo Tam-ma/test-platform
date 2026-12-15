@@ -20,7 +20,7 @@ node benchmark/bin/import-results.mjs "$KIT_RESULT_FOLDER" "$BATCH_ID"
 node benchmark/bin/import-results.mjs "$BASELINE_PROOF_FOLDER" "$BATCH_ID" --baseline
 ```
 
-The recorded UI files already use the v2 run schema. The importer identifies Desktop as the harness, preserves measured timings, kit checks and failure reasons, quality checks and judge verdicts, and uploads the sibling recording unchanged. It converts the timeline to private NDJSON containing the request timestamp and timestamped tool and application event names. Free text, screenshots, local paths and tool arguments stay in the kit. Single videos up to 96 MiB are supported.
+The recorded UI files already use the v2 run schema. The importer identifies Desktop as the harness, preserves measured timings, kit checks and failure reasons, quality checks and judge verdicts, and uploads the sibling recording unchanged. It converts the timeline to private NDJSON containing the request timestamp and timestamped tool and application event names. The timeline excludes free text, screenshots and tool arguments. Run records retain scrubbed check details, failure reasons and judge evidence. Original recordings can show visible screen content and are private to the organization, with publication review initially false. Single videos up to 96 MiB are supported.
 
 ## Gaps for the kit
 

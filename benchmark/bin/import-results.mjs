@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
+import { privateRecord, desktopRecord } from './private-record.mjs'
 
 const [folder, batch, mode, ...extra] = process.argv.slice(2)
 if (!folder || !batch || extra.length || (mode && mode !== '--baseline')) throw Error('Usage: import-results FOLDER BATCH_ID [--baseline]')
@@ -46,16 +47,9 @@ for (const file of mode ? ['result.json'] : (await readdir(folder)).filter(n => 
       ...t.app_events.map(e => ({ at: e.at, stage: 'ui_event', name: e.type }))]
     rows.sort((a,b) => Date.parse(a.at) - Date.parse(b.at))
     timeline = Buffer.from(rows.map(row => JSON.stringify(row)).join('\n') + '\n')
-    // Select benchmark data only. Desktop configuration, transcripts and account inventories stay on the runner.
-    record = Object.fromEntries(['schema','run_id','setup','task','run_index','started_at','ended_at','wall_time_s',
-      'outcome','end_reason','kit_checks','quality_checks','verdicts','failures','diff','roles_used','ceiling_minutes',
-      'too_slow','orchestrator_done'].filter(k => k in src).map(k => [k,src[k]]))
-    record.driver = 'tamma-desktop'
-    record.orchestrator = { provider: 'tamma-desktop', model: src.orchestrator.model }
-    record.app = { version: src.app?.version }
-    record.ai = { totals: src.ai?.totals, by_role: src.ai?.by_role }
+    record = desktopRecord(src)
   }
-  const {data} = await request('', { method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify(record) })
+  const {data} = await request('', { method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify(privateRecord(src, record)) })
   const artifacts = {}
   artifacts.timeline = await upload(data.id,'timeline',mode ? 'timeline.jsonl' : stem + '.timeline.json',timeline)
   artifacts.video = await upload(data.id,'video',mode ? 'video.mov' : stem + '.mov')

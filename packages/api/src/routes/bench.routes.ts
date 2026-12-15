@@ -119,32 +119,42 @@ benchRoutes.put(artifactRoute, requireScope('bench:ingest'), async c => {
     const stream = c.req.raw.body
     if (!stream) return c.json({ error: 'Missing video' }, 400)
     const existing = await bucket.head(key)
+    const fixed = existing ? null : new FixedLengthStream(size)
+    const writer = fixed?.writable.getWriter()
+    let stopped = false
+    let storageFailed = false
+    const stop = async () => {
+      stopped = true
+      await writer?.abort().catch(() => {})
+    }
+    // A competing conditional write may finish without consuming this stream.
+    // Stop feeding storage but continue validating every byte of the incoming request.
+    const put = fixed ? bucket.put(key, fixed.readable, { sha256, onlyIf: new Headers({ 'If-None-Match': '*' }) })
+      .then(async object => { if (!object) await stop(); return object },
+        async () => { storageFailed = true; await stop(); return null }) : Promise.resolve(null)
     const hash = createHash('sha256')
     const prefix = new Uint8Array(8)
     let count = 0
-    const checked = stream.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        if (count < 8) prefix.set(chunk.subarray(0, 8 - count), count)
-        count += chunk.byteLength
-        if (count > size || (count >= 8 && String.fromCharCode(...prefix.slice(4)) !== 'ftyp')) throw new Error('Invalid video')
-        hash.update(chunk)
-        controller.enqueue(chunk)
-      },
-      flush() {
-        if (count !== size || hash.digest('hex') !== sha256) throw new Error('Video checksum or length mismatch')
-      },
-    }))
-    if (existing) {
-      try { await checked.pipeTo(new WritableStream({ write() {} })) }
-      catch { return c.json({ error: 'Invalid video bytes' }, 422) }
-      saved = null
-    } else {
-      const fixed = new FixedLengthStream(size)
-      const pump = checked.pipeTo(fixed.writable)
-      const put = bucket.put(key, fixed.readable, { sha256, onlyIf: new Headers({ 'If-None-Match': '*' }) })
-      try { [saved] = await Promise.all([put, pump]) }
-      catch { return c.json({ error: 'Video upload failed' }, 422) }
-    }
+    const reader = stream.getReader()
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (count < 8) prefix.set(value.subarray(0, 8 - count), count)
+        count += value.byteLength
+        if (count > size || (count >= 8 && String.fromCharCode(...prefix.slice(4)) !== 'ftyp')) throw new Error()
+        hash.update(value)
+        if (writer && !stopped) await writer.write(value).catch(() => { stopped = true })
+      }
+      if (count !== size || hash.digest('hex') !== sha256) throw new Error()
+    } catch {
+      await Promise.all([stop(), reader.cancel().catch(() => {})])
+      await put
+      return c.json({ error: 'Invalid video bytes' }, 422)
+    } finally { reader.releaseLock() }
+    if (writer && !stopped) await writer.close().catch(() => {})
+    saved = await put
+    if (storageFailed) return c.json({ error: 'Video storage unavailable' }, 503)
   } else {
     const bytes = await c.req.arrayBuffer()
     if (bytes.byteLength !== size || (!bytes.byteLength && kind !== 'diff')) return c.json({ error: 'Invalid length' }, 400)
@@ -165,10 +175,10 @@ benchRoutes.put(artifactRoute, requireScope('bench:ingest'), async c => {
             const row = JSON.parse(line)
             const ui = ['ui_tool', 'ui_event'].includes(row.stage)
             const fields = ui ? 'at,name,stage' : 'at,stage'
-            if (Object.keys(row).sort().join(',') !== fields || (ui && !/^[A-Za-z][A-Za-z0-9_.-]{0,100}$/.test(row.name)) || !Number.isFinite(Date.parse(row.at)) ||
+            if (Object.keys(row).sort().join(',') !== fields || (ui && (typeof row.name !== 'string' || !/^[A-Za-z][A-Za-z0-9_.-]{0,100}$/.test(row.name))) || typeof row.at !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:T[0-9:.]+Z)?$/.test(row.at) || !Number.isFinite(Date.parse(row.at)) ||
                 !['ui_tool', 'ui_event', 'ui_request', 'started', 'patch_applied', 'request_failed', 'invalid_patch', 'incomplete_response'].includes(row.stage)) throw new Error()
           }
-        } catch { return c.json({ error: 'Invalid baseline timeline' }, 422) }
+        } catch { return c.json({ error: 'Invalid timeline' }, 422) }
       }
     }
     saved = await bucket.put(key, bytes, { sha256, onlyIf: new Headers({ 'If-None-Match': '*' }) })

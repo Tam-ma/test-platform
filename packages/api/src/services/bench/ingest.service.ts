@@ -189,7 +189,7 @@ export class BenchIngestService {
     const judged = Object.entries(r.verdicts?.judges ?? {}).filter(([, j]) => j.status === 'judged')
     const qualities = judged.map(([, j]) => j.quality).filter((q): q is number => typeof q === 'number')
     const exchanges = r.person_exchanges ?? []
-    const withPerson = exchanges.length > 0 || /with-person$/.test(r.driver ?? '')
+    const withPerson = r.driver === 'ui' || exchanges.length > 0 || /with-person$/.test(r.driver ?? '')
     const roles = rolesUsed(r)
 
     const row = {
@@ -205,7 +205,7 @@ export class BenchIngestService {
       setupLabel: r.setup.label ?? null,
       runIndex: r.run_index ?? null,
       answerMode: withPerson ? 'with_person' : 'one_shot',
-      personReplies: withPerson ? exchanges.filter((x) => x.action === 'answer').length : null,
+      personReplies: withPerson && (r.driver !== 'ui' || Array.isArray(r.person_exchanges)) ? exchanges.filter((x) => x.action === 'answer').length : null,
       compiles: bool(r.kit_checks?.pass),
       testPassRate: typeof r.verdicts?.kit_tests_pass === 'boolean' ? (r.verdicts.kit_tests_pass ? 100 : 0) : null,
       codeQualityScore: qualities.length ? Math.round((qualities.reduce((a, b) => a + b, 0) / qualities.length) * 100) : null,

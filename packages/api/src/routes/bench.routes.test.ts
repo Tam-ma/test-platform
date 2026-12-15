@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare'
 import { createHash } from 'node:crypto'
 import { Hono } from 'hono'
@@ -243,7 +243,7 @@ describe('/v1/bench ingest (B2)', () => {
     try {
       const bucket = await mf.getR2Bucket('BENCH_RAW')
       const bindings = { BENCH_RAW: bucket }
-      for (const [kind, data] of [['diff', 'diff --git a/a b/a'], ['timeline', '{"at":"2026-01-01","stage":"started"}'], ['video', '\0\0\0\x14ftypqt  ']]) {
+      for (const [kind, data] of [['diff', 'diff --git a/a b/a'], ['timeline', '{"at":"2026-01-01T00:00:00Z","stage":"ui_tool","name":"click"}'], ['video', '\0\0\0\x14ftypqt  ']]) {
         const url = `/v1/bench/batches/${batchId}/runs/${out[0].body.data.id}/artifacts/${kind}`
         const put = (body: string, digestBody = body) => app().request(url, { method: 'PUT', body, headers: {
           'Content-Length': String(Buffer.byteLength(body)), 'X-API-Key': plainKey, 'X-Content-SHA256': createHash('sha256').update(digestBody).digest('hex'),
@@ -270,6 +270,40 @@ describe('/v1/bench ingest (B2)', () => {
         { headers: { 'X-API-Key': reader.plainKey } }, bindings)
       expect(await restored.text()).toBe('diff --git a/a b/a')
     } finally { await mf.dispose() }
+  }, 30000)
+
+  it('validates large videos on creation and on concurrent or subsequent retries', async () => {
+    const { batchId, plainKey, out } = await batchWithRuns()
+    const base = `/v1/bench/batches/${batchId}/runs/${out[0].body.data.id}/artifacts/`
+    const bytes = new Uint8Array(16 * 1024 * 1024 + 1)
+    bytes.set([102,116,121,112], 4)
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    const object = { checksums: { toJSON: () => ({ sha256: digest }) } }
+    let exists = false
+    let racing = false
+    const bindings = { BENCH_RAW: {
+      head: async () => exists ? object : null,
+      put: async (_key: string, stream: ReadableStream) => {
+        if (racing) { exists = true; return null }
+        await stream.pipeTo(new WritableStream({ write() {} }))
+        exists = true
+        return object
+      },
+    } }
+    const upload = (hash = digest) => app().request(base + 'video', { method: 'PUT', body: bytes, headers: {
+      'X-API-Key': plainKey, 'Content-Length': String(bytes.length), 'X-Content-SHA256': hash,
+    } }, bindings)
+    vi.stubGlobal('FixedLengthStream', class extends TransformStream { constructor() { super() } })
+    try {
+      expect((await upload()).status).toBe(201)
+      expect((await upload()).status).toBe(200)
+      expect((await upload('0'.repeat(64))).status).toBe(422)
+      exists = false
+      racing = true
+      expect((await upload()).status).toBe(200)
+      bytes[4] = 0
+      expect((await upload()).status).toBe(422)
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('records person exchanges as events and the answer mode', async () => {
