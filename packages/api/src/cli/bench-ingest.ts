@@ -8,9 +8,9 @@
  * atomic lock file (`link(2)` from a pre-populated temp file containing pid+token, so no ownerless
  * window ever exists) and the created batch ID is persisted to `<dir>/.tp-batch-id` (or
  * `--batch-id-file`) so concurrent or repeated imports reuse the same batch ID and report
- * `unchanged`. A live owner's lock is never broken regardless of age; reclaiming a dead PID's lock
- * is serialized per dead token and atomically renames the verified stale lock to a unique trash
- * name before unlinking it, so two concurrent reclaimers can never delete a winner's live lock.
+ * `unchanged`. If a lock already exists with a live owner, we wait; if its owner is dead or it is
+ * an old-style directory lock, we fail loudly naming the path to delete and NEVER delete or rename
+ * another process's lock automatically.
  *
  * Passing `--backfill` explicitly re-posts all v2 run files against the persisted batch ID so the
  * server backfills NULL aggregate and per-check columns (via COALESCE guarded by raw_ref) and
@@ -86,60 +86,6 @@ function atomicCreateFile(targetPath: string, payload: string): boolean {
   }
 }
 
-/**
- * Reclaim a lock file whose observed owner PID is confirmed dead.
- * Serializes reclaimers of the same dead token via a per-token guard file, re-verifies the lock
- * still carries the exact dead token, then atomically renames it to a unique trash file and
- * verifies the trash token before unlinking. Never deletes a lock whose token changed or was not
- * verified.
- */
-export function reclaimDeadLock(lockFile: string, observed: LockOwner): boolean {
-  if (pidAlive(observed.pid)) return false
-  const tokenHash = createHash('sha256').update(observed.token).digest('hex').slice(0, 16)
-  const guardFile = `${lockFile}.reclaim-${tokenHash}`
-  const guardToken = `${process.pid}-${Date.now()}-${randomBytes(6).toString('hex')}`
-  const guardPayload = JSON.stringify({ pid: process.pid, token: guardToken, createdAt: Date.now() }) + '\n'
-
-  if (!atomicCreateFile(guardFile, guardPayload)) {
-    const guardOwner = readLockOwner(guardFile)
-    if (!guardOwner || pidAlive(guardOwner.pid)) return false
-    // Previous reclaimer itself died holding the guard: move its stale guard aside atomically.
-    const guardTrash = `${guardFile}.trash-${process.pid}-${randomBytes(6).toString('hex')}`
-    try {
-      fs.renameSync(guardFile, guardTrash)
-      if (readLockOwner(guardTrash)?.token === guardOwner.token) fs.rmSync(guardTrash, { force: true })
-    } catch {
-      return false
-    }
-    if (!atomicCreateFile(guardFile, guardPayload)) return false
-  }
-
-  try {
-    const current = readLockOwner(lockFile)
-    if (!current || current.token !== observed.token || current.pid !== observed.pid || pidAlive(current.pid)) {
-      return false
-    }
-    const trash = `${lockFile}.trash-${process.pid}-${randomBytes(6).toString('hex')}`
-    try {
-      fs.renameSync(lockFile, trash)
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return false
-      throw e
-    }
-    const trashed = readLockOwner(trash)
-    if (trashed && trashed.token === observed.token && !pidAlive(trashed.pid)) {
-      fs.rmSync(trash, { force: true })
-      return true
-    }
-    return false
-  } finally {
-    const g = readLockOwner(guardFile)
-    if (g && g.pid === process.pid && g.token === guardToken) {
-      fs.rmSync(guardFile, { force: true })
-    }
-  }
-}
-
 export async function withBatchLock<T>(
   lockFile: string,
   fn: (ownsLock: () => boolean) => Promise<T>,
@@ -154,11 +100,25 @@ export async function withBatchLock<T>(
 
   const deadline = Date.now() + (opts.timeoutMs ?? 120_000)
   while (!atomicCreateFile(lockFile, payload)) {
-    const observed = readLockOwner(lockFile)
-    if (observed && !pidAlive(observed.pid)) {
-      if (reclaimDeadLock(lockFile, observed)) continue
+    let st: fs.Stats
+    try {
+      st = fs.lstatSync(lockFile)
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') continue
+      throw e
     }
-    if (Date.now() > deadline) throw new Error(`Timed out waiting for batch lock ${lockFile}`)
+    if (st.isDirectory()) {
+      throw new Error(`Stale directory batch lock found at ${lockFile}; inspect and remove ${lockFile} manually before retrying`)
+    }
+    const observed = readLockOwner(lockFile)
+    if (!observed) {
+      if (!fs.existsSync(lockFile)) continue
+      throw new Error(`Unreadable batch lock at ${lockFile}; inspect and remove ${lockFile} manually before retrying`)
+    }
+    if (!pidAlive(observed.pid)) {
+      throw new Error(`Stale batch lock held by dead pid ${observed.pid} at ${lockFile}; remove ${lockFile} manually and retry`)
+    }
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for batch lock ${lockFile} (held by live pid ${observed.pid})`)
     await sleep(50)
   }
 

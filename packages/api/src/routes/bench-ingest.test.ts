@@ -15,7 +15,6 @@ import { benchmarkResults, benchmarkRuns, organizations, runChecks, users } from
 import { eq } from 'drizzle-orm'
 import { APIKeyService } from '../services/api-key.service'
 import { FROZEN_TASKS } from '../services/bench/tasks'
-import { readLockOwner, reclaimDeadLock } from '../cli/bench-ingest'
 import { v1Routes } from './v1.routes'
 
 async function startFixtureServer() {
@@ -150,42 +149,32 @@ it('persists .tp-batch-id, serializes concurrent first imports into one batch, a
         expect(out.stdout).toContain(`batch ${batchId} (reused)`)
         expect(await h.db.select().from(benchmarkRuns)).toHaveLength(3) // no extra batch created for lockDirTest
 
-        // Round 4 Item 2: Deterministic two-reclaimer race: if Reclaimer A already replaced a dead
-        // lock with a live lock, Reclaimer B holding the stale observation MUST NOT delete A's lock.
-        const raceDir = await mkdtemp(path.join(tmpdir(), 'bench-ingest-reclaim-race-'))
-        try {
-          const raceLock = path.join(raceDir, '.tp-batch-id.lock')
-          const deadObserved = { pid: 999999, token: 'dead-token-race', createdAt: Date.now() - 10_000 }
-          fs.writeFileSync(raceLock, JSON.stringify(deadObserved) + '\n')
-          // Reclaimer A wins reclamation and creates its own new live lock.
-          expect(reclaimDeadLock(raceLock, deadObserved)).toBe(true)
-          const liveOwner = { pid: process.pid, token: 'reclaimer-A-live', createdAt: Date.now() }
-          fs.writeFileSync(raceLock, JSON.stringify(liveOwner) + '\n')
-          // Reclaimer B attempts to reclaim using the stale observation it read before A won.
-          expect(reclaimDeadLock(raceLock, deadObserved)).toBe(false)
-          expect(readLockOwner(raceLock)).toMatchObject({ pid: process.pid, token: 'reclaimer-A-live' })
-        } finally {
-          await rm(raceDir, { recursive: true, force: true })
-        }
-
-        // Dead PID lock IS broken cleanly, and two concurrent reclaimers against the same dead-PID
-        // lock create only ONE batch without deleting the winner's new live lock (Round 4 Item 2).
+        // Round 5 Item 3: Dead PID lock fails loudly naming the lock path and NEVER deletes/renames it.
         const deadDir = await mkdtemp(path.join(tmpdir(), 'bench-ingest-dead-lock-'))
         try {
           await writeFile(path.join(deadDir, 's1__orch-dead__task-tabby-currency__run-1.json'), JSON.stringify(makeRunFile('s1__orch-dead__task-tabby-currency__run-1')))
           const deadLock = path.join(deadDir, '.tp-batch-id.lock')
           fs.writeFileSync(deadLock, JSON.stringify({ pid: 999999, token: 'dead-holder', createdAt: Date.now() - 10_000 }) + '\n')
           const batchesBefore = (await h.db.select().from(benchmarkRuns)).length
-          const [r1, r2] = await Promise.all([
-            runIngest(deadDir, 'local-dead-lock'),
-            runIngest(deadDir, 'local-dead-lock'),
-          ])
-          expect((await h.db.select().from(benchmarkRuns)).length).toBe(batchesBefore + 1)
-          const deadCombined = `${r1.stdout}\n${r2.stdout}`
-          expect(deadCombined).toContain('1 new')
-          expect(deadCombined).toContain('1 unchanged')
+          await expect(runIngest(deadDir, 'local-dead-lock')).rejects.toThrow(deadLock)
+          expect(fs.existsSync(deadLock)).toBe(true) // lock was NOT automatically deleted or renamed
+          expect((await h.db.select().from(benchmarkRuns)).length).toBe(batchesBefore)
         } finally {
           await rm(deadDir, { recursive: true, force: true })
+        }
+
+        // Round 5 Item 3: Old-style directory lock fails loudly naming the lock path and is NOT deleted.
+        const dirLockTest = await mkdtemp(path.join(tmpdir(), 'bench-ingest-dir-lock-'))
+        try {
+          await writeFile(path.join(dirLockTest, 's1__orch-dir__task-tabby-currency__run-1.json'), JSON.stringify(makeRunFile('s1__orch-dir__task-tabby-currency__run-1')))
+          const oldDirLock = path.join(dirLockTest, '.tp-batch-id.lock')
+          fs.mkdirSync(oldDirLock)
+          const batchesBefore = (await h.db.select().from(benchmarkRuns)).length
+          await expect(runIngest(dirLockTest, 'local-dir-lock')).rejects.toThrow(oldDirLock)
+          expect(fs.existsSync(oldDirLock) && fs.lstatSync(oldDirLock).isDirectory()).toBe(true)
+          expect((await h.db.select().from(benchmarkRuns)).length).toBe(batchesBefore)
+        } finally {
+          await rm(dirLockTest, { recursive: true, force: true })
         }
 
         // Round 4 Item 5: bench-ingest.ts --backfill re-posts against saved batch ID and fills NULL per-check counts.
