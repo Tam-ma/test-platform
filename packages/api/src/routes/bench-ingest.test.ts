@@ -4,18 +4,19 @@ import { once } from 'node:events'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Hono } from 'hono'
 import { nanoid } from 'nanoid'
 import { createTestDb } from '../test-utils/db'
-import { organizations, users } from '../db/schema'
+import { benchmarkRuns, organizations, users } from '../db/schema'
 import { APIKeyService } from '../services/api-key.service'
 import { FROZEN_TASKS } from '../services/bench/tasks'
 import { v1Routes } from './v1.routes'
 
-it('persists .tp-batch-id so re-running bench-ingest with --batch reports unchanged and writes .tp-imported.json', async () => {
+async function startFixtureServer() {
   const h = createTestDb()
   const app = new Hono<{ Bindings: Record<string, unknown>; Variables: Record<string, unknown> }>()
   app.use('*', async (c, next) => {
@@ -47,60 +48,79 @@ it('persists .tp-batch-id so re-running bench-ingest with --batch reports unchan
     res.writeHead(response.status, Object.fromEntries(response.headers.entries()))
     res.end(Buffer.from(await response.arrayBuffer()))
   })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const addr = server.address()
+  if (!addr || typeof addr === 'string') throw new Error('Missing port')
+  return { h, server, port: addr.port, plainKey }
+}
 
+function makeRunFile(runId: string) {
+  const tabby = FROZEN_TASKS.find((t) => t.task === 'tabby-currency')!
+  return {
+    schema: 'tamma-benchmark-run/2',
+    run_id: runId,
+    dry_run: false,
+    driver: 'cli',
+    setup: { id: 1, label: 'No playbook, Jev off' },
+    orchestrator: { account: 'codex', model: 'test-model', provider: 'codex' },
+    task_version: tabby.version,
+    starter_sha256: tabby.sha256,
+    task: { id: 'tabby-currency', slug: 'tabby-currency', version: tabby.version, starter_sha256: tabby.sha256, title: 'Tabby', request: tabby.ticket },
+    started_at: '2026-12-16T06:00:00.000Z',
+    ended_at: '2026-12-16T06:10:00.000Z',
+    outcome: 'done',
+    end_reason: 'workflow_finished',
+    wall_time_s: 500,
+    active_task_time_s: 500,
+    time_limit_s: 1800,
+    total_elapsed_s: 600,
+  }
+}
+
+it('persists .tp-batch-id, serializes concurrent first imports into one batch, and fails loudly on bad result files', async () => {
+  const { h, server, port, plainKey } = await startFixtureServer()
   const dir = await mkdtemp(path.join(tmpdir(), 'bench-ingest-cli-'))
+  const badDir = await mkdtemp(path.join(tmpdir(), 'bench-ingest-bad-'))
+  const apiDir = fileURLToPath(new URL('../..', import.meta.url))
+  const tsxBin = path.join(apiDir, 'node_modules', '.bin', 'tsx')
+  const script = path.join(apiDir, 'src', 'cli', 'bench-ingest.ts')
+
+  const runIngest = (targetDir: string, label: string) =>
+    promisify(execFile)(tsxBin, [script, '--dir', targetDir, '--batch', label, '--url', `http://127.0.0.1:${port}`, '--require-runs'], {
+      cwd: apiDir,
+      env: { ...process.env, BENCH_API_KEY: plainKey },
+    })
+
   try {
-    server.listen(0, '127.0.0.1')
-    await once(server, 'listening')
-    const addr = server.address()
-    if (!addr || typeof addr === 'string') throw new Error('Missing port')
-
-    const tabby = FROZEN_TASKS.find((t) => t.task === 'tabby-currency')!
-    const runFile = {
-      schema: 'tamma-benchmark-run/2',
-      run_id: 's1__orch-test__task-tabby-currency__run-1',
-      dry_run: false,
-      driver: 'cli',
-      setup: { id: 1, label: 'No playbook, Jev off' },
-      orchestrator: { account: 'codex', model: 'test-model', provider: 'codex' },
-      task_version: tabby.version,
-      starter_sha256: tabby.sha256,
-      task: { id: 'tabby-currency', slug: 'tabby-currency', version: tabby.version, starter_sha256: tabby.sha256, title: 'Tabby', request: tabby.ticket },
-      started_at: '2026-12-16T06:00:00.000Z',
-      ended_at: '2026-12-16T06:10:00.000Z',
-      outcome: 'done',
-      end_reason: 'workflow_finished',
-      wall_time_s: 500,
-      active_task_time_s: 500,
-      time_limit_s: 1800,
-      total_elapsed_s: 600,
-    }
-    await writeFile(path.join(dir, 'run1.json'), JSON.stringify(runFile))
-
-    const apiDir = fileURLToPath(new URL('../..', import.meta.url))
-    const tsxBin = path.join(apiDir, 'node_modules', '.bin', 'tsx')
-    const script = path.join(apiDir, 'src', 'cli', 'bench-ingest.ts')
-    const runIngest = () =>
-      promisify(execFile)(tsxBin, [script, '--dir', dir, '--batch', 'local-retry-test', '--url', `http://127.0.0.1:${addr.port}`, '--require-runs'], {
-        cwd: apiDir,
-        env: { ...process.env, BENCH_API_KEY: plainKey },
-      })
-
-    const first = await runIngest()
-    expect(first.stdout).toContain('1 new')
+    // 1. Concurrent first imports against the same directory create ONLY ONE batch.
+    await writeFile(path.join(dir, 's1__orch-test__task-tabby-currency__run-1.json'), JSON.stringify(makeRunFile('s1__orch-test__task-tabby-currency__run-1')))
+    const [a, b] = await Promise.all([runIngest(dir, 'local-concurrent'), runIngest(dir, 'local-concurrent')])
+    const batches = await h.db.select().from(benchmarkRuns)
+    expect(batches).toHaveLength(1)
     const batchId = (await readFile(path.join(dir, '.tp-batch-id'), 'utf8')).trim()
-    expect(batchId.length).toBeGreaterThan(5)
+    expect(batchId).toBe(batches[0].id)
+    const combined = `${a.stdout}\n${b.stdout}`
+    expect(combined).toContain('1 new')
+    expect(combined).toContain('1 unchanged')
 
-    const second = await runIngest()
-    expect(second.stdout).toContain(`batch ${batchId} (reused)`)
-    expect(second.stdout).toContain('1 unchanged')
-
+    // 2. Subsequent re-run reuses the batch ID and reports unchanged.
+    const third = await runIngest(dir, 'local-concurrent')
+    expect(third.stdout).toContain(`batch ${batchId} (reused)`)
+    expect(third.stdout).toContain('1 unchanged')
     const marker = JSON.parse(await readFile(path.join(dir, '.tp-imported.json'), 'utf8'))
     expect(marker.batch_id).toBe(batchId)
-    expect(marker.runs['run1.json']?.status).toBe('unchanged')
+    expect(marker.runs['s1__orch-test__task-tabby-currency__run-1.json']?.status).toBe('unchanged')
+
+    // 3. Corrupt / bad expected run file fails loudly with non-zero exit and does not write .tp-imported.json.
+    await writeFile(path.join(badDir, 's1__orch-good__task-tabby-currency__run-1.json'), JSON.stringify(makeRunFile('s1__orch-good__task-tabby-currency__run-1')))
+    await writeFile(path.join(badDir, 's1__orch-broken__task-tabby-currency__run-2.json'), '{not-valid-json')
+    await expect(runIngest(badDir, 'local-bad')).rejects.toThrow()
+    expect(fs.existsSync(path.join(badDir, '.tp-imported.json'))).toBe(false)
   } finally {
     server.close()
     h.close()
     await rm(dir, { recursive: true, force: true })
+    await rm(badDir, { recursive: true, force: true })
   }
-}, 20000)
+}, 30000)

@@ -4,13 +4,13 @@
  *   BENCH_API_KEY=ak_... npx tsx src/cli/bench-ingest.ts --dir <results folder> --batch <label> [--url http://localhost:3187] [--dry]
  *   ... --batch-id <id>   add to an existing batch instead of starting one
  *
- * When called with `--batch <label>`, the created batch ID is persisted to `<dir>/.tp-batch-id`
- * (or `--batch-id-file <path>`) and reused on subsequent runs so re-importing the same folder
- * reports `unchanged` instead of creating duplicate batches. On a clean import of one or more
- * v2 run files, `<dir>/.tp-imported.json` records each imported file's SHA-256 and batch ID.
+ * When called with `--batch <label>`, batch creation is serialized per directory via an atomic
+ * mkdir lock and the created batch ID is persisted to `<dir>/.tp-batch-id` (or `--batch-id-file`)
+ * so concurrent or repeated imports reuse the same batch ID and report `unchanged`.
  *
- * Reads every `*.json` with schema tamma-benchmark-run/2 (other files are skipped) and reports
- * what was new, replaced, unchanged or refused. The platform redacts each file before storing it.
+ * Expected run files (`s<N>__*.json`, `result.json`) that fail to read, parse, or carry schema
+ * `tamma-benchmark-run/2` are reported loudly and cause a non-zero exit without writing
+ * `<dir>/.tp-imported.json`.
  */
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -19,6 +19,71 @@ import path from 'node:path'
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`)
   return i === -1 ? undefined : process.argv[i + 1]
+}
+
+const isIgnoredJson = (name: string) => name.startsWith('.') || name === 'summary.json' || name.endsWith('.timeline.json')
+const isExpectedRunFile = (name: string) => /^s\d+__.*\.json$/.test(name) || name === 'result.json'
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function withDirLock<T>(lockDir: string, fn: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + 30_000
+  while (true) {
+    try {
+      fs.mkdirSync(lockDir)
+      break
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException)?.code
+      if (code !== 'EEXIST') throw e
+      // Clear stale lock left by a crashed process (> 60s old).
+      try {
+        const st = fs.statSync(lockDir)
+        if (Date.now() - st.mtimeMs > 60_000) {
+          fs.rmSync(lockDir, { recursive: true, force: true })
+          continue
+        }
+      } catch {
+        continue
+      }
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for batch lock ${lockDir}`)
+      await sleep(50)
+    }
+  }
+  try {
+    return await fn()
+  } finally {
+    fs.rmSync(lockDir, { recursive: true, force: true })
+  }
+}
+
+async function resolveBatchId(
+  dir: string,
+  batchIdFile: string,
+  explicitBatchId: string | undefined,
+  label: string | undefined,
+  dryRun: boolean,
+  base: string,
+  headers: Record<string, string>,
+): Promise<{ batchId: string; reused: boolean }> {
+  if (explicitBatchId) return { batchId: explicitBatchId, reused: false }
+  const lockDir = path.join(dir, '.tp-batch-id.lock')
+  return withDirLock(lockDir, async () => {
+    if (fs.existsSync(batchIdFile)) {
+      const saved = fs.readFileSync(batchIdFile, 'utf8').trim()
+      if (saved) return { batchId: saved, reused: true }
+    }
+    const res = await fetch(`${base}/v1/bench/batches`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ label, dryRun }),
+    })
+    if (!res.ok) throw new Error(`could not start a batch: ${res.status} ${await res.text()}`)
+    const batchId = ((await res.json()) as { data: { id: string } }).data.id
+    const tmpFile = `${batchIdFile}.tmp-${process.pid}-${Date.now()}`
+    fs.writeFileSync(tmpFile, `${batchId}\n`)
+    fs.renameSync(tmpFile, batchIdFile)
+    return { batchId, reused: false }
+  })
 }
 
 async function main() {
@@ -32,39 +97,41 @@ async function main() {
   const headers = { 'X-API-Key': key, 'Content-Type': 'application/json' }
   const batchIdFile = arg('batch-id-file') ?? path.join(dir, '.tp-batch-id')
 
-  let batchId = arg('batch-id')
-  let reused = false
-  if (!batchId && fs.existsSync(batchIdFile)) {
-    const saved = fs.readFileSync(batchIdFile, 'utf8').trim()
-    if (saved) {
-      batchId = saved
-      reused = true
-    }
-  }
-  if (!batchId) {
-    const res = await fetch(`${base}/v1/bench/batches`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ label: arg('batch'), dryRun: process.argv.includes('--dry') }),
-    })
-    if (!res.ok) throw new Error(`could not start a batch: ${res.status} ${await res.text()}`)
-    batchId = ((await res.json()) as { data: { id: string } }).data.id
-    fs.writeFileSync(batchIdFile, `${batchId}\n`)
-  }
+  const { batchId, reused } = await resolveBatchId(
+    dir,
+    batchIdFile,
+    arg('batch-id'),
+    arg('batch'),
+    process.argv.includes('--dry'),
+    base,
+    headers,
+  )
   console.log(`batch ${batchId}${reused ? ' (reused)' : ''}`)
 
   const counts: Record<string, number> = {}
   const importedRuns: Record<string, { id: string; status: string; sha256: string }> = {}
-  for (const f of fs.readdirSync(dir).filter((x) => !x.startsWith('.') && x.endsWith('.json')).sort()) {
+  const candidates = fs.readdirSync(dir).filter((x) => !isIgnoredJson(x) && x.endsWith('.json')).sort()
+
+  for (const f of candidates) {
+    const expected = isExpectedRunFile(f)
     let raw: string
     let body: unknown
     try {
       raw = fs.readFileSync(path.join(dir, f), 'utf8')
       body = JSON.parse(raw)
-    } catch {
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      counts.bad = (counts.bad ?? 0) + 1
+      console.error(`bad       ${f} (read/parse failed: ${msg})`)
       continue
     }
-    if ((body as { schema?: string })?.schema !== 'tamma-benchmark-run/2') continue
+    if ((body as { schema?: string })?.schema !== 'tamma-benchmark-run/2') {
+      if (expected) {
+        counts.bad = (counts.bad ?? 0) + 1
+        console.error(`bad       ${f} (expected schema tamma-benchmark-run/2, got ${String((body as { schema?: unknown })?.schema ?? 'missing')})`)
+      }
+      continue
+    }
     const res = await fetch(`${base}/v1/bench/batches/${batchId}/runs`, { method: 'POST', headers, body: JSON.stringify(body) })
     const out = (await res.json().catch(() => ({}))) as { data?: { id: string; status: string }; error?: string }
     const status = res.ok ? out.data!.status : 'refused'
@@ -79,12 +146,15 @@ async function main() {
     console.log(`${status.padEnd(9)} ${f}${res.ok ? '' : ` (${res.status}: ${out.error ?? ''})`}`)
   }
   console.log(Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ') || 'no results files found')
-  if (counts.refused) process.exit(1)
+  if (counts.refused || counts.bad) process.exit(1)
   if (Object.keys(importedRuns).length > 0) {
+    const markerFile = path.join(dir, '.tp-imported.json')
+    const tmpMarker = `${markerFile}.tmp-${process.pid}-${Date.now()}`
     fs.writeFileSync(
-      path.join(dir, '.tp-imported.json'),
+      tmpMarker,
       JSON.stringify({ batch_id: batchId, imported_at: new Date().toISOString(), runs: importedRuns }, null, 2) + '\n',
     )
+    fs.renameSync(tmpMarker, markerFile)
   } else if (process.argv.includes('--require-runs')) {
     console.error(`no tamma-benchmark-run/2 files found in ${dir}`)
     process.exit(1)

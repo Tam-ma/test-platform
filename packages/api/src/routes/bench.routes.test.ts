@@ -370,6 +370,53 @@ describe('/v1/bench ingest (B2)', () => {
     }
     expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badShaNoVer)).status).toBe(400)
 
+    // 5b. Empty string is a conflict/invalid, never treated as absent -> 400
+    const badEmptyTopVer = {
+      ...structuredClone(base),
+      task_version: '',
+      task: { ...base.task, version: tabby.version },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badEmptyTopVer)).status).toBe(400)
+
+    const badEmptySha = {
+      ...structuredClone(base),
+      task_version: tabby.version,
+      starter_sha256: '',
+      task: { ...base.task, version: tabby.version, starter_sha256: tabby.sha256 },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badEmptySha)).status).toBe(400)
+
+    // 5c. Non-64-hex or uppercase hash -> 400
+    const badUpperSha = {
+      ...structuredClone(base),
+      task_version: tabby.version,
+      starter_sha256: tabby.sha256.toUpperCase(),
+      task: { ...base.task, version: tabby.version, starter_sha256: tabby.sha256.toUpperCase() },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badUpperSha)).status).toBe(400)
+
+    // 5d. Published frozen version with altered ticket -> 400
+    const badTicket = {
+      ...structuredClone(base),
+      task_version: tabby.version,
+      starter_sha256: tabby.sha256,
+      task: { ...base.task, version: tabby.version, starter_sha256: tabby.sha256, request: tabby.ticket + '\nTAMPERED' },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badTicket)).status).toBe(400)
+
+    // 5e. Published frozen version with omitted request & checksum (e.g. baseline) takes canonical ticket & checksum from frozen bundle
+    const baselineMinimal = {
+      ...structuredClone(base),
+      run_id: 'prov-check-baseline-canonical',
+      task: { id: 'tabby-currency', slug: 'tabby-currency', version: tabby.version },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, baselineMinimal)).status).toBe(201)
+    const [storedBaseline] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.runKey, 'prov-check-baseline-canonical'))
+    expect(storedBaseline?.starterSha256).toBe(tabby.sha256)
+    const [storedTask] = await h.db.select().from(testBank).where(eq(testBank.id, `tabby-currency@${tabby.version}`))
+    expect(storedTask?.prompt).toBe(tabby.ticket)
+    expect(storedTask?.starterCode).toBe(JSON.stringify({ sha256: tabby.sha256 }))
+
     // 6. Legacy unversioned run (no version, no checksum) -> accepted (201)
     const legacy = structuredClone(base)
     expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, legacy)).status).toBe(201)
@@ -499,6 +546,50 @@ describe('/v1/bench ingest (B2)', () => {
 
     const [taskRow] = await h.db.select().from(testBank).where(eq(testBank.id, `tabby-currency@${tabby.version}`))
     expect(taskRow?.starterCode).toBe(JSON.stringify({ sha256: tabby.sha256 }))
+  })
+
+  it('separates correctness from on-time in comparison and uses active task time for the median', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'cmp-scoring' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const gc = FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
+
+    const mkRun = (runId: string, overrides: Record<string, unknown>) => ({
+      ...structuredClone(runFiles[0]),
+      run_id: runId,
+      setup: { id: 1, label: 'No playbook, Jev off' },
+      orchestrator: { account: 'codex', model: 'model-x', provider: 'codex' },
+      task_version: gc.version,
+      starter_sha256: gc.sha256,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: gc.version, starter_sha256: gc.sha256, title: 'Gridcalc', request: gc.ticket },
+      ...overrides,
+    })
+
+    // Run 1: checks pass, ON TIME (active 200s, total elapsed 600s)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('cmp-1', {
+      wall_time_s: 500, active_task_time_s: 200, total_elapsed_s: 600, too_slow: false,
+      kit_checks: { pass: true, acceptance: { passed: 42, total: 42, failed: 0 }, checks: [] },
+    }))).status).toBe(201)
+
+    // Run 2: checks pass, TOO SLOW (active 400s, total elapsed 900s) -> checksPassed++ but NOT passed!
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('cmp-2', {
+      wall_time_s: 800, active_task_time_s: 400, total_elapsed_s: 900, too_slow: true,
+      kit_checks: { pass: true, acceptance: { passed: 42, total: 42, failed: 0 }, checks: [] },
+    }))).status).toBe(201)
+
+    const cmp = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/comparison`)
+    expect(cmp.status).toBe(200)
+    expect(((await cmp.json()) as { data: unknown[] }).data).toEqual([
+      expect.objectContaining({
+        runs: 2,
+        checksPassed: 2,
+        onTime: 1,
+        tooSlow: 1,
+        passed: 1,
+        medianActiveSeconds: 300,
+        medianSeconds: 300,
+      }),
+    ])
   })
 
   it('stores immutable run artifacts and streams them back within the organization', async () => {

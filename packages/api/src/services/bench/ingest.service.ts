@@ -21,7 +21,7 @@ import {
   testBank,
 } from '../../db/schema'
 import { accountLabel, redactRun, runFileSchema, sha256Hex, type RunFile } from './run-file'
-import { getFrozenTask } from './tasks'
+import { getFrozenTask, type FrozenTaskBundle } from './tasks'
 
 type DB = DrizzleD1Database<typeof schema>
 
@@ -66,45 +66,68 @@ interface VerifiedProvenance {
   slug: string
   version: string
   starterSha256: string | null
+  frozen: FrozenTaskBundle | null
 }
 
+const HEX64 = /^[a-f0-9]{64}$/
+const isPresent = (v: string | null | undefined): v is string => v !== undefined && v !== null
+
 /**
- * Validates task version and starter checksum provenance.
- * - Legacy unversioned runs (no version and no starter checksum) are accepted as `unversioned`.
+ * Validates task version, starter checksum, and ticket provenance strictly.
+ * - Any present hash/version field (including empty string) is validated; empty string is a conflict, not absent.
  * - Top-level and nested version/checksum fields must agree when both are present.
- * - Versioned runs must match a published frozen task, and any supplied checksum must match it.
+ * - Published frozen versions take canonical ticket and starter checksum from the frozen bundle,
+ *   and refuse records whose ticket or checksum disagrees.
+ * - Genuinely unversioned legacy records (no version and no starter checksum) are accepted.
  */
 function verifyProvenance(r: RunFile): VerifiedProvenance {
   const slug = r.task.slug ?? r.task.id
-  const topVersion = r.task_version ?? null
-  const nestedVersion = r.task.version ?? null
-  if (topVersion && nestedVersion && topVersion !== nestedVersion) {
+  const hasTopVer = isPresent(r.task_version)
+  const hasNestedVer = isPresent(r.task.version)
+  if (hasTopVer && hasNestedVer && r.task_version !== r.task.version) {
     throw new IngestError('Conflicting task version fields (task_version vs task.version)', 400)
   }
-  const topSha = r.starter_sha256 ?? null
-  const nestedSha = r.task.starter_sha256 ?? null
-  if (topSha && nestedSha && topSha !== nestedSha) {
+  const hasTopSha = isPresent(r.starter_sha256)
+  const hasNestedSha = isPresent(r.task.starter_sha256)
+  if (hasTopSha && hasNestedSha && r.starter_sha256 !== r.task.starter_sha256) {
     throw new IngestError('Conflicting starter checksum fields (starter_sha256 vs task.starter_sha256)', 400)
   }
 
-  const version = nestedVersion ?? topVersion
-  const starterSha256 = topSha ?? nestedSha
+  for (const [label, val] of [['task_version', r.task_version], ['task.version', r.task.version]] as const) {
+    if (!isPresent(val)) continue
+    if (val === 'unversioned') continue
+    if (!HEX64.test(val)) {
+      throw new IngestError(`Invalid ${label}: expected 64 lowercase hex`, 400)
+    }
+  }
+  for (const [label, val] of [['starter_sha256', r.starter_sha256], ['task.starter_sha256', r.task.starter_sha256]] as const) {
+    if (!isPresent(val)) continue
+    if (!HEX64.test(val)) {
+      throw new IngestError(`Invalid ${label}: expected 64 lowercase hex`, 400)
+    }
+  }
+
+  const version = hasNestedVer ? r.task.version : hasTopVer ? r.task_version : null
+  const starterSha = hasTopSha ? r.starter_sha256 : hasNestedSha ? r.task.starter_sha256 : null
 
   if (!version || version === 'unversioned') {
-    if (starterSha256) {
+    if (starterSha !== null) {
       throw new IngestError('starter_sha256 requires a matching frozen task version', 400)
     }
-    return { slug, version: 'unversioned', starterSha256: null }
+    return { slug, version: 'unversioned', starterSha256: null, frozen: null }
   }
 
   const frozen = getFrozenTask(slug, version)
   if (!frozen) {
     throw new IngestError(`Unknown frozen task version: ${slug}@${version}`, 400)
   }
-  if (starterSha256 && starterSha256 !== frozen.sha256) {
+  if (starterSha !== null && starterSha !== frozen.sha256) {
     throw new IngestError(`Starter checksum mismatch for ${slug}@${version}`, 400)
   }
-  return { slug, version, starterSha256 }
+  if (isPresent(r.task.request) && r.task.request !== frozen.ticket) {
+    throw new IngestError(`Task ticket mismatch for ${slug}@${version}`, 400)
+  }
+  return { slug, version, starterSha256: frozen.sha256, frozen }
 }
 const when = (iso: string | null | undefined) => {
   if (!iso) return null
@@ -178,15 +201,13 @@ export class BenchIngestService {
 
   /** The task version a run belongs to. Until tasks are uploaded (B6.2), a placeholder row stands in. */
   private async taskFor(r: RunFile, prov: VerifiedProvenance): Promise<string> {
-    const { slug, version, starterSha256 } = prov
+    const { slug, version, frozen } = prov
     const [found] = await this.db
       .select({ id: testBank.id })
       .from(testBank)
       .where(and(eq(testBank.slug, slug), eq(testBank.version, version)))
     if (found) return found.id
     const id = `${slug}@${version}`
-    const frozen = version !== 'unversioned' ? getFrozenTask(slug, version) : null
-    const storedSha = starterSha256 ?? frozen?.sha256 ?? null
     await this.db
       .insert(testBank)
       .values({
@@ -201,8 +222,8 @@ export class BenchIngestService {
         difficulty: 'unknown',
         title: r.task.title ?? slug,
         description: '',
-        prompt: r.task.request ?? '',
-        starterCode: storedSha ? JSON.stringify({ sha256: storedSha }) : null,
+        prompt: frozen ? frozen.ticket : (r.task.request ?? ''),
+        starterCode: frozen ? JSON.stringify({ sha256: frozen.sha256 }) : null,
         // The hidden parts are not uploaded yet (B6.2); nothing secret is stored here.
         solution: '{}',
         testSuite: '{}',
@@ -261,6 +282,14 @@ export class BenchIngestService {
     const activeTaskS = r.active_task_time_s ?? r.timing?.active_task_time_s ?? r.wall_time_s
     const timeLimitS = r.time_limit_s ?? r.timing?.time_limit_s ?? r.timing?.ceiling_s ?? (typeof r.ceiling_minutes === 'number' ? r.ceiling_minutes * 60 : null)
     const totalElapsedS = r.total_elapsed_s ?? r.timing?.total_elapsed_s ?? (startedAt && completedAt ? (completedAt.getTime() - startedAt.getTime()) / 1000 : null)
+    const tooSlow =
+      typeof r.too_slow === 'boolean'
+        ? r.too_slow
+        : r.outcome === 'timeout' || r.end_reason === 'harness_timeout'
+          ? true
+          : typeof r.on_time_limit_minutes === 'number' && typeof activeTaskS === 'number'
+            ? activeTaskS > r.on_time_limit_minutes * 60
+            : null
 
     const row = {
       id,
@@ -278,6 +307,7 @@ export class BenchIngestService {
       answerMode: withPerson ? 'with_person' : 'one_shot',
       personReplies: withPerson && (r.driver !== 'ui' || Array.isArray(r.person_exchanges)) ? exchanges.filter((x) => x.action === 'answer').length : null,
       compiles: bool(r.kit_checks?.pass),
+      tooSlow,
       acceptancePassed: acceptance.passed,
       acceptanceTotal: acceptance.total,
       testPassRate: typeof r.verdicts?.kit_tests_pass === 'boolean' ? (r.verdicts.kit_tests_pass ? 100 : 0) : null,

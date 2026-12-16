@@ -237,6 +237,7 @@ export const benchmarkResults = sqliteTable('benchmark_results', {
 
   // Automated metrics
   compiles: integer('compiles', { mode: 'boolean' }), // agent runs: every kit check passed
+  tooSlow: integer('too_slow', { mode: 'boolean' }), // agent runs: exceeded on-time limit or ceiling
   acceptancePassed: integer('acceptance_passed'),
   acceptanceTotal: integer('acceptance_total'),
   testPassRate: integer('test_pass_rate'), // 0-100. agent runs: the project's own tests (100 or 0)

@@ -77,6 +77,7 @@ export const runFileSchema = z.looseObject({
   total_elapsed_s: num,
   on_time_limit_minutes: num,
   ceiling_minutes: num,
+  too_slow: bool,
   timing: z
     .looseObject({
       active_task_time_s: num,
