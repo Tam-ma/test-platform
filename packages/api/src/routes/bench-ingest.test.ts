@@ -117,6 +117,53 @@ it('persists .tp-batch-id, serializes concurrent first imports into one batch, a
     await writeFile(path.join(badDir, 's1__orch-broken__task-tabby-currency__run-2.json'), '{not-valid-json')
     await expect(runIngest(badDir, 'local-bad')).rejects.toThrow()
     expect(fs.existsSync(path.join(badDir, '.tp-imported.json'))).toBe(false)
+
+    // 4. Item 7: Wrong-schema daemon-s<N>__*.json file is also recognized as an expected run file and fails loudly.
+    const daemonBadDir = await mkdtemp(path.join(tmpdir(), 'bench-ingest-daemon-bad-'))
+    try {
+      await writeFile(path.join(daemonBadDir, 's1__orch-good__task-tabby-currency__run-1.json'), JSON.stringify(makeRunFile('s1__orch-good__task-tabby-currency__run-1')))
+      await writeFile(path.join(daemonBadDir, 'daemon-s1__orch-x__task-tabby-currency__run-1.json'), JSON.stringify({ schema: 'wrong/1' }))
+      await expect(runIngest(daemonBadDir, 'local-daemon-bad')).rejects.toThrow()
+      expect(fs.existsSync(path.join(daemonBadDir, '.tp-imported.json'))).toBe(false)
+    } finally {
+      await rm(daemonBadDir, { recursive: true, force: true })
+    }
+
+    // 5. Item 4: Live PID lock older than 60s is NOT broken; dead PID lock IS broken cleanly.
+    const lockDirTest = await mkdtemp(path.join(tmpdir(), 'bench-ingest-lock-'))
+    try {
+      await writeFile(path.join(lockDirTest, 's1__orch-lock__task-tabby-currency__run-1.json'), JSON.stringify(makeRunFile('s1__orch-lock__task-tabby-currency__run-1')))
+      const lockPath = path.join(lockDirTest, '.tp-batch-id.lock')
+      fs.mkdirSync(lockPath)
+      fs.writeFileSync(path.join(lockPath, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'live-holder' }))
+      const oldTime = new Date(Date.now() - 120_000)
+      fs.utimesSync(lockPath, oldTime, oldTime)
+
+      // Start importer while our live PID holds an aged lock; release and write existing batchId after 300ms.
+      const pending = runIngest(lockDirTest, 'local-lock-live')
+      await new Promise((r) => setTimeout(r, 300))
+      expect(fs.existsSync(lockPath)).toBe(true) // live lock was NOT broken despite age > 60s
+      await writeFile(path.join(lockDirTest, '.tp-batch-id'), `${batchId}\n`)
+      fs.rmSync(lockPath, { recursive: true, force: true })
+      const out = await pending
+      expect(out.stdout).toContain(`batch ${batchId} (reused)`)
+      expect(await h.db.select().from(benchmarkRuns)).toHaveLength(3) // no extra batch created for lockDirTest
+
+      // Dead PID lock IS broken cleanly.
+      const deadDir = await mkdtemp(path.join(tmpdir(), 'bench-ingest-dead-lock-'))
+      try {
+        await writeFile(path.join(deadDir, 's1__orch-dead__task-tabby-currency__run-1.json'), JSON.stringify(makeRunFile('s1__orch-dead__task-tabby-currency__run-1')))
+        const deadLock = path.join(deadDir, '.tp-batch-id.lock')
+        fs.mkdirSync(deadLock)
+        fs.writeFileSync(path.join(deadLock, 'owner.json'), JSON.stringify({ pid: 999999, token: 'dead-holder' }))
+        const deadOut = await runIngest(deadDir, 'local-dead-lock')
+        expect(deadOut.stdout).toContain('1 new')
+      } finally {
+        await rm(deadDir, { recursive: true, force: true })
+      }
+    } finally {
+      await rm(lockDirTest, { recursive: true, force: true })
+    }
   } finally {
     server.close()
     h.close()

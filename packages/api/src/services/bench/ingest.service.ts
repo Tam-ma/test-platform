@@ -203,10 +203,21 @@ export class BenchIngestService {
   private async taskFor(r: RunFile, prov: VerifiedProvenance): Promise<string> {
     const { slug, version, frozen } = prov
     const [found] = await this.db
-      .select({ id: testBank.id })
+      .select({ id: testBank.id, prompt: testBank.prompt, starterCode: testBank.starterCode })
       .from(testBank)
       .where(and(eq(testBank.slug, slug), eq(testBank.version, version)))
-    if (found) return found.id
+    if (found) {
+      if (frozen) {
+        const canonicalStarter = JSON.stringify({ sha256: frozen.sha256 })
+        const patch: Partial<{ prompt: string; starterCode: string }> = {}
+        if (!found.prompt) patch.prompt = frozen.ticket
+        if (!found.starterCode) patch.starterCode = canonicalStarter
+        if (Object.keys(patch).length > 0) {
+          await this.db.update(testBank).set(patch).where(eq(testBank.id, found.id))
+        }
+      }
+      return found.id
+    }
     const id = `${slug}@${version}`
     await this.db
       .insert(testBank)
@@ -241,25 +252,58 @@ export class BenchIngestService {
     const batch = await this.getBatch(organizationId, batchId)
     if (!batch) throw new IngestError('Batch not found', 404)
 
-    // Redact first, so nothing below (rows, raw copy, errors) can hold a path or account name.
+    // Verify provenance on the original record BEFORE redaction so account names that also appear
+    // in a frozen ticket (e.g. "team") do not corrupt the canonical ticket check. Only redacted
+    // data is ever persisted or echoed in validation errors.
+    const rawParsed = runFileSchema.safeParse(body)
     const redacted = await redactRun(organizationId, body)
     const parsed = runFileSchema.safeParse(redacted)
-    if (!parsed.success) throw new IngestError('Not a tamma-benchmark-run/2 file', 400, parsed.error.issues)
+    if (!parsed.success || !rawParsed.success) {
+      throw new IngestError('Not a tamma-benchmark-run/2 file', 400, parsed.success ? undefined : parsed.error.issues)
+    }
     const r = parsed.data
     if (r.dry_run !== batch.dryRun) {
       throw new IngestError(`A ${r.dry_run ? 'dry' : 'real'} run cannot go into a ${batch.dryRun ? 'dry' : 'real'} batch`, 409)
     }
-    const prov = verifyProvenance(r)
+    const prov = verifyProvenance(rawParsed.data)
 
     const rawText = JSON.stringify(redacted)
     const hash = await sha256Hex(rawText)
     const rawRef = `bench/${organizationId}/${batchId}/${encodeURIComponent(r.run_id)}/${hash}.json`
 
     const [existing] = await this.db
-      .select({ id: benchmarkResults.id, rawRef: benchmarkResults.rawRef })
+      .select({
+        id: benchmarkResults.id,
+        rawRef: benchmarkResults.rawRef,
+        starterSha256: benchmarkResults.starterSha256,
+        acceptancePassed: benchmarkResults.acceptancePassed,
+        acceptanceTotal: benchmarkResults.acceptanceTotal,
+        activeTaskMs: benchmarkResults.activeTaskMs,
+        timeLimitMs: benchmarkResults.timeLimitMs,
+        totalElapsedMs: benchmarkResults.totalElapsedMs,
+        tooSlow: benchmarkResults.tooSlow,
+      })
       .from(benchmarkResults)
       .where(and(eq(benchmarkResults.runId, batchId), eq(benchmarkResults.runKey, r.run_id)))
-    if (existing?.rawRef === rawRef) return { status: 'unchanged', id: existing.id, runKey: r.run_id }
+
+    if (existing?.rawRef === rawRef) {
+      // Backfill any newly added columns that were NULL on rows imported before migrations 0005/0006.
+      const derived = this.deriveNewMetrics(r, prov.starterSha256)
+      const patch: Partial<typeof benchmarkResults.$inferInsert> = {}
+      if (existing.starterSha256 === null && derived.starterSha256 !== null) patch.starterSha256 = derived.starterSha256
+      if (existing.acceptancePassed === null && derived.acceptancePassed !== null) patch.acceptancePassed = derived.acceptancePassed
+      if (existing.acceptanceTotal === null && derived.acceptanceTotal !== null) patch.acceptanceTotal = derived.acceptanceTotal
+      if (existing.activeTaskMs === null && derived.activeTaskMs !== null) patch.activeTaskMs = derived.activeTaskMs
+      if (existing.timeLimitMs === null && derived.timeLimitMs !== null) patch.timeLimitMs = derived.timeLimitMs
+      if (existing.totalElapsedMs === null && derived.totalElapsedMs !== null) patch.totalElapsedMs = derived.totalElapsedMs
+      if (existing.tooSlow === null && derived.tooSlow !== null) patch.tooSlow = derived.tooSlow
+      await this.taskFor(r, prov)
+      if (Object.keys(patch).length > 0) {
+        await this.db.update(benchmarkResults).set(patch).where(eq(benchmarkResults.id, existing.id))
+        return { status: 'replaced', id: existing.id, runKey: r.run_id }
+      }
+      return { status: 'unchanged', id: existing.id, runKey: r.run_id }
+    }
 
     if (this.raw) await this.raw.put(rawRef, rawText)
     const taskId = await this.taskFor(r, prov)
@@ -269,13 +313,7 @@ export class BenchIngestService {
     return { status: existing ? 'replaced' : 'new', id, runKey: r.run_id }
   }
 
-  private async writeRun(id: string, batchId: string, taskId: string, starterSha256: string | null, rawRef: string, r: RunFile, replacing: boolean) {
-    const t = r.ai?.totals ?? {}
-    const judged = Object.entries(r.verdicts?.judges ?? {}).filter(([, j]) => j.status === 'judged')
-    const qualities = judged.map(([, j]) => j.quality).filter((q): q is number => typeof q === 'number')
-    const exchanges = r.person_exchanges ?? []
-    const withPerson = r.driver === 'ui' || exchanges.length > 0 || /with-person$/.test(r.driver ?? '')
-    const roles = rolesUsed(r)
+  private deriveNewMetrics(r: RunFile, starterSha256: string | null) {
     const acceptance = parseAcceptanceCounts(r)
     const startedAt = when(r.started_at)
     const completedAt = when(r.ended_at)
@@ -290,13 +328,35 @@ export class BenchIngestService {
           : typeof r.on_time_limit_minutes === 'number' && typeof activeTaskS === 'number'
             ? activeTaskS > r.on_time_limit_minutes * 60
             : null
+    return {
+      starterSha256,
+      acceptancePassed: acceptance.passed,
+      acceptanceTotal: acceptance.total,
+      activeTaskS,
+      activeTaskMs: ms(activeTaskS),
+      timeLimitMs: ms(timeLimitS),
+      totalElapsedMs: ms(totalElapsedS),
+      tooSlow,
+      startedAt,
+      completedAt,
+    }
+  }
+
+  private async writeRun(id: string, batchId: string, taskId: string, starterSha256: string | null, rawRef: string, r: RunFile, replacing: boolean) {
+    const t = r.ai?.totals ?? {}
+    const judged = Object.entries(r.verdicts?.judges ?? {}).filter(([, j]) => j.status === 'judged')
+    const qualities = judged.map(([, j]) => j.quality).filter((q): q is number => typeof q === 'number')
+    const exchanges = r.person_exchanges ?? []
+    const withPerson = r.driver === 'ui' || exchanges.length > 0 || /with-person$/.test(r.driver ?? '')
+    const roles = rolesUsed(r)
+    const derived = this.deriveNewMetrics(r, starterSha256)
 
     const row = {
       id,
       runId: batchId,
       runKey: r.run_id,
       taskId,
-      starterSha256,
+      starterSha256: derived.starterSha256,
       modelId: r.orchestrator.model,
       modelName: r.orchestrator.model,
       modelProvider: r.orchestrator.provider ?? r.driver ?? null,
@@ -307,15 +367,15 @@ export class BenchIngestService {
       answerMode: withPerson ? 'with_person' : 'one_shot',
       personReplies: withPerson && (r.driver !== 'ui' || Array.isArray(r.person_exchanges)) ? exchanges.filter((x) => x.action === 'answer').length : null,
       compiles: bool(r.kit_checks?.pass),
-      tooSlow,
-      acceptancePassed: acceptance.passed,
-      acceptanceTotal: acceptance.total,
+      tooSlow: derived.tooSlow,
+      acceptancePassed: derived.acceptancePassed,
+      acceptanceTotal: derived.acceptanceTotal,
       testPassRate: typeof r.verdicts?.kit_tests_pass === 'boolean' ? (r.verdicts.kit_tests_pass ? 100 : 0) : null,
       codeQualityScore: qualities.length ? Math.round((qualities.reduce((a, b) => a + b, 0) / qualities.length) * 100) : null,
-      latencyMs: ms(r.wall_time_s ?? activeTaskS),
-      activeTaskMs: ms(activeTaskS),
-      timeLimitMs: ms(timeLimitS),
-      totalElapsedMs: ms(totalElapsedS),
+      latencyMs: ms(r.wall_time_s ?? derived.activeTaskS),
+      activeTaskMs: derived.activeTaskMs,
+      timeLimitMs: derived.timeLimitMs,
+      totalElapsedMs: derived.totalElapsedMs,
       inputTokens: int(t.input_tokens),
       outputTokens: int(t.output_tokens),
       cacheReadTokens: int(t.cache_read_tokens),
@@ -335,8 +395,8 @@ export class BenchIngestService {
       linesAdded: int(r.diff?.lines_added),
       linesRemoved: int(r.diff?.lines_removed),
       rawRef,
-      startedAt,
-      completedAt,
+      startedAt: derived.startedAt,
+      completedAt: derived.completedAt,
     }
 
     const statements: [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]] = [
@@ -378,8 +438,8 @@ export class BenchIngestService {
           checkId: c.id,
           kind: checkKind(c.id),
           pass: c.ok,
-          passedCount: int(c.passed ?? (c.id === 'acceptance_tests' ? acceptance.passed : null)),
-          totalCount: int(c.total ?? (c.id === 'acceptance_tests' ? acceptance.total : null)),
+          passedCount: int(c.passed ?? (c.id === 'acceptance_tests' ? derived.acceptancePassed : null)),
+          totalCount: int(c.total ?? (c.id === 'acceptance_tests' ? derived.acceptanceTotal : null)),
           detail: c.detail ? c.detail.slice(0, 2000) : null,
         })),
       ))

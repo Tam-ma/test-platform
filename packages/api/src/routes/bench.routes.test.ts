@@ -592,6 +592,86 @@ describe('/v1/bench ingest (B2)', () => {
     ])
   })
 
+  it('fills missing canonical task_bank fields on existing row, verifies provenance before redaction (account "team"), and treats migrated timeout rows with null tooSlow as not passed', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'round3-fixes' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const gc = FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
+
+    // Item 5: Pre-existing test_bank row with empty prompt and null starterCode
+    await h.db.insert(testBank).values({
+      id: `gridcalc-sort@${gc.version}`,
+      format: 'agent-ticket',
+      slug: 'gridcalc-sort',
+      version: gc.version,
+      status: 'active',
+      language: 'javascript',
+      scenario: 'agent-ticket',
+      difficulty: 'unknown',
+      title: 'gridcalc-sort',
+      description: '',
+      prompt: '',
+      starterCode: null,
+      solution: '{}',
+      testSuite: '{}',
+      source: 'kit-ingest',
+    })
+
+    // Finding A: Real gridcalc-sort ticket contains "team budgets"; account named "team" must still pass provenance before redaction!
+    const teamRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 's1__orch-team__task-gridcalc-sort__run-1',
+      orchestrator: { account: 'team', model: 'model-team', provider: 'codex' },
+      task_version: gc.version,
+      starter_sha256: gc.sha256,
+      task: {
+        id: 'gridcalc-sort',
+        slug: 'gridcalc-sort',
+        version: gc.version,
+        starter_sha256: gc.sha256,
+        title: 'Gridcalc',
+        request: gc.ticket,
+      },
+      outcome: 'timeout',
+      end_reason: 'harness_timeout',
+      too_slow: true,
+      wall_time_s: 1800,
+      active_task_time_s: 1800,
+      kit_checks: { pass: true, acceptance: { passed: 42, total: 42, failed: 0 }, checks: [] },
+    }
+
+    const res = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, teamRun)
+    expect(res.status).toBe(201)
+    const insertedId = ((await res.json()) as { data: { id: string } }).data.id
+
+    // Item 5: Existing test_bank row must now be backfilled with canonical ticket and starter checksum
+    const [taskRow] = await h.db.select().from(testBank).where(eq(testBank.id, `gridcalc-sort@${gc.version}`))
+    expect(taskRow?.prompt).toBe(gc.ticket)
+    expect(taskRow?.starterCode).toBe(JSON.stringify({ sha256: gc.sha256 }))
+
+    // Item 9: Simulate pre-0006 migrated row where tooSlow is null despite outcome=timeout / endReason=harness_timeout
+    const [storedRow] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.id, insertedId))
+    expect(storedRow).toBeDefined()
+    await h.db.update(benchmarkResults).set({ tooSlow: null, activeTaskMs: null }).where(eq(benchmarkResults.id, storedRow.id))
+
+    const cmpNull = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/comparison`)
+    expect(cmpNull.status).toBe(200)
+    expect(((await cmpNull.json()) as { data: unknown[] }).data).toEqual([
+      expect.objectContaining({ runs: 1, checksPassed: 1, passed: 0, tooSlow: 1 }),
+    ])
+
+    // Item 9: Identical re-import backfills null new columns
+    const reimport = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, teamRun)
+    expect(reimport.status).toBe(200)
+    const [afterBackfill] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.id, storedRow.id))
+    expect(afterBackfill?.tooSlow).toBe(true)
+    expect(afterBackfill?.activeTaskMs).toBe(1800000)
+
+    // Subsequent identical re-import is unchanged
+    const again = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, teamRun)
+    expect(((await again.json()) as { data: { status: string } }).data.status).toBe('unchanged')
+  })
+
   it('stores immutable run artifacts and streams them back within the organization', async () => {
     const { batchId, plainKey, orgId, out } = await batchWithRuns()
     const reader = await new APIKeyService({ db: h.db }).generateKey({

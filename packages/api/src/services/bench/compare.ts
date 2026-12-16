@@ -25,14 +25,15 @@ export function compareRuns(runs: Run[]) {
       return activeMs === null ? [] : [activeMs / 1000]
     })
     const medianActiveSeconds = median(activeSeconds)
+    const isTooSlow = (r: Run) => r.tooSlow === true || r.outcome === 'timeout' || r.endReason === 'harness_timeout'
     return {
       task: first.taskId, agent: first.modelProvider, setup: first.setupId, model: first.modelId,
       agentVersion: first.agentVersion, runs: group.length,
-      // Matches kit scoring: a run only counts as passed when checks pass AND it was not too_slow.
-      passed: group.filter(r => r.compiles === true && r.tooSlow !== true).length,
+      // Matches kit scoring: a run only counts as passed when checks pass AND it was not too_slow/timeout.
+      passed: group.filter(r => r.compiles === true && !isTooSlow(r)).length,
       checksPassed: group.filter(r => r.compiles === true).length,
-      onTime: group.filter(r => r.tooSlow === false).length,
-      tooSlow: group.filter(r => r.tooSlow === true).length,
+      onTime: group.filter(r => r.tooSlow === false && !isTooSlow(r)).length,
+      tooSlow: group.filter(r => isTooSlow(r)).length,
       measuredPasses: group.filter(r => r.compiles !== null).length,
       falseDone: group.filter(r => r.falseDone).length,
       singleRoleRuns: group.filter(r => r.singleRoleRun).length,

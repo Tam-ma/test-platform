@@ -132,6 +132,13 @@ export const runFileSchema = z.looseObject({
 
 export type RunFile = z.infer<typeof runFileSchema>
 
+/** Shared result-file classification (matches kit summarize.mjs + baseline result.json). */
+export const EXPECTED_RUN_FILE_RE = /^(?:(?:daemon-)?s\d+__.*\.json|result\.json)$/
+export const isIgnoredResultJson = (name: string) =>
+  name.startsWith('.') || name === 'summary.json' || name.endsWith('.timeline.json')
+export const isExpectedRunFile = (name: string) =>
+  !isIgnoredResultJson(name) && EXPECTED_RUN_FILE_RE.test(name)
+
 // ---- redaction ----------------------------------------------------------------------------------
 
 /** Keys whose values are local paths or machine detail. Dropped wherever they appear. */
