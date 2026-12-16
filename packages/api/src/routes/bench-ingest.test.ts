@@ -11,9 +11,11 @@ import { fileURLToPath } from 'node:url'
 import { Hono } from 'hono'
 import { nanoid } from 'nanoid'
 import { createTestDb } from '../test-utils/db'
-import { benchmarkRuns, organizations, users } from '../db/schema'
+import { benchmarkResults, benchmarkRuns, organizations, runChecks, users } from '../db/schema'
+import { eq } from 'drizzle-orm'
 import { APIKeyService } from '../services/api-key.service'
 import { FROZEN_TASKS } from '../services/bench/tasks'
+import { readLockOwner, reclaimDeadLock } from '../cli/bench-ingest'
 import { v1Routes } from './v1.routes'
 
 async function startFixtureServer() {
@@ -129,41 +131,90 @@ it('persists .tp-batch-id, serializes concurrent first imports into one batch, a
       await rm(daemonBadDir, { recursive: true, force: true })
     }
 
-    // 5. Item 4: Live PID lock older than 60s is NOT broken; dead PID lock IS broken cleanly.
-    const lockDirTest = await mkdtemp(path.join(tmpdir(), 'bench-ingest-lock-'))
-    try {
-      await writeFile(path.join(lockDirTest, 's1__orch-lock__task-tabby-currency__run-1.json'), JSON.stringify(makeRunFile('s1__orch-lock__task-tabby-currency__run-1')))
-      const lockPath = path.join(lockDirTest, '.tp-batch-id.lock')
-      fs.mkdirSync(lockPath)
-      fs.writeFileSync(path.join(lockPath, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'live-holder' }))
-      const oldTime = new Date(Date.now() - 120_000)
-      fs.utimesSync(lockPath, oldTime, oldTime)
-
-      // Start importer while our live PID holds an aged lock; release and write existing batchId after 300ms.
-      const pending = runIngest(lockDirTest, 'local-lock-live')
-      await new Promise((r) => setTimeout(r, 300))
-      expect(fs.existsSync(lockPath)).toBe(true) // live lock was NOT broken despite age > 60s
-      await writeFile(path.join(lockDirTest, '.tp-batch-id'), `${batchId}\n`)
-      fs.rmSync(lockPath, { recursive: true, force: true })
-      const out = await pending
-      expect(out.stdout).toContain(`batch ${batchId} (reused)`)
-      expect(await h.db.select().from(benchmarkRuns)).toHaveLength(3) // no extra batch created for lockDirTest
-
-      // Dead PID lock IS broken cleanly.
-      const deadDir = await mkdtemp(path.join(tmpdir(), 'bench-ingest-dead-lock-'))
+      // 5. Item 4 / Round 4 Item 2: Live PID lock older than 60s is NOT broken; dead PID lock IS broken cleanly.
+      const lockDirTest = await mkdtemp(path.join(tmpdir(), 'bench-ingest-lock-'))
       try {
-        await writeFile(path.join(deadDir, 's1__orch-dead__task-tabby-currency__run-1.json'), JSON.stringify(makeRunFile('s1__orch-dead__task-tabby-currency__run-1')))
-        const deadLock = path.join(deadDir, '.tp-batch-id.lock')
-        fs.mkdirSync(deadLock)
-        fs.writeFileSync(path.join(deadLock, 'owner.json'), JSON.stringify({ pid: 999999, token: 'dead-holder' }))
-        const deadOut = await runIngest(deadDir, 'local-dead-lock')
-        expect(deadOut.stdout).toContain('1 new')
+        await writeFile(path.join(lockDirTest, 's1__orch-lock__task-tabby-currency__run-1.json'), JSON.stringify(makeRunFile('s1__orch-lock__task-tabby-currency__run-1')))
+        const lockPath = path.join(lockDirTest, '.tp-batch-id.lock')
+        fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'live-holder', createdAt: Date.now() - 120_000 }) + '\n')
+        const oldTime = new Date(Date.now() - 120_000)
+        fs.utimesSync(lockPath, oldTime, oldTime)
+
+        // Start importer while our live PID holds an aged lock; release and write existing batchId after 300ms.
+        const pending = runIngest(lockDirTest, 'local-lock-live')
+        await new Promise((r) => setTimeout(r, 300))
+        expect(fs.existsSync(lockPath)).toBe(true) // live lock was NOT broken despite age > 60s
+        await writeFile(path.join(lockDirTest, '.tp-batch-id'), `${batchId}\n`)
+        fs.rmSync(lockPath, { force: true })
+        const out = await pending
+        expect(out.stdout).toContain(`batch ${batchId} (reused)`)
+        expect(await h.db.select().from(benchmarkRuns)).toHaveLength(3) // no extra batch created for lockDirTest
+
+        // Round 4 Item 2: Deterministic two-reclaimer race: if Reclaimer A already replaced a dead
+        // lock with a live lock, Reclaimer B holding the stale observation MUST NOT delete A's lock.
+        const raceDir = await mkdtemp(path.join(tmpdir(), 'bench-ingest-reclaim-race-'))
+        try {
+          const raceLock = path.join(raceDir, '.tp-batch-id.lock')
+          const deadObserved = { pid: 999999, token: 'dead-token-race', createdAt: Date.now() - 10_000 }
+          fs.writeFileSync(raceLock, JSON.stringify(deadObserved) + '\n')
+          // Reclaimer A wins reclamation and creates its own new live lock.
+          expect(reclaimDeadLock(raceLock, deadObserved)).toBe(true)
+          const liveOwner = { pid: process.pid, token: 'reclaimer-A-live', createdAt: Date.now() }
+          fs.writeFileSync(raceLock, JSON.stringify(liveOwner) + '\n')
+          // Reclaimer B attempts to reclaim using the stale observation it read before A won.
+          expect(reclaimDeadLock(raceLock, deadObserved)).toBe(false)
+          expect(readLockOwner(raceLock)).toMatchObject({ pid: process.pid, token: 'reclaimer-A-live' })
+        } finally {
+          await rm(raceDir, { recursive: true, force: true })
+        }
+
+        // Dead PID lock IS broken cleanly, and two concurrent reclaimers against the same dead-PID
+        // lock create only ONE batch without deleting the winner's new live lock (Round 4 Item 2).
+        const deadDir = await mkdtemp(path.join(tmpdir(), 'bench-ingest-dead-lock-'))
+        try {
+          await writeFile(path.join(deadDir, 's1__orch-dead__task-tabby-currency__run-1.json'), JSON.stringify(makeRunFile('s1__orch-dead__task-tabby-currency__run-1')))
+          const deadLock = path.join(deadDir, '.tp-batch-id.lock')
+          fs.writeFileSync(deadLock, JSON.stringify({ pid: 999999, token: 'dead-holder', createdAt: Date.now() - 10_000 }) + '\n')
+          const batchesBefore = (await h.db.select().from(benchmarkRuns)).length
+          const [r1, r2] = await Promise.all([
+            runIngest(deadDir, 'local-dead-lock'),
+            runIngest(deadDir, 'local-dead-lock'),
+          ])
+          expect((await h.db.select().from(benchmarkRuns)).length).toBe(batchesBefore + 1)
+          const deadCombined = `${r1.stdout}\n${r2.stdout}`
+          expect(deadCombined).toContain('1 new')
+          expect(deadCombined).toContain('1 unchanged')
+        } finally {
+          await rm(deadDir, { recursive: true, force: true })
+        }
+
+        // Round 4 Item 5: bench-ingest.ts --backfill re-posts against saved batch ID and fills NULL per-check counts.
+        const bfDir = await mkdtemp(path.join(tmpdir(), 'bench-ingest-bf-'))
+        try {
+          const runObj = {
+            ...makeRunFile('s1__orch-bf__task-tabby-currency__run-1'),
+            kit_checks: { pass: true, checks: [{ id: 'acceptance_tests', ok: true, detail: '26/26 pass' }] },
+          }
+          await writeFile(path.join(bfDir, 's1__orch-bf__task-tabby-currency__run-1.json'), JSON.stringify(runObj))
+          await runIngest(bfDir, 'local-bf')
+          const [resRow] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.runKey, 's1__orch-bf__task-tabby-currency__run-1'))
+          expect(resRow).toBeDefined()
+          await h.db.update(runChecks).set({ passedCount: null, totalCount: null }).where(eq(runChecks.benchmarkResultId, resRow.id))
+          const bfOut = await promisify(execFile)(
+            tsxBin,
+            [script, '--dir', bfDir, '--batch', 'local-bf', '--url', `http://127.0.0.1:${port}`, '--require-runs', '--backfill'],
+            { cwd: apiDir, env: { ...process.env, BENCH_API_KEY: plainKey } },
+          )
+          expect(bfOut.stdout).toContain('[backfill]')
+          expect(bfOut.stdout).toContain('1 replaced')
+          const [chk] = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, resRow.id))
+          expect(chk).toMatchObject({ checkId: 'acceptance_tests', passedCount: 26, totalCount: 26 })
+        } finally {
+          await rm(bfDir, { recursive: true, force: true })
+        }
       } finally {
-        await rm(deadDir, { recursive: true, force: true })
+        await rm(lockDirTest, { recursive: true, force: true })
       }
-    } finally {
-      await rm(lockDirTest, { recursive: true, force: true })
-    }
   } finally {
     server.close()
     h.close()

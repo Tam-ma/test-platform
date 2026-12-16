@@ -6,7 +6,7 @@
  * Every file is redacted before anything is stored. Posting the same file twice stores it once;
  * posting a changed file for the same run (a re-score) replaces the old rows.
  */
-import { and, desc, eq } from 'drizzle-orm'
+import { and, desc, eq, isNull, or, sql } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { nanoid } from 'nanoid'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
@@ -80,54 +80,57 @@ const isPresent = (v: string | null | undefined): v is string => v !== undefined
  *   and refuse records whose ticket or checksum disagrees.
  * - Genuinely unversioned legacy records (no version and no starter checksum) are accepted.
  */
-function verifyProvenance(r: RunFile): VerifiedProvenance {
-  const slug = r.task.slug ?? r.task.id
-  const hasTopVer = isPresent(r.task_version)
-  const hasNestedVer = isPresent(r.task.version)
-  if (hasTopVer && hasNestedVer && r.task_version !== r.task.version) {
+function verifyProvenance(raw: RunFile, redacted: RunFile): VerifiedProvenance {
+  const rawSlug = raw.task.slug ?? raw.task.id
+  const redactedSlug = redacted.task.slug ?? redacted.task.id
+  const hasTopVer = isPresent(raw.task_version)
+  const hasNestedVer = isPresent(raw.task.version)
+  if (hasTopVer && hasNestedVer && raw.task_version !== raw.task.version) {
     throw new IngestError('Conflicting task version fields (task_version vs task.version)', 400)
   }
-  const hasTopSha = isPresent(r.starter_sha256)
-  const hasNestedSha = isPresent(r.task.starter_sha256)
-  if (hasTopSha && hasNestedSha && r.starter_sha256 !== r.task.starter_sha256) {
+  const hasTopSha = isPresent(raw.starter_sha256)
+  const hasNestedSha = isPresent(raw.task.starter_sha256)
+  if (hasTopSha && hasNestedSha && raw.starter_sha256 !== raw.task.starter_sha256) {
     throw new IngestError('Conflicting starter checksum fields (starter_sha256 vs task.starter_sha256)', 400)
   }
 
-  for (const [label, val] of [['task_version', r.task_version], ['task.version', r.task.version]] as const) {
+  for (const [label, val] of [['task_version', raw.task_version], ['task.version', raw.task.version]] as const) {
     if (!isPresent(val)) continue
     if (val === 'unversioned') continue
     if (!HEX64.test(val)) {
       throw new IngestError(`Invalid ${label}: expected 64 lowercase hex`, 400)
     }
   }
-  for (const [label, val] of [['starter_sha256', r.starter_sha256], ['task.starter_sha256', r.task.starter_sha256]] as const) {
+  for (const [label, val] of [['starter_sha256', raw.starter_sha256], ['task.starter_sha256', raw.task.starter_sha256]] as const) {
     if (!isPresent(val)) continue
     if (!HEX64.test(val)) {
       throw new IngestError(`Invalid ${label}: expected 64 lowercase hex`, 400)
     }
   }
 
-  const version = hasNestedVer ? r.task.version : hasTopVer ? r.task_version : null
-  const starterSha = hasTopSha ? r.starter_sha256 : hasNestedSha ? r.task.starter_sha256 : null
+  const version = hasNestedVer ? raw.task.version : hasTopVer ? raw.task_version : null
+  const starterSha = hasTopSha ? raw.starter_sha256 : hasNestedSha ? raw.task.starter_sha256 : null
 
   if (!version || version === 'unversioned') {
     if (starterSha !== null) {
       throw new IngestError('starter_sha256 requires a matching frozen task version', 400)
     }
-    return { slug, version: 'unversioned', starterSha256: null, frozen: null }
+    // Persist only the redacted slug for legacy unversioned records.
+    return { slug: redactedSlug, version: 'unversioned', starterSha256: null, frozen: null }
   }
 
-  const frozen = getFrozenTask(slug, version)
+  const frozen = getFrozenTask(rawSlug, version)
   if (!frozen) {
-    throw new IngestError(`Unknown frozen task version: ${slug}@${version}`, 400)
+    // Never echo raw unredacted task identifiers in API errors.
+    throw new IngestError(`Unknown frozen task version: ${redactedSlug}@${version}`, 400)
   }
   if (starterSha !== null && starterSha !== frozen.sha256) {
-    throw new IngestError(`Starter checksum mismatch for ${slug}@${version}`, 400)
+    throw new IngestError(`Starter checksum mismatch for ${frozen.task}@${version}`, 400)
   }
-  if (isPresent(r.task.request) && r.task.request !== frozen.ticket) {
-    throw new IngestError(`Task ticket mismatch for ${slug}@${version}`, 400)
+  if (isPresent(raw.task.request) && raw.task.request !== frozen.ticket) {
+    throw new IngestError(`Task ticket mismatch for ${frozen.task}@${version}`, 400)
   }
-  return { slug, version, starterSha256: frozen.sha256, frozen }
+  return { slug: frozen.task, version: frozen.version, starterSha256: frozen.sha256, frozen }
 }
 const when = (iso: string | null | undefined) => {
   if (!iso) return null
@@ -265,7 +268,7 @@ export class BenchIngestService {
     if (r.dry_run !== batch.dryRun) {
       throw new IngestError(`A ${r.dry_run ? 'dry' : 'real'} run cannot go into a ${batch.dryRun ? 'dry' : 'real'} batch`, 409)
     }
-    const prov = verifyProvenance(rawParsed.data)
+    const prov = verifyProvenance(rawParsed.data, r)
 
     const rawText = JSON.stringify(redacted)
     const hash = await sha256Hex(rawText)
@@ -275,34 +278,70 @@ export class BenchIngestService {
       .select({
         id: benchmarkResults.id,
         rawRef: benchmarkResults.rawRef,
-        starterSha256: benchmarkResults.starterSha256,
-        acceptancePassed: benchmarkResults.acceptancePassed,
-        acceptanceTotal: benchmarkResults.acceptanceTotal,
-        activeTaskMs: benchmarkResults.activeTaskMs,
-        timeLimitMs: benchmarkResults.timeLimitMs,
-        totalElapsedMs: benchmarkResults.totalElapsedMs,
-        tooSlow: benchmarkResults.tooSlow,
       })
       .from(benchmarkResults)
       .where(and(eq(benchmarkResults.runId, batchId), eq(benchmarkResults.runKey, r.run_id)))
 
     if (existing?.rawRef === rawRef) {
-      // Backfill any newly added columns that were NULL on rows imported before migrations 0005/0006.
+      // Backfill any NULL aggregate or per-check columns from pre-0005/0006 imports in single
+      // conditional SQL statements guarded by (id, raw_ref) using COALESCE, so a stale identical
+      // reimport can never overwrite a newer run or any already-populated value.
       const derived = this.deriveNewMetrics(r, prov.starterSha256)
-      const patch: Partial<typeof benchmarkResults.$inferInsert> = {}
-      if (existing.starterSha256 === null && derived.starterSha256 !== null) patch.starterSha256 = derived.starterSha256
-      if (existing.acceptancePassed === null && derived.acceptancePassed !== null) patch.acceptancePassed = derived.acceptancePassed
-      if (existing.acceptanceTotal === null && derived.acceptanceTotal !== null) patch.acceptanceTotal = derived.acceptanceTotal
-      if (existing.activeTaskMs === null && derived.activeTaskMs !== null) patch.activeTaskMs = derived.activeTaskMs
-      if (existing.timeLimitMs === null && derived.timeLimitMs !== null) patch.timeLimitMs = derived.timeLimitMs
-      if (existing.totalElapsedMs === null && derived.totalElapsedMs !== null) patch.totalElapsedMs = derived.totalElapsedMs
-      if (existing.tooSlow === null && derived.tooSlow !== null) patch.tooSlow = derived.tooSlow
       await this.taskFor(r, prov)
-      if (Object.keys(patch).length > 0) {
-        await this.db.update(benchmarkResults).set(patch).where(eq(benchmarkResults.id, existing.id))
-        return { status: 'replaced', id: existing.id, runKey: r.run_id }
+      let backfilled = false
+
+      const aggNullChecks = [
+        derived.starterSha256 !== null ? isNull(benchmarkResults.starterSha256) : null,
+        derived.acceptancePassed !== null ? isNull(benchmarkResults.acceptancePassed) : null,
+        derived.acceptanceTotal !== null ? isNull(benchmarkResults.acceptanceTotal) : null,
+        derived.activeTaskMs !== null ? isNull(benchmarkResults.activeTaskMs) : null,
+        derived.timeLimitMs !== null ? isNull(benchmarkResults.timeLimitMs) : null,
+        derived.totalElapsedMs !== null ? isNull(benchmarkResults.totalElapsedMs) : null,
+        derived.tooSlow !== null ? isNull(benchmarkResults.tooSlow) : null,
+      ].filter((x): x is NonNullable<typeof x> => x !== null)
+
+      if (aggNullChecks.length > 0) {
+        const updatedAgg = await this.db
+          .update(benchmarkResults)
+          .set({
+            starterSha256: sql`COALESCE(${benchmarkResults.starterSha256}, ${derived.starterSha256})`,
+            acceptancePassed: sql`COALESCE(${benchmarkResults.acceptancePassed}, ${derived.acceptancePassed})`,
+            acceptanceTotal: sql`COALESCE(${benchmarkResults.acceptanceTotal}, ${derived.acceptanceTotal})`,
+            activeTaskMs: sql`COALESCE(${benchmarkResults.activeTaskMs}, ${derived.activeTaskMs})`,
+            timeLimitMs: sql`COALESCE(${benchmarkResults.timeLimitMs}, ${derived.timeLimitMs})`,
+            totalElapsedMs: sql`COALESCE(${benchmarkResults.totalElapsedMs}, ${derived.totalElapsedMs})`,
+            tooSlow: sql`COALESCE(${benchmarkResults.tooSlow}, ${derived.tooSlow === null ? null : derived.tooSlow ? 1 : 0})`,
+          })
+          .where(and(eq(benchmarkResults.id, existing.id), eq(benchmarkResults.rawRef, rawRef), or(...aggNullChecks)))
+          .returning({ id: benchmarkResults.id })
+        if (updatedAgg.length > 0) backfilled = true
       }
-      return { status: 'unchanged', id: existing.id, runKey: r.run_id }
+
+      for (const c of r.kit_checks?.checks ?? []) {
+        const passedCount = int(c.passed ?? (c.id === 'acceptance_tests' ? derived.acceptancePassed : null))
+        const totalCount = int(c.total ?? (c.id === 'acceptance_tests' ? derived.acceptanceTotal : null))
+        const checkNullChecks = [
+          passedCount !== null ? isNull(runChecks.passedCount) : null,
+          totalCount !== null ? isNull(runChecks.totalCount) : null,
+        ].filter((x): x is NonNullable<typeof x> => x !== null)
+        if (checkNullChecks.length === 0) continue
+        const updatedChecks = await this.db
+          .update(runChecks)
+          .set({
+            passedCount: sql`COALESCE(${runChecks.passedCount}, ${passedCount})`,
+            totalCount: sql`COALESCE(${runChecks.totalCount}, ${totalCount})`,
+          })
+          .where(and(
+            eq(runChecks.benchmarkResultId, existing.id),
+            eq(runChecks.checkId, c.id),
+            sql`EXISTS (SELECT 1 FROM benchmark_results WHERE id = ${existing.id} AND raw_ref = ${rawRef})`,
+            or(...checkNullChecks),
+          ))
+          .returning({ id: runChecks.id })
+        if (updatedChecks.length > 0) backfilled = true
+      }
+
+      return { status: backfilled ? 'replaced' : 'unchanged', id: existing.id, runKey: r.run_id }
     }
 
     if (this.raw) await this.raw.put(rawRef, rawText)
@@ -320,13 +359,18 @@ export class BenchIngestService {
     const activeTaskS = r.active_task_time_s ?? r.timing?.active_task_time_s ?? r.wall_time_s
     const timeLimitS = r.time_limit_s ?? r.timing?.time_limit_s ?? r.timing?.ceiling_s ?? (typeof r.ceiling_minutes === 'number' ? r.ceiling_minutes * 60 : null)
     const totalElapsedS = r.total_elapsed_s ?? r.timing?.total_elapsed_s ?? (startedAt && completedAt ? (completedAt.getTime() - startedAt.getTime()) / 1000 : null)
+    const onTimeLimitS =
+      typeof r.on_time_limit_minutes === 'number'
+        ? r.on_time_limit_minutes * 60
+        : r.timing?.on_time_limit_s ?? null
+    const effectiveLimitS = onTimeLimitS ?? timeLimitS
     const tooSlow =
       typeof r.too_slow === 'boolean'
         ? r.too_slow
         : r.outcome === 'timeout' || r.end_reason === 'harness_timeout'
           ? true
-          : typeof r.on_time_limit_minutes === 'number' && typeof activeTaskS === 'number'
-            ? activeTaskS > r.on_time_limit_minutes * 60
+          : typeof effectiveLimitS === 'number' && typeof activeTaskS === 'number'
+            ? activeTaskS > effectiveLimitS
             : null
     return {
       starterSha256,

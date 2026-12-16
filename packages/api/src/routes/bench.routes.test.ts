@@ -672,6 +672,161 @@ describe('/v1/bench ingest (B2)', () => {
     expect(((await again.json()) as { data: { status: string } }).data.status).toBe('unchanged')
   })
 
+  it('Round 4 Item 1: identical reimport backfill never overwrites a newer result row', async () => {
+    const { BenchIngestService } = await import('../services/bench/ingest.service')
+    const { plainKey, orgId } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'r4-item1' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const gc = FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
+
+    const oldRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'r4-race-run-1',
+      task_version: gc.version,
+      starter_sha256: gc.sha256,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: gc.version, starter_sha256: gc.sha256, title: 'Gridcalc', request: gc.ticket },
+      outcome: 'done',
+      too_slow: true,
+      wall_time_s: 900,
+      active_task_time_s: 900,
+      kit_checks: { pass: true, acceptance: { passed: 4, total: 4, failed: 0 }, checks: [{ id: 'acceptance_tests', ok: true, passed: 4, total: 4, detail: '4/4 pass' }] },
+    }
+    const newerRun = {
+      ...structuredClone(oldRun),
+      too_slow: false,
+      wall_time_s: 200,
+      active_task_time_s: 200,
+      kit_checks: { pass: true, acceptance: { passed: 6, total: 6, failed: 0 }, checks: [{ id: 'acceptance_tests', ok: true, passed: 6, total: 6, detail: '6/6 pass' }] },
+    }
+
+    // Store old run, then simulate pre-0005/0006 NULL columns so identical reimport enters backfill.
+    const first = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, oldRun)
+    expect(first.status).toBe(201)
+    const rowId = ((await first.json()) as { data: { id: string } }).data.id
+    await h.db.update(benchmarkResults).set({
+      tooSlow: null,
+      activeTaskMs: null,
+      acceptancePassed: null,
+      acceptanceTotal: null,
+    }).where(eq(benchmarkResults.id, rowId))
+
+    // Interleave a newer run import right when the stale old reimport awaits taskFor().
+    const svc = new BenchIngestService(h.db, env.BENCH_RAW)
+    const origTaskFor = (svc as unknown as { taskFor: (...a: unknown[]) => Promise<string> }).taskFor.bind(svc)
+    let injected = false
+    ;(svc as unknown as { taskFor: (...a: unknown[]) => Promise<string> }).taskFor = async (...args: unknown[]) => {
+      const tid = await origTaskFor(...args)
+      if (!injected) {
+        injected = true
+        await new BenchIngestService(h.db, env.BENCH_RAW).ingestRun(orgId, batchId, newerRun)
+      }
+      return tid
+    }
+
+    await svc.ingestRun(orgId, batchId, oldRun)
+
+    // The newer run's values MUST remain intact (never overwritten by the stale 900s / 4/4 / tooSlow=true import).
+    const [after] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.id, rowId))
+    expect(after).toMatchObject({
+      activeTaskMs: 200_000,
+      acceptancePassed: 6,
+      acceptanceTotal: 6,
+      tooSlow: false,
+    })
+
+    // Re-importing the newer run still reports unchanged.
+    const recheck = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, newerRun)
+    expect(((await recheck.json()) as { data: { status: string } }).data.status).toBe('unchanged')
+  })
+
+  it('Round 4 Item 3: raw provenance never leaks unredacted account names into test_bank, benchmark_results, or 400 errors', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'r4-item3' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+
+    // 1. Legacy unversioned record whose task.id contains the account name "demo-user".
+    const legacyWithAccount = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'r4-legacy-redact-1',
+      orchestrator: { account: 'demo-user', model: 'test-model', provider: 'codex' },
+      task: {
+        id: 'demo-user-task',
+        slug: 'demo-user-task',
+        kind: 'feature',
+        project: 'demo-user-proj',
+        title: 'demo-user title',
+        request: 'Ticket for demo-user',
+      },
+    }
+    const okRes = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, legacyWithAccount)
+    expect(okRes.status).toBe(201)
+    const storedTasks = await h.db.select().from(testBank)
+    const storedResults = await h.db.select().from(benchmarkResults)
+    expect(JSON.stringify(storedTasks)).not.toContain('demo-user')
+    expect(JSON.stringify(storedResults)).not.toContain('demo-user')
+
+    // 2. Unknown frozen version whose task.id contains "demo-user" must NOT echo "demo-user" in the 400 error.
+    const unknownFrozen = {
+      ...structuredClone(legacyWithAccount),
+      run_id: 'r4-unknown-redact-2',
+      task_version: 'f'.repeat(64),
+      task: { ...legacyWithAccount.task, version: 'f'.repeat(64) },
+    }
+    const errRes = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, unknownFrozen)
+    expect(errRes.status).toBe(400)
+    const errBody = await errRes.text()
+    expect(errBody).not.toContain('demo-user')
+  })
+
+  it('Round 4 Item 5: compare treats migrated runs over time limit with null tooSlow as not on time, and backfill fills null run_checks counts', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'r4-item5' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const gc = FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
+
+    const run = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'r4-hist-1',
+      task_version: gc.version,
+      starter_sha256: gc.sha256,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: gc.version, starter_sha256: gc.sha256, title: 'Gridcalc', request: gc.ticket },
+      outcome: 'done',
+      too_slow: true,
+      wall_time_s: 900,
+      active_task_time_s: 900,
+      time_limit_s: 600,
+      kit_checks: {
+        pass: true,
+        checks: [{ id: 'acceptance_tests', ok: true, detail: '42/42 pass' }],
+      },
+    }
+    const first = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, run)
+    expect(first.status).toBe(201)
+    const rowId = ((await first.json()) as { data: { id: string } }).data.id
+
+    // Simulate a pre-0005/0006 historical row: tooSlow=null, timeLimitMs=600_000 (10m), latencyMs=900_000 (900s), run_checks counts=null.
+    await h.db.update(benchmarkResults).set({ tooSlow: null, activeTaskMs: null, latencyMs: 900_000, timeLimitMs: 600_000 }).where(eq(benchmarkResults.id, rowId))
+    await h.db.update(runChecks).set({ passedCount: null, totalCount: null }).where(eq(runChecks.benchmarkResultId, rowId))
+
+    // Comparison must treat 900s > 600s limit with null tooSlow as NOT passed and NOT on time.
+    const cmp = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/comparison`)
+    expect(cmp.status).toBe(200)
+    expect(((await cmp.json()) as { data: unknown[] }).data).toEqual([
+      expect.objectContaining({ runs: 1, checksPassed: 1, passed: 0, onTime: 0, tooSlow: 1 }),
+    ])
+
+    // Identical re-import backfills BOTH aggregate columns AND per-check passedCount/totalCount.
+    const backfill = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, run)
+    expect(backfill.status).toBe(200)
+    expect(((await backfill.json()) as { data: { status: string } }).data.status).toBe('replaced')
+    const [checkAfter] = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, rowId))
+    expect(checkAfter).toMatchObject({ checkId: 'acceptance_tests', passedCount: 42, totalCount: 42 })
+
+    // Re-running once backfilled reports unchanged.
+    const stable = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, run)
+    expect(((await stable.json()) as { data: { status: string } }).data.status).toBe('unchanged')
+  })
+
   it('stores immutable run artifacts and streams them back within the organization', async () => {
     const { batchId, plainKey, orgId, out } = await batchWithRuns()
     const reader = await new APIKeyService({ db: h.db }).generateKey({

@@ -25,7 +25,15 @@ export function compareRuns(runs: Run[]) {
       return activeMs === null ? [] : [activeMs / 1000]
     })
     const medianActiveSeconds = median(activeSeconds)
-    const isTooSlow = (r: Run) => r.tooSlow === true || r.outcome === 'timeout' || r.endReason === 'harness_timeout'
+    const activeMsOf = (r: Run) => r.activeTaskMs ?? r.latencyMs
+    const isTooSlow = (r: Run) => {
+      if (r.tooSlow === true || r.outcome === 'timeout' || r.endReason === 'harness_timeout') return true
+      if (r.tooSlow === null) {
+        const activeMs = activeMsOf(r)
+        if (activeMs !== null && r.timeLimitMs !== null && activeMs > r.timeLimitMs) return true
+      }
+      return false
+    }
     return {
       task: first.taskId, agent: first.modelProvider, setup: first.setupId, model: first.modelId,
       agentVersion: first.agentVersion, runs: group.length,
