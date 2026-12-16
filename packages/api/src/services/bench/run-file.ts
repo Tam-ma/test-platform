@@ -34,10 +34,13 @@ export const runFileSchema = z.looseObject({
   setup: z.looseObject({ id: z.union([z.number(), z.string()]), label: str }),
   orchestrator: z.looseObject({ account: str, model: z.string().min(1), provider: str }),
   ranking: z.looseObject({ id: str }).nullable().optional(),
+  task_version: str,
+  starter_sha256: str,
   task: z.looseObject({
     id: z.string().min(1),
     slug: str,
     version: str,
+    starter_sha256: str,
     kind: str,
     project: str,
     title: str,
@@ -63,11 +66,27 @@ export const runFileSchema = z.looseObject({
   kit_checks: z
     .looseObject({
       pass: bool,
-      checks: z.array(z.looseObject({ id: z.string(), ok: z.boolean(), detail: str })).optional(),
+      acceptance: z.looseObject({ passed: num, total: num, failed: num }).nullable().optional(),
+      checks: z.array(z.looseObject({ id: z.string(), ok: z.boolean(), detail: str, passed: num, total: num })).optional(),
     })
     .nullable()
     .optional(),
   wall_time_s: num,
+  active_task_time_s: num,
+  time_limit_s: num,
+  total_elapsed_s: num,
+  on_time_limit_minutes: num,
+  ceiling_minutes: num,
+  timing: z
+    .looseObject({
+      active_task_time_s: num,
+      on_time_limit_s: num,
+      ceiling_s: num,
+      time_limit_s: num,
+      total_elapsed_s: num,
+    })
+    .nullable()
+    .optional(),
   ai: z
     .looseObject({
       totals: z

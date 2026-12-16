@@ -45,6 +45,21 @@ const MIN_ROLES = 3 // the kit's summarize.mjs: a Tamma run with fewer distinct 
 const micro = (usd: number | null | undefined) => (typeof usd === 'number' ? Math.round(usd * 1_000_000) : null)
 const int = (v: number | null | undefined) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null)
 const bool = (v: boolean | null | undefined) => (typeof v === 'boolean' ? v : null)
+const ms = (s: number | null | undefined) => (typeof s === 'number' && Number.isFinite(s) ? Math.round(s * 1000) : null)
+
+function parseAcceptanceCounts(r: RunFile): { passed: number | null; total: number | null } {
+  const direct = r.kit_checks?.acceptance
+  if (typeof direct?.passed === 'number' && typeof direct?.total === 'number') {
+    return { passed: int(direct.passed), total: int(direct.total) }
+  }
+  const check = (r.kit_checks?.checks ?? []).find((c) => c.id === 'acceptance_tests')
+  if (typeof check?.passed === 'number' && typeof check?.total === 'number') {
+    return { passed: int(check.passed), total: int(check.total) }
+  }
+  const match = typeof check?.detail === 'string' ? /^(\d+)\/(\d+)\s+pass\b/.exec(check.detail) : null
+  if (match) return { passed: Number(match[1]), total: Number(match[2]) }
+  return { passed: null, total: null }
+}
 const when = (iso: string | null | undefined) => {
   if (!iso) return null
   const d = new Date(iso)
@@ -118,7 +133,8 @@ export class BenchIngestService {
   /** The task version a run belongs to. Until tasks are uploaded (B6.2), a placeholder row stands in. */
   private async taskFor(r: RunFile): Promise<string> {
     const slug = r.task.slug ?? r.task.id
-    const version = r.task.version ?? 'unversioned'
+    const version = r.task.version ?? r.task_version ?? 'unversioned'
+    const starterSha = r.starter_sha256 ?? r.task.starter_sha256 ?? null
     const [found] = await this.db
       .select({ id: testBank.id })
       .from(testBank)
@@ -140,6 +156,7 @@ export class BenchIngestService {
         title: r.task.title ?? slug,
         description: '',
         prompt: r.task.request ?? '',
+        starterCode: starterSha ? JSON.stringify({ sha256: starterSha }) : null,
         // The hidden parts are not uploaded yet (B6.2); nothing secret is stored here.
         solution: '{}',
         testSuite: '{}',
@@ -191,12 +208,19 @@ export class BenchIngestService {
     const exchanges = r.person_exchanges ?? []
     const withPerson = r.driver === 'ui' || exchanges.length > 0 || /with-person$/.test(r.driver ?? '')
     const roles = rolesUsed(r)
+    const acceptance = parseAcceptanceCounts(r)
+    const startedAt = when(r.started_at)
+    const completedAt = when(r.ended_at)
+    const activeTaskS = r.active_task_time_s ?? r.timing?.active_task_time_s ?? r.wall_time_s
+    const timeLimitS = r.time_limit_s ?? r.timing?.time_limit_s ?? r.timing?.ceiling_s ?? (typeof r.ceiling_minutes === 'number' ? r.ceiling_minutes * 60 : null)
+    const totalElapsedS = r.total_elapsed_s ?? r.timing?.total_elapsed_s ?? (startedAt && completedAt ? (completedAt.getTime() - startedAt.getTime()) / 1000 : null)
 
     const row = {
       id,
       runId: batchId,
       runKey: r.run_id,
       taskId,
+      starterSha256: r.starter_sha256 ?? r.task.starter_sha256 ?? null,
       modelId: r.orchestrator.model,
       modelName: r.orchestrator.model,
       modelProvider: r.orchestrator.provider ?? r.driver ?? null,
@@ -207,9 +231,14 @@ export class BenchIngestService {
       answerMode: withPerson ? 'with_person' : 'one_shot',
       personReplies: withPerson && (r.driver !== 'ui' || Array.isArray(r.person_exchanges)) ? exchanges.filter((x) => x.action === 'answer').length : null,
       compiles: bool(r.kit_checks?.pass),
+      acceptancePassed: acceptance.passed,
+      acceptanceTotal: acceptance.total,
       testPassRate: typeof r.verdicts?.kit_tests_pass === 'boolean' ? (r.verdicts.kit_tests_pass ? 100 : 0) : null,
       codeQualityScore: qualities.length ? Math.round((qualities.reduce((a, b) => a + b, 0) / qualities.length) * 100) : null,
-      latencyMs: typeof r.wall_time_s === 'number' ? Math.round(r.wall_time_s * 1000) : null,
+      latencyMs: ms(r.wall_time_s ?? activeTaskS),
+      activeTaskMs: ms(activeTaskS),
+      timeLimitMs: ms(timeLimitS),
+      totalElapsedMs: ms(totalElapsedS),
       inputTokens: int(t.input_tokens),
       outputTokens: int(t.output_tokens),
       cacheReadTokens: int(t.cache_read_tokens),
@@ -229,8 +258,8 @@ export class BenchIngestService {
       linesAdded: int(r.diff?.lines_added),
       linesRemoved: int(r.diff?.lines_removed),
       rawRef,
-      startedAt: when(r.started_at),
-      completedAt: when(r.ended_at),
+      startedAt,
+      completedAt,
     }
 
     const statements: [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]] = [
@@ -272,6 +301,8 @@ export class BenchIngestService {
           checkId: c.id,
           kind: checkKind(c.id),
           pass: c.ok,
+          passedCount: int(c.passed ?? (c.id === 'acceptance_tests' ? acceptance.passed : null)),
+          totalCount: int(c.total ?? (c.id === 'acceptance_tests' ? acceptance.total : null)),
           detail: c.detail ? c.detail.slice(0, 2000) : null,
         })),
       ))

@@ -21,6 +21,7 @@ import {
   testBank,
 } from '../db/schema'
 import { APIKeyService } from '../services/api-key.service'
+import { FROZEN_TASKS } from '../services/bench/tasks'
 import { v1Routes } from './v1.routes'
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../services/bench/fixtures')
@@ -221,16 +222,145 @@ describe('/v1/bench ingest (B2)', () => {
     expect((await send(other.plainKey, 'GET', url)).status).toBe(404)
   })
 
-  it('serves only the frozen runner payload to a pull key', async () => {
+  it('serves only the frozen runner payload to a pull key for every kit task', async () => {
     const { plainKey } = await key(['bench:pull'])
-    const url = '/v1/bench/tasks/gridcalc-sort/92ce80acceae35fe445293b24ebadd9598d40c17a780d3542d14faabfed2c20e'
-    const response = await send(plainKey, 'GET', url)
-    expect(response.status).toBe(200)
-    expect((await send(plainKey, 'GET', '/v1/bench/batches')).status).toBe(403)
-    expect(Object.keys(await response.json() as object).sort()).toEqual(['archive', 'sha256', 'task', 'ticket', 'version'])
-    expect((await send(plainKey, 'GET', url + '1')).status).toBe(404)
     const reader = await key(['bench:read'])
-    expect((await send(reader.plainKey, 'GET', url)).status).toBe(403)
+    expect((await send(plainKey, 'GET', '/v1/bench/batches')).status).toBe(403)
+    expect((await send(reader.plainKey, 'GET', '/v1/bench/tasks')).status).toBe(403)
+
+    const catalog = await send(plainKey, 'GET', '/v1/bench/tasks')
+    expect(catalog.status).toBe(200)
+    const listed = ((await catalog.json()) as { data: Array<{ task: string; version: string; sha256: string }> }).data
+    const listedNames = listed.map((t) => t.task)
+    expect(listedNames).toEqual(expect.arrayContaining(['tabby-currency', 'gridcalc-sort', 'roombook-move']))
+    expect(listed).toHaveLength(FROZEN_TASKS.length)
+
+    for (const bundle of FROZEN_TASKS) {
+      const url = `/v1/bench/tasks/${bundle.task}/${bundle.version}`
+      const response = await send(plainKey, 'GET', url)
+      expect(response.status).toBe(200)
+      const body = (await response.json()) as Record<string, string>
+      expect(Object.keys(body).sort()).toEqual(['archive', 'sha256', 'task', 'ticket', 'version'])
+      const archive = Buffer.from(body.archive, 'base64')
+      const archiveSha = createHash('sha256').update(archive).digest('hex')
+      const ticketSha = createHash('sha256').update(body.ticket).digest('hex')
+      const expectedVersion = createHash('sha256').update(JSON.stringify([body.task, ticketSha, archiveSha])).digest('hex')
+      expect(archiveSha).toBe(body.sha256)
+      expect(expectedVersion).toBe(body.version)
+      expect(body.ticket).not.toContain('clarification_answer')
+      expect(archive.toString('latin1')).not.toMatch(/acceptance\.test\.mjs|\/bad\/|\/reference\//)
+      expect((await send(plainKey, 'GET', url + '1')).status).toBe(404)
+      expect((await send(reader.plainKey, 'GET', url)).status).toBe(403)
+    }
+  })
+
+  it('stores task version, starter checksum, failing acceptance counts, structured end reason and separate timings, and reports unchanged on re-import', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'platform-v2' })
+    expect(batchRes.status).toBe(201)
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+
+    const tabby = FROZEN_TASKS.find((t) => t.task === 'tabby-currency')!
+    const failingTimeoutRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 's1__orch-gpt-6.2-astra__task-tabby-currency__run-1',
+      driver: 'cli',
+      task_version: tabby.version,
+      starter_sha256: tabby.sha256,
+      task: {
+        id: 'tabby-currency',
+        slug: 'tabby-currency',
+        version: tabby.version,
+        starter_sha256: tabby.sha256,
+        kind: 'feature',
+        project: 'tabby',
+        title: 'Tabby currency',
+        request: tabby.ticket,
+      },
+      outcome: 'timeout',
+      end_reason: 'harness_timeout',
+      started_at: '2026-12-16T06:00:00.000Z',
+      ended_at: '2026-12-16T06:35:00.000Z',
+      wall_time_s: 1795.4,
+      active_task_time_s: 1795.4,
+      time_limit_s: 1800,
+      total_elapsed_s: 2100,
+      ceiling_minutes: 30,
+      on_time_limit_minutes: 7.5,
+      timing: {
+        active_task_time_s: 1795.4,
+        on_time_limit_s: 450,
+        ceiling_s: 1800,
+        time_limit_s: 1800,
+        total_elapsed_s: 2100,
+      },
+      kit_checks: {
+        pass: false,
+        acceptance: { passed: 20, total: 26, failed: 6 },
+        checks: [
+          { id: 'merged_to_main', ok: true, detail: 'merged' },
+          { id: 'acceptance_tests', ok: false, passed: 20, total: 26, detail: '20/26 pass: 6 failed' },
+        ],
+      },
+    }
+
+    const blockedRun = {
+      ...structuredClone(failingTimeoutRun),
+      run_id: 's1__orch-gpt-6.2-astra__task-tabby-currency__run-2',
+      outcome: 'blocked_by_person_quota',
+      end_reason: 'blocked_person_quota',
+      kit_checks: {
+        pass: true,
+        acceptance: { passed: 26, total: 26, failed: 0 },
+        checks: [{ id: 'acceptance_tests', ok: true, passed: 26, total: 26, detail: '26/26 pass' }],
+      },
+    }
+
+    const first = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, failingTimeoutRun)
+    expect(first.status).toBe(201)
+    expect(((await first.json()) as { data: { status: string } }).data.status).toBe('new')
+
+    const second = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, failingTimeoutRun)
+    expect(second.status).toBe(200)
+    expect(((await second.json()) as { data: { status: string } }).data.status).toBe('unchanged')
+
+    const third = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, blockedRun)
+    expect(third.status).toBe(201)
+
+    const [storedFail] = await h.db
+      .select()
+      .from(benchmarkResults)
+      .where(eq(benchmarkResults.runKey, failingTimeoutRun.run_id))
+    expect(storedFail).toMatchObject({
+      taskId: `tabby-currency@${tabby.version}`,
+      starterSha256: tabby.sha256,
+      outcome: 'timeout',
+      endReason: 'harness_timeout',
+      compiles: false,
+      acceptancePassed: 20,
+      acceptanceTotal: 26,
+      latencyMs: 1795400,
+      activeTaskMs: 1795400,
+      timeLimitMs: 1800000,
+      totalElapsedMs: 2100000,
+    })
+
+    const checks = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, storedFail.id))
+    const acc = checks.find((c) => c.checkId === 'acceptance_tests')
+    expect(acc).toMatchObject({ pass: false, passedCount: 20, totalCount: 26 })
+
+    const [storedBlocked] = await h.db
+      .select()
+      .from(benchmarkResults)
+      .where(eq(benchmarkResults.runKey, blockedRun.run_id))
+    expect(storedBlocked).toMatchObject({
+      endReason: 'blocked_person_quota',
+      acceptancePassed: 26,
+      acceptanceTotal: 26,
+    })
+
+    const [taskRow] = await h.db.select().from(testBank).where(eq(testBank.id, `tabby-currency@${tabby.version}`))
+    expect(taskRow?.starterCode).toBe(JSON.stringify({ sha256: tabby.sha256 }))
   })
 
   it('stores immutable run artifacts and streams them back within the organization', async () => {
