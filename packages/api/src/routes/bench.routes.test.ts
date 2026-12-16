@@ -21,6 +21,7 @@ import {
   testBank,
 } from '../db/schema'
 import { APIKeyService } from '../services/api-key.service'
+import { DECLARED_SUCCESSORS, FROZEN_TASKS, findCrossTaskReferenceLeaks, unzipEntries } from '../services/bench/tasks'
 import { v1Routes } from './v1.routes'
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../services/bench/fixtures')
@@ -221,16 +222,609 @@ describe('/v1/bench ingest (B2)', () => {
     expect((await send(other.plainKey, 'GET', url)).status).toBe(404)
   })
 
-  it('serves only the frozen runner payload to a pull key', async () => {
+  it('serves only the frozen runner payload to a pull key for every kit task, with no catalog route and no hidden leaks in decompressed archives', async () => {
     const { plainKey } = await key(['bench:pull'])
-    const url = '/v1/bench/tasks/gridcalc-sort/92ce80acceae35fe445293b24ebadd9598d40c17a780d3542d14faabfed2c20e'
-    const response = await send(plainKey, 'GET', url)
-    expect(response.status).toBe(200)
-    expect((await send(plainKey, 'GET', '/v1/bench/batches')).status).toBe(403)
-    expect(Object.keys(await response.json() as object).sort()).toEqual(['archive', 'sha256', 'task', 'ticket', 'version'])
-    expect((await send(plainKey, 'GET', url + '1')).status).toBe(404)
     const reader = await key(['bench:read'])
-    expect((await send(reader.plainKey, 'GET', url)).status).toBe(403)
+    expect((await send(plainKey, 'GET', '/v1/bench/batches')).status).toBe(403)
+    // Catalog listing route is removed so a pull key cannot enumerate successor tasks.
+    expect((await send(plainKey, 'GET', '/v1/bench/tasks')).status).toBe(404)
+
+    expect(FROZEN_TASKS.map((t) => t.task)).toEqual(
+      expect.arrayContaining(['tabby-currency', 'gridcalc-sort', 'roombook-move']),
+    )
+
+    for (const bundle of FROZEN_TASKS) {
+      const url = `/v1/bench/tasks/${bundle.task}/${bundle.version}`
+      const response = await send(plainKey, 'GET', url)
+      expect(response.status).toBe(200)
+      const body = (await response.json()) as Record<string, string>
+      expect(Object.keys(body).sort()).toEqual(['archive', 'sha256', 'task', 'ticket', 'version'])
+      const archive = Buffer.from(body.archive, 'base64')
+      const archiveSha = createHash('sha256').update(archive).digest('hex')
+      const ticketSha = createHash('sha256').update(body.ticket).digest('hex')
+      const expectedVersion = createHash('sha256').update(JSON.stringify([body.task, ticketSha, archiveSha])).digest('hex')
+      expect(archiveSha).toBe(body.sha256)
+      expect(expectedVersion).toBe(body.version)
+      expect(body.ticket).not.toContain('clarification_answer')
+
+      // Inspect every decompressed file path and text (not raw compressed bytes).
+      const entries = unzipEntries(archive)
+      expect(entries.size).toBeGreaterThan(0)
+      for (const [rel, content] of entries) {
+        expect(rel).not.toMatch(/(?:^|\/)(?:acceptance|reference|bad|quality|story|node_modules|\.git)(?:\/|$)/i)
+        expect(rel).not.toMatch(/^(?:task\.json|STORY\.md|CALIBRATION\.md)$/i)
+        const text = content.toString('utf8')
+        expect(text).not.toMatch(/clarification_answer|acceptance\.test\.mjs|\/Users\/|\/Volumes\/|benchmark-proofs/i)
+      }
+
+      expect((await send(plainKey, 'GET', url + '1')).status).toBe(404)
+      expect((await send(reader.plainKey, 'GET', url)).status).toBe(403)
+    }
+  })
+
+  it('detects undeclared cross-task reference leaks in decompressed starters while permitting declared successors', () => {
+    const gridcalcWorkbook = FROZEN_TASKS.find((t) => t.task === 'gridcalc-workbook')!
+    const roombookPlatform = FROZEN_TASKS.find((t) => t.task === 'roombook-platform')!
+    const wbEntries = unzipEntries(Buffer.from(gridcalcWorkbook.archive, 'base64'))
+    const rpEntries = unzipEntries(Buffer.from(roombookPlatform.archive, 'base64'))
+
+    // Synthetic reference maps containing files present in successor starters.
+    const refs = new Map<string, Map<string, Buffer>>([
+      ['gridcalc-sort', new Map([['src/ops.js', wbEntries.get('src/ops.js')!]])],
+      ['roombook-move', new Map([['src/move.js', rpEntries.get('src/move.js')!]])],
+    ])
+
+    // Declared successors are allowed.
+    expect(findCrossTaskReferenceLeaks(FROZEN_TASKS, refs, DECLARED_SUCCESSORS)).toEqual([])
+
+    // Removing the successor declaration must flag the leak.
+    const undeclared = findCrossTaskReferenceLeaks(FROZEN_TASKS, refs, {})
+    expect(undeclared).toEqual(expect.arrayContaining([
+      { starterTask: 'gridcalc-workbook', referenceTask: 'gridcalc-sort', files: ['src/ops.js'] },
+      { starterTask: 'roombook-platform', referenceTask: 'roombook-move', files: ['src/move.js'] },
+    ]))
+
+    // When frozen task folders are available locally, verify all real reference/ folders too.
+    const localFrozen = process.env.BENCH_FROZEN_TASKS_DIR || '/Users/mahmouddarwish/Code/Tamma/.claude/scratch/benchmark/local-root/tasks-frozen-20261203-tamma-batch'
+    if (fs.existsSync(localFrozen)) {
+      const realRefs = new Map<string, Map<string, Buffer>>()
+      for (const bundle of FROZEN_TASKS) {
+        const refRoot = path.join(localFrozen, bundle.task, 'reference')
+        const files = new Map<string, Buffer>()
+        const walk = (dir: string, rel = '') => {
+          if (!fs.existsSync(dir)) return
+          for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (ent.name === 'node_modules' || ent.isSymbolicLink()) continue
+            const p = path.join(dir, ent.name)
+            const r = rel ? `${rel}/${ent.name}` : ent.name
+            if (ent.isDirectory()) walk(p, r)
+            else files.set(r, fs.readFileSync(p))
+          }
+        }
+        walk(refRoot)
+        realRefs.set(bundle.task, files)
+      }
+      expect(findCrossTaskReferenceLeaks(FROZEN_TASKS, realRefs, DECLARED_SUCCESSORS)).toEqual([])
+    }
+  })
+
+  it('rejects contradictory or unknown task provenance while accepting legacy unversioned records', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'provenance-check' })
+    expect(batchRes.status).toBe(201)
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const tabby = FROZEN_TASKS.find((t) => t.task === 'tabby-currency')!
+    const gridcalc = FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
+
+    const base = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'prov-check-1',
+      task: {
+        id: 'tabby-currency',
+        slug: 'tabby-currency',
+        kind: 'feature',
+        project: 'tabby',
+        title: 'Tabby currency',
+        request: tabby.ticket,
+      },
+    }
+
+    // 1. Top-level and nested version disagree -> 400
+    const badVerConflict = {
+      ...structuredClone(base),
+      task_version: gridcalc.version,
+      task: { ...base.task, version: tabby.version },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badVerConflict)).status).toBe(400)
+
+    // 2. Top-level and nested starter_sha256 disagree -> 400
+    const badShaConflict = {
+      ...structuredClone(base),
+      task_version: tabby.version,
+      starter_sha256: '0'.repeat(64),
+      task: { ...base.task, version: tabby.version, starter_sha256: tabby.sha256 },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badShaConflict)).status).toBe(400)
+
+    // 3. Matching version with all-zero starter checksum -> 400
+    const badAllZeroSha = {
+      ...structuredClone(base),
+      task_version: tabby.version,
+      starter_sha256: '0'.repeat(64),
+      task: { ...base.task, version: tabby.version, starter_sha256: '0'.repeat(64) },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badAllZeroSha)).status).toBe(400)
+
+    // 4. Unknown frozen version -> 400
+    const badUnknownVer = {
+      ...structuredClone(base),
+      task_version: 'a'.repeat(64),
+      task: { ...base.task, version: 'a'.repeat(64) },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badUnknownVer)).status).toBe(400)
+
+    // 5. starter_sha256 without a frozen version -> 400
+    const badShaNoVer = {
+      ...structuredClone(base),
+      starter_sha256: tabby.sha256,
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badShaNoVer)).status).toBe(400)
+
+    // 5b. Empty string is a conflict/invalid, never treated as absent -> 400
+    const badEmptyTopVer = {
+      ...structuredClone(base),
+      task_version: '',
+      task: { ...base.task, version: tabby.version },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badEmptyTopVer)).status).toBe(400)
+
+    const badEmptySha = {
+      ...structuredClone(base),
+      task_version: tabby.version,
+      starter_sha256: '',
+      task: { ...base.task, version: tabby.version, starter_sha256: tabby.sha256 },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badEmptySha)).status).toBe(400)
+
+    // 5c. Non-64-hex or uppercase hash -> 400
+    const badUpperSha = {
+      ...structuredClone(base),
+      task_version: tabby.version,
+      starter_sha256: tabby.sha256.toUpperCase(),
+      task: { ...base.task, version: tabby.version, starter_sha256: tabby.sha256.toUpperCase() },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badUpperSha)).status).toBe(400)
+
+    // 5d. Published frozen version with altered ticket -> 400
+    const badTicket = {
+      ...structuredClone(base),
+      task_version: tabby.version,
+      starter_sha256: tabby.sha256,
+      task: { ...base.task, version: tabby.version, starter_sha256: tabby.sha256, request: tabby.ticket + '\nTAMPERED' },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badTicket)).status).toBe(400)
+
+    // 5e. Published frozen version with omitted request & checksum (e.g. baseline) takes canonical ticket & checksum from frozen bundle
+    const baselineMinimal = {
+      ...structuredClone(base),
+      run_id: 'prov-check-baseline-canonical',
+      task: { id: 'tabby-currency', slug: 'tabby-currency', version: tabby.version },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, baselineMinimal)).status).toBe(201)
+    const [storedBaseline] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.runKey, 'prov-check-baseline-canonical'))
+    expect(storedBaseline?.starterSha256).toBe(tabby.sha256)
+    const [storedTask] = await h.db.select().from(testBank).where(eq(testBank.id, `tabby-currency@${tabby.version}`))
+    expect(storedTask?.prompt).toBe(tabby.ticket)
+    expect(storedTask?.starterCode).toBe(JSON.stringify({ sha256: tabby.sha256 }))
+
+    // 6. Legacy unversioned run (no version, no checksum) -> accepted (201)
+    const legacy = structuredClone(base)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, legacy)).status).toBe(201)
+
+    // 7. Incomplete acceptance run with null total stores passed without fabricating total
+    const incompleteAcc = {
+      ...structuredClone(base),
+      run_id: 'prov-check-incomplete-acc',
+      task_version: tabby.version,
+      starter_sha256: tabby.sha256,
+      task: { ...base.task, version: tabby.version, starter_sha256: tabby.sha256 },
+      kit_checks: {
+        pass: false,
+        acceptance: { passed: 2, total: null, failed: 0, observed: 2, incomplete: true },
+        checks: [{ id: 'acceptance_tests', ok: false, passed: 2, total: null, observed: 2, incomplete: true, detail: 'incomplete (2 passed, 0 failed observed; total unknown)' }],
+      },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, incompleteAcc)).status).toBe(201)
+    const [storedInc] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.runKey, 'prov-check-incomplete-acc'))
+    expect(storedInc).toMatchObject({ acceptancePassed: 2, acceptanceTotal: null })
+  })
+
+  it('stores task version, starter checksum, failing acceptance counts, structured end reason and separate timings, and reports unchanged on re-import', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'platform-v2' })
+    expect(batchRes.status).toBe(201)
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+
+    const tabby = FROZEN_TASKS.find((t) => t.task === 'tabby-currency')!
+    const failingTimeoutRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 's1__orch-gpt-6.2-astra__task-tabby-currency__run-1',
+      driver: 'cli',
+      task_version: tabby.version,
+      starter_sha256: tabby.sha256,
+      task: {
+        id: 'tabby-currency',
+        slug: 'tabby-currency',
+        version: tabby.version,
+        starter_sha256: tabby.sha256,
+        kind: 'feature',
+        project: 'tabby',
+        title: 'Tabby currency',
+        request: tabby.ticket,
+      },
+      outcome: 'timeout',
+      end_reason: 'harness_timeout',
+      started_at: '2026-12-16T06:00:00.000Z',
+      ended_at: '2026-12-16T06:35:00.000Z',
+      wall_time_s: 1795.4,
+      active_task_time_s: 1795.4,
+      time_limit_s: 1800,
+      total_elapsed_s: 2100,
+      ceiling_minutes: 30,
+      on_time_limit_minutes: 7.5,
+      timing: {
+        active_task_time_s: 1795.4,
+        on_time_limit_s: 450,
+        ceiling_s: 1800,
+        time_limit_s: 1800,
+        total_elapsed_s: 2100,
+      },
+      kit_checks: {
+        pass: false,
+        acceptance: { passed: 20, total: 26, failed: 6 },
+        checks: [
+          { id: 'merged_to_main', ok: true, detail: 'merged' },
+          { id: 'acceptance_tests', ok: false, passed: 20, total: 26, detail: '20/26 pass: 6 failed' },
+        ],
+      },
+    }
+
+    const blockedRun = {
+      ...structuredClone(failingTimeoutRun),
+      run_id: 's1__orch-gpt-6.2-astra__task-tabby-currency__run-2',
+      outcome: 'blocked_by_person_quota',
+      end_reason: 'blocked_person_quota',
+      kit_checks: {
+        pass: true,
+        acceptance: { passed: 26, total: 26, failed: 0 },
+        checks: [{ id: 'acceptance_tests', ok: true, passed: 26, total: 26, detail: '26/26 pass' }],
+      },
+    }
+
+    const first = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, failingTimeoutRun)
+    expect(first.status).toBe(201)
+    expect(((await first.json()) as { data: { status: string } }).data.status).toBe('new')
+
+    const second = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, failingTimeoutRun)
+    expect(second.status).toBe(200)
+    expect(((await second.json()) as { data: { status: string } }).data.status).toBe('unchanged')
+
+    const third = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, blockedRun)
+    expect(third.status).toBe(201)
+
+    const [storedFail] = await h.db
+      .select()
+      .from(benchmarkResults)
+      .where(eq(benchmarkResults.runKey, failingTimeoutRun.run_id))
+    expect(storedFail).toMatchObject({
+      taskId: `tabby-currency@${tabby.version}`,
+      starterSha256: tabby.sha256,
+      outcome: 'timeout',
+      endReason: 'harness_timeout',
+      compiles: false,
+      acceptancePassed: 20,
+      acceptanceTotal: 26,
+      latencyMs: 1795400,
+      activeTaskMs: 1795400,
+      timeLimitMs: 1800000,
+      totalElapsedMs: 2100000,
+    })
+
+    const checks = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, storedFail.id))
+    const acc = checks.find((c) => c.checkId === 'acceptance_tests')
+    expect(acc).toMatchObject({ pass: false, passedCount: 20, totalCount: 26 })
+
+    const [storedBlocked] = await h.db
+      .select()
+      .from(benchmarkResults)
+      .where(eq(benchmarkResults.runKey, blockedRun.run_id))
+    expect(storedBlocked).toMatchObject({
+      endReason: 'blocked_person_quota',
+      acceptancePassed: 26,
+      acceptanceTotal: 26,
+    })
+
+    const [taskRow] = await h.db.select().from(testBank).where(eq(testBank.id, `tabby-currency@${tabby.version}`))
+    expect(taskRow?.starterCode).toBe(JSON.stringify({ sha256: tabby.sha256 }))
+  })
+
+  it('separates correctness from on-time in comparison and uses active task time for the median', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'cmp-scoring' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const gc = FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
+
+    const mkRun = (runId: string, overrides: Record<string, unknown>) => ({
+      ...structuredClone(runFiles[0]),
+      run_id: runId,
+      setup: { id: 1, label: 'No playbook, Jev off' },
+      orchestrator: { account: 'codex', model: 'model-x', provider: 'codex' },
+      task_version: gc.version,
+      starter_sha256: gc.sha256,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: gc.version, starter_sha256: gc.sha256, title: 'Gridcalc', request: gc.ticket },
+      ...overrides,
+    })
+
+    // Run 1: checks pass, ON TIME (active 200s, total elapsed 600s)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('cmp-1', {
+      wall_time_s: 500, active_task_time_s: 200, total_elapsed_s: 600, too_slow: false,
+      kit_checks: { pass: true, acceptance: { passed: 42, total: 42, failed: 0 }, checks: [] },
+    }))).status).toBe(201)
+
+    // Run 2: checks pass, TOO SLOW (active 400s, total elapsed 900s) -> checksPassed++ but NOT passed!
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('cmp-2', {
+      wall_time_s: 800, active_task_time_s: 400, total_elapsed_s: 900, too_slow: true,
+      kit_checks: { pass: true, acceptance: { passed: 42, total: 42, failed: 0 }, checks: [] },
+    }))).status).toBe(201)
+
+    const cmp = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/comparison`)
+    expect(cmp.status).toBe(200)
+    expect(((await cmp.json()) as { data: unknown[] }).data).toEqual([
+      expect.objectContaining({
+        runs: 2,
+        checksPassed: 2,
+        onTime: 1,
+        tooSlow: 1,
+        passed: 1,
+        medianActiveSeconds: 300,
+        medianSeconds: 300,
+      }),
+    ])
+  })
+
+  it('fills missing canonical task_bank fields on existing row, verifies provenance before redaction (account "team"), and treats migrated timeout rows with null tooSlow as not passed', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'round3-fixes' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const gc = FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
+
+    // Item 5: Pre-existing test_bank row with empty prompt and null starterCode
+    await h.db.insert(testBank).values({
+      id: `gridcalc-sort@${gc.version}`,
+      format: 'agent-ticket',
+      slug: 'gridcalc-sort',
+      version: gc.version,
+      status: 'active',
+      language: 'javascript',
+      scenario: 'agent-ticket',
+      difficulty: 'unknown',
+      title: 'gridcalc-sort',
+      description: '',
+      prompt: '',
+      starterCode: null,
+      solution: '{}',
+      testSuite: '{}',
+      source: 'kit-ingest',
+    })
+
+    // Finding A: Real gridcalc-sort ticket contains "team budgets"; account named "team" must still pass provenance before redaction!
+    const teamRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 's1__orch-team__task-gridcalc-sort__run-1',
+      orchestrator: { account: 'team', model: 'model-team', provider: 'codex' },
+      task_version: gc.version,
+      starter_sha256: gc.sha256,
+      task: {
+        id: 'gridcalc-sort',
+        slug: 'gridcalc-sort',
+        version: gc.version,
+        starter_sha256: gc.sha256,
+        title: 'Gridcalc',
+        request: gc.ticket,
+      },
+      outcome: 'timeout',
+      end_reason: 'harness_timeout',
+      too_slow: true,
+      wall_time_s: 1800,
+      active_task_time_s: 1800,
+      kit_checks: { pass: true, acceptance: { passed: 42, total: 42, failed: 0 }, checks: [] },
+    }
+
+    const res = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, teamRun)
+    expect(res.status).toBe(201)
+    const insertedId = ((await res.json()) as { data: { id: string } }).data.id
+
+    // Item 5: Existing test_bank row must now be backfilled with canonical ticket and starter checksum
+    const [taskRow] = await h.db.select().from(testBank).where(eq(testBank.id, `gridcalc-sort@${gc.version}`))
+    expect(taskRow?.prompt).toBe(gc.ticket)
+    expect(taskRow?.starterCode).toBe(JSON.stringify({ sha256: gc.sha256 }))
+
+    // Item 9: Simulate pre-0006 migrated row where tooSlow is null despite outcome=timeout / endReason=harness_timeout
+    const [storedRow] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.id, insertedId))
+    expect(storedRow).toBeDefined()
+    await h.db.update(benchmarkResults).set({ tooSlow: null, activeTaskMs: null }).where(eq(benchmarkResults.id, storedRow.id))
+
+    const cmpNull = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/comparison`)
+    expect(cmpNull.status).toBe(200)
+    expect(((await cmpNull.json()) as { data: unknown[] }).data).toEqual([
+      expect.objectContaining({ runs: 1, checksPassed: 1, passed: 0, tooSlow: 1 }),
+    ])
+
+    // Item 9: Identical re-import backfills null new columns
+    const reimport = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, teamRun)
+    expect(reimport.status).toBe(200)
+    const [afterBackfill] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.id, storedRow.id))
+    expect(afterBackfill?.tooSlow).toBe(true)
+    expect(afterBackfill?.activeTaskMs).toBe(1800000)
+
+    // Subsequent identical re-import is unchanged
+    const again = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, teamRun)
+    expect(((await again.json()) as { data: { status: string } }).data.status).toBe('unchanged')
+  })
+
+  it('Round 4 Item 1: identical reimport backfill never overwrites a newer result row', async () => {
+    const { BenchIngestService } = await import('../services/bench/ingest.service')
+    const { plainKey, orgId } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'r4-item1' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const gc = FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
+
+    const oldRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'r4-race-run-1',
+      task_version: gc.version,
+      starter_sha256: gc.sha256,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: gc.version, starter_sha256: gc.sha256, title: 'Gridcalc', request: gc.ticket },
+      outcome: 'done',
+      too_slow: true,
+      wall_time_s: 900,
+      active_task_time_s: 900,
+      kit_checks: { pass: true, acceptance: { passed: 4, total: 4, failed: 0 }, checks: [{ id: 'acceptance_tests', ok: true, passed: 4, total: 4, detail: '4/4 pass' }] },
+    }
+    const newerRun = {
+      ...structuredClone(oldRun),
+      too_slow: false,
+      wall_time_s: 200,
+      active_task_time_s: 200,
+      kit_checks: { pass: true, acceptance: { passed: 6, total: 6, failed: 0 }, checks: [{ id: 'acceptance_tests', ok: true, passed: 6, total: 6, detail: '6/6 pass' }] },
+    }
+
+    // Store old run, then simulate pre-0005/0006 NULL columns so identical reimport enters backfill.
+    const first = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, oldRun)
+    expect(first.status).toBe(201)
+    const rowId = ((await first.json()) as { data: { id: string } }).data.id
+    await h.db.update(benchmarkResults).set({
+      tooSlow: null,
+      activeTaskMs: null,
+      acceptancePassed: null,
+      acceptanceTotal: null,
+    }).where(eq(benchmarkResults.id, rowId))
+
+    // Interleave a newer run import right when the stale old reimport awaits taskFor().
+    const svc = new BenchIngestService(h.db, env.BENCH_RAW)
+    const origTaskFor = (svc as unknown as { taskFor: (...a: unknown[]) => Promise<string> }).taskFor.bind(svc)
+    let injected = false
+    ;(svc as unknown as { taskFor: (...a: unknown[]) => Promise<string> }).taskFor = async (...args: unknown[]) => {
+      const tid = await origTaskFor(...args)
+      if (!injected) {
+        injected = true
+        await new BenchIngestService(h.db, env.BENCH_RAW).ingestRun(orgId, batchId, newerRun)
+      }
+      return tid
+    }
+
+    await svc.ingestRun(orgId, batchId, oldRun)
+
+    // The newer run's values MUST remain intact (never overwritten by the stale 900s / 4/4 / tooSlow=true import).
+    const [after] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.id, rowId))
+    expect(after).toMatchObject({
+      activeTaskMs: 200_000,
+      acceptancePassed: 6,
+      acceptanceTotal: 6,
+      tooSlow: false,
+    })
+
+    // Re-importing the newer run still reports unchanged.
+    const recheck = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, newerRun)
+    expect(((await recheck.json()) as { data: { status: string } }).data.status).toBe('unchanged')
+  })
+
+  it('Round 4 Item 3: raw provenance never leaks unredacted account names into test_bank, benchmark_results, or 400 errors', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'r4-item3' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+
+    // 1. Legacy unversioned record whose task.id contains the account name "demo-user".
+    const legacyWithAccount = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'r4-legacy-redact-1',
+      orchestrator: { account: 'demo-user', model: 'test-model', provider: 'codex' },
+      task: {
+        id: 'demo-user-task',
+        slug: 'demo-user-task',
+        kind: 'feature',
+        project: 'demo-user-proj',
+        title: 'demo-user title',
+        request: 'Ticket for demo-user',
+      },
+    }
+    const okRes = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, legacyWithAccount)
+    expect(okRes.status).toBe(201)
+    const storedTasks = await h.db.select().from(testBank)
+    const storedResults = await h.db.select().from(benchmarkResults)
+    expect(JSON.stringify(storedTasks)).not.toContain('demo-user')
+    expect(JSON.stringify(storedResults)).not.toContain('demo-user')
+
+    // 2. Unknown frozen version whose task.id contains "demo-user" must NOT echo "demo-user" in the 400 error.
+    const unknownFrozen = {
+      ...structuredClone(legacyWithAccount),
+      run_id: 'r4-unknown-redact-2',
+      task_version: 'f'.repeat(64),
+      task: { ...legacyWithAccount.task, version: 'f'.repeat(64) },
+    }
+    const errRes = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, unknownFrozen)
+    expect(errRes.status).toBe(400)
+    const errBody = await errRes.text()
+    expect(errBody).not.toContain('demo-user')
+  })
+
+  it('Round 4 Item 5: compare treats migrated runs over time limit with null tooSlow as not on time, and backfill fills null run_checks counts', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'r4-item5' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const gc = FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
+
+    const run = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'r4-hist-1',
+      task_version: gc.version,
+      starter_sha256: gc.sha256,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: gc.version, starter_sha256: gc.sha256, title: 'Gridcalc', request: gc.ticket },
+      outcome: 'done',
+      too_slow: true,
+      wall_time_s: 900,
+      active_task_time_s: 900,
+      time_limit_s: 600,
+      kit_checks: {
+        pass: true,
+        checks: [{ id: 'acceptance_tests', ok: true, detail: '42/42 pass' }],
+      },
+    }
+    const first = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, run)
+    expect(first.status).toBe(201)
+    const rowId = ((await first.json()) as { data: { id: string } }).data.id
+
+    // Simulate a pre-0005/0006 historical row: tooSlow=null, timeLimitMs=600_000 (10m), latencyMs=900_000 (900s), run_checks counts=null.
+    await h.db.update(benchmarkResults).set({ tooSlow: null, activeTaskMs: null, latencyMs: 900_000, timeLimitMs: 600_000 }).where(eq(benchmarkResults.id, rowId))
+    await h.db.update(runChecks).set({ passedCount: null, totalCount: null }).where(eq(runChecks.benchmarkResultId, rowId))
+
+    // Comparison must treat 900s > 600s limit with null tooSlow as NOT passed and NOT on time.
+    const cmp = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/comparison`)
+    expect(cmp.status).toBe(200)
+    expect(((await cmp.json()) as { data: unknown[] }).data).toEqual([
+      expect.objectContaining({ runs: 1, checksPassed: 1, passed: 0, onTime: 0, tooSlow: 1 }),
+    ])
+
+    // Identical re-import backfills BOTH aggregate columns AND per-check passedCount/totalCount.
+    const backfill = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, run)
+    expect(backfill.status).toBe(200)
+    expect(((await backfill.json()) as { data: { status: string } }).data.status).toBe('replaced')
+    const [checkAfter] = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, rowId))
+    expect(checkAfter).toMatchObject({ checkId: 'acceptance_tests', passedCount: 42, totalCount: 42 })
+
+    // Re-running once backfilled reports unchanged.
+    const stable = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, run)
+    expect(((await stable.json()) as { data: { status: string } }).data.status).toBe('unchanged')
   })
 
   it('stores immutable run artifacts and streams them back within the organization', async () => {

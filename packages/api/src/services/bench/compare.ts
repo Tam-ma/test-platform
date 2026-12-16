@@ -20,15 +20,34 @@ export function compareRuns(runs: Run[]) {
   return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, group]) => {
     const first = group[0]
     const costs = group.flatMap(r => r.costUsd === null ? [] : [r.costUsd])
+    const activeSeconds = group.flatMap((r) => {
+      const activeMs = r.activeTaskMs ?? r.latencyMs
+      return activeMs === null ? [] : [activeMs / 1000]
+    })
+    const medianActiveSeconds = median(activeSeconds)
+    const activeMsOf = (r: Run) => r.activeTaskMs ?? r.latencyMs
+    const isTooSlow = (r: Run) => {
+      if (r.tooSlow === true || r.outcome === 'timeout' || r.endReason === 'harness_timeout') return true
+      if (r.tooSlow === null) {
+        const activeMs = activeMsOf(r)
+        if (activeMs !== null && r.timeLimitMs !== null && activeMs > r.timeLimitMs) return true
+      }
+      return false
+    }
     return {
       task: first.taskId, agent: first.modelProvider, setup: first.setupId, model: first.modelId,
       agentVersion: first.agentVersion, runs: group.length,
-      passed: group.filter(r => r.compiles).length,
+      // Matches kit scoring: a run only counts as passed when checks pass AND it was not too_slow/timeout.
+      passed: group.filter(r => r.compiles === true && !isTooSlow(r)).length,
+      checksPassed: group.filter(r => r.compiles === true).length,
+      onTime: group.filter(r => r.tooSlow === false && !isTooSlow(r)).length,
+      tooSlow: group.filter(r => isTooSlow(r)).length,
       measuredPasses: group.filter(r => r.compiles !== null).length,
       falseDone: group.filter(r => r.falseDone).length,
       singleRoleRuns: group.filter(r => r.singleRoleRun).length,
       askedBeforeBuilding: group.filter(r => r.askedBeforeBuilding).length,
-      medianSeconds: median(group.flatMap(r => r.latencyMs === null ? [] : [r.latencyMs / 1000])),
+      medianActiveSeconds,
+      medianSeconds: medianActiveSeconds,
       knownCostUsd: costs.length ? costs.reduce((sum, cost) => sum + cost, 0) / 1e6 : null,
       partialCost: costs.length !== group.length || group.some(r => r.costIsPartial),
     }

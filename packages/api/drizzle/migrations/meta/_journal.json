@@ -36,6 +36,20 @@
       "when": 1796305816614,
       "tag": "0004_bench_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797429600000,
+      "tag": "0005_bench_run_details",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797435000000,
+      "tag": "0006_bench_too_slow",
+      "breakpoints": true
     }
   ]
 }

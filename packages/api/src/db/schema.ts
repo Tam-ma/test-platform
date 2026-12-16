@@ -229,6 +229,7 @@ export const benchmarkResults = sqliteTable('benchmark_results', {
 
   // Task reference
   taskId: text('task_id').notNull().references(() => testBank.id),
+  starterSha256: text('starter_sha256'),
 
   // Model response
   generatedCode: text('generated_code'),
@@ -236,9 +237,15 @@ export const benchmarkResults = sqliteTable('benchmark_results', {
 
   // Automated metrics
   compiles: integer('compiles', { mode: 'boolean' }), // agent runs: every kit check passed
+  tooSlow: integer('too_slow', { mode: 'boolean' }), // agent runs: exceeded on-time limit or ceiling
+  acceptancePassed: integer('acceptance_passed'),
+  acceptanceTotal: integer('acceptance_total'),
   testPassRate: integer('test_pass_rate'), // 0-100. agent runs: the project's own tests (100 or 0)
   codeQualityScore: integer('code_quality_score'), // 0-1000 (0.00-10.00 * 100)
-  latencyMs: integer('latency_ms'), // agent runs: wall time
+  latencyMs: integer('latency_ms'), // agent runs: active task wall time
+  activeTaskMs: integer('active_task_ms'), // active task time (request to completion or stop)
+  timeLimitMs: integer('time_limit_ms'), // configured ceiling / time limit
+  totalElapsedMs: integer('total_elapsed_ms'), // total start-to-end elapsed time including harness overhead
   inputTokens: integer('input_tokens'),
   outputTokens: integer('output_tokens'),
   costUsd: integer('cost_usd'), // in micro-dollars (multiply by 1000000)
@@ -386,6 +393,8 @@ export const runChecks = sqliteTable('run_checks', {
   checkId: text('check_id').notNull(),
   kind: text('kind').notNull(), // 'acceptance' | 'regression' | 'test' | 'lint' | 'guard' | 'quality'
   pass: integer('pass', { mode: 'boolean' }).notNull(),
+  passedCount: integer('passed_count'),
+  totalCount: integer('total_count'),
   detail: text('detail'),
 }, (table) => [
   index('run_checks_result_idx').on(table.benchmarkResultId),

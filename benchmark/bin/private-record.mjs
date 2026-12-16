@@ -27,7 +27,8 @@ export function privateRecord(source, projected) {
 
 export function desktopRecord(src) {
   // Select benchmark data only. Desktop configuration, transcripts and account inventories stay on the runner.
-  const record = Object.fromEntries(['schema','run_id','setup','task','run_index','started_at','ended_at','wall_time_s',
+  const record = Object.fromEntries(['schema','run_id','setup','task','task_version','starter_sha256','run_index','started_at','ended_at','wall_time_s',
+    'active_task_time_s','time_limit_s','total_elapsed_s','on_time_limit_minutes','timing',
     'outcome','end_reason','kit_checks','quality_checks','verdicts','failures','diff','roles_used','ceiling_minutes',
     'too_slow','orchestrator_done'].filter(k => k in src).map(k => [k,src[k]]))
   record.driver = 'ui'
