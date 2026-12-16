@@ -66,8 +66,8 @@ export const runFileSchema = z.looseObject({
   kit_checks: z
     .looseObject({
       pass: bool,
-      acceptance: z.looseObject({ passed: num, total: num, failed: num }).nullable().optional(),
-      checks: z.array(z.looseObject({ id: z.string(), ok: z.boolean(), detail: str, passed: num, total: num })).optional(),
+      acceptance: z.looseObject({ passed: num, total: num, failed: num, observed: num, incomplete: bool }).nullable().optional(),
+      checks: z.array(z.looseObject({ id: z.string(), ok: z.boolean(), detail: str, passed: num, total: num, observed: num, incomplete: bool })).optional(),
     })
     .nullable()
     .optional(),

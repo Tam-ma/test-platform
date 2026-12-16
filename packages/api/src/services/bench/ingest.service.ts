@@ -21,6 +21,7 @@ import {
   testBank,
 } from '../../db/schema'
 import { accountLabel, redactRun, runFileSchema, sha256Hex, type RunFile } from './run-file'
+import { getFrozenTask } from './tasks'
 
 type DB = DrizzleD1Database<typeof schema>
 
@@ -49,16 +50,61 @@ const ms = (s: number | null | undefined) => (typeof s === 'number' && Number.is
 
 function parseAcceptanceCounts(r: RunFile): { passed: number | null; total: number | null } {
   const direct = r.kit_checks?.acceptance
-  if (typeof direct?.passed === 'number' && typeof direct?.total === 'number') {
+  if (direct && (typeof direct.passed === 'number' || typeof direct.total === 'number')) {
     return { passed: int(direct.passed), total: int(direct.total) }
   }
   const check = (r.kit_checks?.checks ?? []).find((c) => c.id === 'acceptance_tests')
-  if (typeof check?.passed === 'number' && typeof check?.total === 'number') {
+  if (check && (typeof check.passed === 'number' || typeof check.total === 'number')) {
     return { passed: int(check.passed), total: int(check.total) }
   }
   const match = typeof check?.detail === 'string' ? /^(\d+)\/(\d+)\s+pass\b/.exec(check.detail) : null
   if (match) return { passed: Number(match[1]), total: Number(match[2]) }
   return { passed: null, total: null }
+}
+
+interface VerifiedProvenance {
+  slug: string
+  version: string
+  starterSha256: string | null
+}
+
+/**
+ * Validates task version and starter checksum provenance.
+ * - Legacy unversioned runs (no version and no starter checksum) are accepted as `unversioned`.
+ * - Top-level and nested version/checksum fields must agree when both are present.
+ * - Versioned runs must match a published frozen task, and any supplied checksum must match it.
+ */
+function verifyProvenance(r: RunFile): VerifiedProvenance {
+  const slug = r.task.slug ?? r.task.id
+  const topVersion = r.task_version ?? null
+  const nestedVersion = r.task.version ?? null
+  if (topVersion && nestedVersion && topVersion !== nestedVersion) {
+    throw new IngestError('Conflicting task version fields (task_version vs task.version)', 400)
+  }
+  const topSha = r.starter_sha256 ?? null
+  const nestedSha = r.task.starter_sha256 ?? null
+  if (topSha && nestedSha && topSha !== nestedSha) {
+    throw new IngestError('Conflicting starter checksum fields (starter_sha256 vs task.starter_sha256)', 400)
+  }
+
+  const version = nestedVersion ?? topVersion
+  const starterSha256 = topSha ?? nestedSha
+
+  if (!version || version === 'unversioned') {
+    if (starterSha256) {
+      throw new IngestError('starter_sha256 requires a matching frozen task version', 400)
+    }
+    return { slug, version: 'unversioned', starterSha256: null }
+  }
+
+  const frozen = getFrozenTask(slug, version)
+  if (!frozen) {
+    throw new IngestError(`Unknown frozen task version: ${slug}@${version}`, 400)
+  }
+  if (starterSha256 && starterSha256 !== frozen.sha256) {
+    throw new IngestError(`Starter checksum mismatch for ${slug}@${version}`, 400)
+  }
+  return { slug, version, starterSha256 }
 }
 const when = (iso: string | null | undefined) => {
   if (!iso) return null
@@ -131,16 +177,16 @@ export class BenchIngestService {
   }
 
   /** The task version a run belongs to. Until tasks are uploaded (B6.2), a placeholder row stands in. */
-  private async taskFor(r: RunFile): Promise<string> {
-    const slug = r.task.slug ?? r.task.id
-    const version = r.task.version ?? r.task_version ?? 'unversioned'
-    const starterSha = r.starter_sha256 ?? r.task.starter_sha256 ?? null
+  private async taskFor(r: RunFile, prov: VerifiedProvenance): Promise<string> {
+    const { slug, version, starterSha256 } = prov
     const [found] = await this.db
       .select({ id: testBank.id })
       .from(testBank)
       .where(and(eq(testBank.slug, slug), eq(testBank.version, version)))
     if (found) return found.id
     const id = `${slug}@${version}`
+    const frozen = version !== 'unversioned' ? getFrozenTask(slug, version) : null
+    const storedSha = starterSha256 ?? frozen?.sha256 ?? null
     await this.db
       .insert(testBank)
       .values({
@@ -156,7 +202,7 @@ export class BenchIngestService {
         title: r.task.title ?? slug,
         description: '',
         prompt: r.task.request ?? '',
-        starterCode: starterSha ? JSON.stringify({ sha256: starterSha }) : null,
+        starterCode: storedSha ? JSON.stringify({ sha256: storedSha }) : null,
         // The hidden parts are not uploaded yet (B6.2); nothing secret is stored here.
         solution: '{}',
         testSuite: '{}',
@@ -182,6 +228,7 @@ export class BenchIngestService {
     if (r.dry_run !== batch.dryRun) {
       throw new IngestError(`A ${r.dry_run ? 'dry' : 'real'} run cannot go into a ${batch.dryRun ? 'dry' : 'real'} batch`, 409)
     }
+    const prov = verifyProvenance(r)
 
     const rawText = JSON.stringify(redacted)
     const hash = await sha256Hex(rawText)
@@ -194,14 +241,14 @@ export class BenchIngestService {
     if (existing?.rawRef === rawRef) return { status: 'unchanged', id: existing.id, runKey: r.run_id }
 
     if (this.raw) await this.raw.put(rawRef, rawText)
-    const taskId = await this.taskFor(r)
+    const taskId = await this.taskFor(r, prov)
     const id = existing?.id ?? nanoid()
-    await this.writeRun(id, batchId, taskId, rawRef, r, Boolean(existing))
+    await this.writeRun(id, batchId, taskId, prov.starterSha256, rawRef, r, Boolean(existing))
     await this.refreshBatch(batchId, r)
     return { status: existing ? 'replaced' : 'new', id, runKey: r.run_id }
   }
 
-  private async writeRun(id: string, batchId: string, taskId: string, rawRef: string, r: RunFile, replacing: boolean) {
+  private async writeRun(id: string, batchId: string, taskId: string, starterSha256: string | null, rawRef: string, r: RunFile, replacing: boolean) {
     const t = r.ai?.totals ?? {}
     const judged = Object.entries(r.verdicts?.judges ?? {}).filter(([, j]) => j.status === 'judged')
     const qualities = judged.map(([, j]) => j.quality).filter((q): q is number => typeof q === 'number')
@@ -220,7 +267,7 @@ export class BenchIngestService {
       runId: batchId,
       runKey: r.run_id,
       taskId,
-      starterSha256: r.starter_sha256 ?? r.task.starter_sha256 ?? null,
+      starterSha256,
       modelId: r.orchestrator.model,
       modelName: r.orchestrator.model,
       modelProvider: r.orchestrator.provider ?? r.driver ?? null,

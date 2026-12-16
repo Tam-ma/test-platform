@@ -21,7 +21,7 @@ import {
   testBank,
 } from '../db/schema'
 import { APIKeyService } from '../services/api-key.service'
-import { FROZEN_TASKS } from '../services/bench/tasks'
+import { DECLARED_SUCCESSORS, FROZEN_TASKS, findCrossTaskReferenceLeaks, unzipEntries } from '../services/bench/tasks'
 import { v1Routes } from './v1.routes'
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../services/bench/fixtures')
@@ -222,18 +222,16 @@ describe('/v1/bench ingest (B2)', () => {
     expect((await send(other.plainKey, 'GET', url)).status).toBe(404)
   })
 
-  it('serves only the frozen runner payload to a pull key for every kit task', async () => {
+  it('serves only the frozen runner payload to a pull key for every kit task, with no catalog route and no hidden leaks in decompressed archives', async () => {
     const { plainKey } = await key(['bench:pull'])
     const reader = await key(['bench:read'])
     expect((await send(plainKey, 'GET', '/v1/bench/batches')).status).toBe(403)
-    expect((await send(reader.plainKey, 'GET', '/v1/bench/tasks')).status).toBe(403)
+    // Catalog listing route is removed so a pull key cannot enumerate successor tasks.
+    expect((await send(plainKey, 'GET', '/v1/bench/tasks')).status).toBe(404)
 
-    const catalog = await send(plainKey, 'GET', '/v1/bench/tasks')
-    expect(catalog.status).toBe(200)
-    const listed = ((await catalog.json()) as { data: Array<{ task: string; version: string; sha256: string }> }).data
-    const listedNames = listed.map((t) => t.task)
-    expect(listedNames).toEqual(expect.arrayContaining(['tabby-currency', 'gridcalc-sort', 'roombook-move']))
-    expect(listed).toHaveLength(FROZEN_TASKS.length)
+    expect(FROZEN_TASKS.map((t) => t.task)).toEqual(
+      expect.arrayContaining(['tabby-currency', 'gridcalc-sort', 'roombook-move']),
+    )
 
     for (const bundle of FROZEN_TASKS) {
       const url = `/v1/bench/tasks/${bundle.task}/${bundle.version}`
@@ -248,10 +246,150 @@ describe('/v1/bench ingest (B2)', () => {
       expect(archiveSha).toBe(body.sha256)
       expect(expectedVersion).toBe(body.version)
       expect(body.ticket).not.toContain('clarification_answer')
-      expect(archive.toString('latin1')).not.toMatch(/acceptance\.test\.mjs|\/bad\/|\/reference\//)
+
+      // Inspect every decompressed file path and text (not raw compressed bytes).
+      const entries = unzipEntries(archive)
+      expect(entries.size).toBeGreaterThan(0)
+      for (const [rel, content] of entries) {
+        expect(rel).not.toMatch(/(?:^|\/)(?:acceptance|reference|bad|quality|story|node_modules|\.git)(?:\/|$)/i)
+        expect(rel).not.toMatch(/^(?:task\.json|STORY\.md|CALIBRATION\.md)$/i)
+        const text = content.toString('utf8')
+        expect(text).not.toMatch(/clarification_answer|acceptance\.test\.mjs|\/Users\/|\/Volumes\/|benchmark-proofs/i)
+      }
+
       expect((await send(plainKey, 'GET', url + '1')).status).toBe(404)
       expect((await send(reader.plainKey, 'GET', url)).status).toBe(403)
     }
+  })
+
+  it('detects undeclared cross-task reference leaks in decompressed starters while permitting declared successors', () => {
+    const gridcalcWorkbook = FROZEN_TASKS.find((t) => t.task === 'gridcalc-workbook')!
+    const roombookPlatform = FROZEN_TASKS.find((t) => t.task === 'roombook-platform')!
+    const wbEntries = unzipEntries(Buffer.from(gridcalcWorkbook.archive, 'base64'))
+    const rpEntries = unzipEntries(Buffer.from(roombookPlatform.archive, 'base64'))
+
+    // Synthetic reference maps containing files present in successor starters.
+    const refs = new Map<string, Map<string, Buffer>>([
+      ['gridcalc-sort', new Map([['src/ops.js', wbEntries.get('src/ops.js')!]])],
+      ['roombook-move', new Map([['src/move.js', rpEntries.get('src/move.js')!]])],
+    ])
+
+    // Declared successors are allowed.
+    expect(findCrossTaskReferenceLeaks(FROZEN_TASKS, refs, DECLARED_SUCCESSORS)).toEqual([])
+
+    // Removing the successor declaration must flag the leak.
+    const undeclared = findCrossTaskReferenceLeaks(FROZEN_TASKS, refs, {})
+    expect(undeclared).toEqual(expect.arrayContaining([
+      { starterTask: 'gridcalc-workbook', referenceTask: 'gridcalc-sort', files: ['src/ops.js'] },
+      { starterTask: 'roombook-platform', referenceTask: 'roombook-move', files: ['src/move.js'] },
+    ]))
+
+    // When frozen task folders are available locally, verify all real reference/ folders too.
+    const localFrozen = process.env.BENCH_FROZEN_TASKS_DIR || '/Users/mahmouddarwish/Code/Tamma/.claude/scratch/benchmark/local-root/tasks-frozen-20261203-tamma-batch'
+    if (fs.existsSync(localFrozen)) {
+      const realRefs = new Map<string, Map<string, Buffer>>()
+      for (const bundle of FROZEN_TASKS) {
+        const refRoot = path.join(localFrozen, bundle.task, 'reference')
+        const files = new Map<string, Buffer>()
+        const walk = (dir: string, rel = '') => {
+          if (!fs.existsSync(dir)) return
+          for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (ent.name === 'node_modules' || ent.isSymbolicLink()) continue
+            const p = path.join(dir, ent.name)
+            const r = rel ? `${rel}/${ent.name}` : ent.name
+            if (ent.isDirectory()) walk(p, r)
+            else files.set(r, fs.readFileSync(p))
+          }
+        }
+        walk(refRoot)
+        realRefs.set(bundle.task, files)
+      }
+      expect(findCrossTaskReferenceLeaks(FROZEN_TASKS, realRefs, DECLARED_SUCCESSORS)).toEqual([])
+    }
+  })
+
+  it('rejects contradictory or unknown task provenance while accepting legacy unversioned records', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'provenance-check' })
+    expect(batchRes.status).toBe(201)
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const tabby = FROZEN_TASKS.find((t) => t.task === 'tabby-currency')!
+    const gridcalc = FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
+
+    const base = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'prov-check-1',
+      task: {
+        id: 'tabby-currency',
+        slug: 'tabby-currency',
+        kind: 'feature',
+        project: 'tabby',
+        title: 'Tabby currency',
+        request: tabby.ticket,
+      },
+    }
+
+    // 1. Top-level and nested version disagree -> 400
+    const badVerConflict = {
+      ...structuredClone(base),
+      task_version: gridcalc.version,
+      task: { ...base.task, version: tabby.version },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badVerConflict)).status).toBe(400)
+
+    // 2. Top-level and nested starter_sha256 disagree -> 400
+    const badShaConflict = {
+      ...structuredClone(base),
+      task_version: tabby.version,
+      starter_sha256: '0'.repeat(64),
+      task: { ...base.task, version: tabby.version, starter_sha256: tabby.sha256 },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badShaConflict)).status).toBe(400)
+
+    // 3. Matching version with all-zero starter checksum -> 400
+    const badAllZeroSha = {
+      ...structuredClone(base),
+      task_version: tabby.version,
+      starter_sha256: '0'.repeat(64),
+      task: { ...base.task, version: tabby.version, starter_sha256: '0'.repeat(64) },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badAllZeroSha)).status).toBe(400)
+
+    // 4. Unknown frozen version -> 400
+    const badUnknownVer = {
+      ...structuredClone(base),
+      task_version: 'a'.repeat(64),
+      task: { ...base.task, version: 'a'.repeat(64) },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badUnknownVer)).status).toBe(400)
+
+    // 5. starter_sha256 without a frozen version -> 400
+    const badShaNoVer = {
+      ...structuredClone(base),
+      starter_sha256: tabby.sha256,
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badShaNoVer)).status).toBe(400)
+
+    // 6. Legacy unversioned run (no version, no checksum) -> accepted (201)
+    const legacy = structuredClone(base)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, legacy)).status).toBe(201)
+
+    // 7. Incomplete acceptance run with null total stores passed without fabricating total
+    const incompleteAcc = {
+      ...structuredClone(base),
+      run_id: 'prov-check-incomplete-acc',
+      task_version: tabby.version,
+      starter_sha256: tabby.sha256,
+      task: { ...base.task, version: tabby.version, starter_sha256: tabby.sha256 },
+      kit_checks: {
+        pass: false,
+        acceptance: { passed: 2, total: null, failed: 0, observed: 2, incomplete: true },
+        checks: [{ id: 'acceptance_tests', ok: false, passed: 2, total: null, observed: 2, incomplete: true, detail: 'incomplete (2 passed, 0 failed observed; total unknown)' }],
+      },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, incompleteAcc)).status).toBe(201)
+    const [storedInc] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.runKey, 'prov-check-incomplete-acc'))
+    expect(storedInc).toMatchObject({ acceptancePassed: 2, acceptanceTotal: null })
   })
 
   it('stores task version, starter checksum, failing acceptance counts, structured end reason and separate timings, and reports unchanged on re-import', async () => {

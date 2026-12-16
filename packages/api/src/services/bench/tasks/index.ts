@@ -34,6 +34,4 @@ export function getFrozenTask(task: string, version: string): FrozenTaskBundle |
   return byReference.get(`${task}@${version}`) ?? null
 }
 
-export function listFrozenTasks(): Array<{ task: string; version: string; sha256: string }> {
-  return FROZEN_TASKS.map(({ task, version, sha256 }) => ({ task, version, sha256 }))
-}
+export { DECLARED_SUCCESSORS, findCrossTaskReferenceLeaks, unzipEntries } from './leak-check'

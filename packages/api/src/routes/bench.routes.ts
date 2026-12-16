@@ -14,7 +14,7 @@ import { and, eq } from 'drizzle-orm'
 import { benchmarkResults, benchmarkRuns, runMedia } from '../db/schema'
 import { z } from 'zod'
 import { requireScope } from '../middleware/auth.middleware'
-import { getFrozenTask, listFrozenTasks } from '../services/bench/tasks'
+import { getFrozenTask } from '../services/bench/tasks'
 import { compareRuns } from '../services/bench/compare'
 import { BenchIngestService, IngestError } from '../services/bench/ingest.service'
 import type { HonoContext } from '../index'
@@ -29,11 +29,6 @@ const batchBody = z.object({
   kitCommit: z.string().max(80).optional(),
   driver: z.string().max(80).optional(),
   policyHash: z.string().max(128).optional(),
-})
-
-benchRoutes.get('/tasks', requireScope('bench:pull'), (c) => {
-  c.header('Cache-Control', 'private, no-store')
-  return c.json({ data: listFrozenTasks() })
 })
 
 benchRoutes.get('/tasks/:task/:version', requireScope('bench:pull'), (c) => {
