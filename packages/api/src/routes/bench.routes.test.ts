@@ -21,7 +21,7 @@ import {
   testBank,
 } from '../db/schema'
 import { APIKeyService } from '../services/api-key.service'
-import { DECLARED_SUCCESSORS, FROZEN_TASKS, findCrossTaskReferenceLeaks, unzipEntries } from '../services/bench/tasks'
+import { DECLARED_SUCCESSORS, FROZEN_TASKS, RETIRED_FROZEN_TASKS, findCrossTaskReferenceLeaks, unzipEntries } from '../services/bench/tasks'
 import { v1Routes } from './v1.routes'
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../services/bench/fixtures')
@@ -938,26 +938,61 @@ describe('/v1/bench ingest (B2)', () => {
     expect(ev[0].question).toContain('[email]')
   })
 
-  it('rejects retired pre-bump task versions and old open-questions tickets', async () => {
+  it('blocks pulling retired pre-bump task versions while allowing historical ingest with verified provenance', async () => {
     const puller = await key(['bench:pull'])
     const { plainKey } = await key(['bench:ingest', 'bench:read'])
     const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'retired-versions' })
     const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
 
-    // Pre-bump gridcalc-sort version (had ## Open questions) is no longer served or accepted.
-    const oldGridcalcVersion = '92ce80acceae35fe445293b24ebadd9598d40c17a780d3542d14faabfed2c20e'
-    expect((await send(puller.plainKey, 'GET', `/v1/bench/tasks/gridcalc-sort/${oldGridcalcVersion}`)).status).toBe(404)
+    // Pre-bump gridcalc-sort version (had ## Open questions) is no longer served for new runs (404),
+    // but remains importable for historical backfill when its starter checksum & ticket match.
+    const retiredGc = RETIRED_FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
+    expect(retiredGc.version).toBe('92ce80acceae35fe445293b24ebadd9598d40c17a780d3542d14faabfed2c20e')
+    expect((await send(puller.plainKey, 'GET', `/v1/bench/tasks/gridcalc-sort/${retiredGc.version}`)).status).toBe(404)
     const gc = FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
-    expect(gc.version).not.toBe(oldGridcalcVersion)
+    expect(gc.version).not.toBe(retiredGc.version)
 
-    const oldVersionRun = {
+    // Historical record without inline request text, matching retired version + retired starter_sha256 -> accepted.
+    const historicalRun = {
       ...structuredClone(runFiles[0]),
-      run_id: 'retired-ver-1',
-      task_version: oldGridcalcVersion,
-      starter_sha256: gc.sha256,
-      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: oldGridcalcVersion, starter_sha256: gc.sha256, request: gc.ticket },
+      run_id: 'retired-ver-historical-1',
+      task_version: retiredGc.version,
+      starter_sha256: retiredGc.sha256,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: retiredGc.version, starter_sha256: retiredGc.sha256 },
     }
-    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, oldVersionRun)).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, historicalRun)).status).toBe(201)
+    const [retiredRow] = await h.db.select().from(testBank).where(eq(testBank.id, `gridcalc-sort@${retiredGc.version}`))
+    expect(retiredRow?.status).toBe('retired')
+
+    // Retired version with mismatched starter_sha256 or tampered ticket -> rejected (400).
+    const badSha = 'a'.repeat(64)
+    const badShaRetiredRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'retired-ver-bad-sha',
+      task_version: retiredGc.version,
+      starter_sha256: badSha,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: retiredGc.version, starter_sha256: badSha },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badShaRetiredRun)).status).toBe(400)
+
+    const tamperedTicketRetiredRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'retired-ver-tampered-ticket',
+      task_version: retiredGc.version,
+      starter_sha256: retiredGc.sha256,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: retiredGc.version, starter_sha256: retiredGc.sha256, request: gc.ticket },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, tamperedTicketRetiredRun)).status).toBe(400)
+
+    // Truly unknown version -> rejected (400).
+    const unknownVersionRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'unknown-ver-1',
+      task_version: '0'.repeat(64),
+      starter_sha256: gc.sha256,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: '0'.repeat(64), starter_sha256: gc.sha256 },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, unknownVersionRun)).status).toBe(400)
 
     // Submitting a ticket that still contains "## Open questions" under the bumped version fails provenance.
     const oldTicketRun = {
@@ -1287,7 +1322,7 @@ describe('/v1/bench ingest (B2)', () => {
       kit_checks: { pass: false, ambiguity: { checks: [{ id: 'ambiguity:leftover', ok: false, detail: 'failed' }] } },
     }))).status).toBe(201)
 
-    // Finding 7: UI run carrying early ambiguity question in needed_person.list scores askedBeforeBuilding=true and records event.
+    // Finding 7 (round 1): UI run carrying early ambiguity question in needed_person.list scores askedBeforeBuilding=true and records event.
     expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f7-ui-needed-person', {
       driver: 'ui',
       needed_person: {
@@ -1298,6 +1333,105 @@ describe('/v1/bench ingest (B2)', () => {
           kind: 'clarification',
           stage: 'plan',
           asked_by: 'orchestrator',
+          about_ambiguity: true,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+
+    // Round 2 Finding 4a: asked_by="model" with initiated_by="workflow" is a contradiction -> 400
+    // (also when preceded by a qualifying event).
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f4-starter-conflict', {
+      person_exchanges: [
+        { action: 'answer', kind: 'clarification', asked_by: 'model', initiated_by: 'workflow', about_ambiguity: true, before_building: true },
+      ],
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f4-starter-conflict-after-ok', {
+      person_exchanges: [
+        { action: 'answer', kind: 'clarification', asked_by: 'model', about_ambiguity: true, before_building: true },
+        { action: 'answer', kind: 'clarification', asked_by: 'model', initiated_by: 'workflow', about_ambiguity: true, before_building: true },
+      ],
+    }))).status).toBe(400)
+
+    // Round 2 Finding 4b: positive summary + unclassified early question + late real ambiguity -> 400 (must NOT score true).
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f4-summary-true-unclassified-early', {
+      asked_before_building: true,
+      person_exchanges: [
+        { action: 'answer', kind: 'question', before_building: true, claude_said: 'Can I install packages?' },
+        { action: 'answer', kind: 'clarification', asked_by: 'model', about_ambiguity: true, before_building: false, claude_said: 'Rounding?' },
+      ],
+    }))).status).toBe(400)
+
+    // Round 2 Finding 5: invalid / contradictory check and summary counts -> 400.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f5-ok-true-partial-counts', {
+      kit_checks: {
+        pass: true,
+        checks: [{ id: 'ambiguity_checks', ok: true, passed: 1, total: 2 }],
+      },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f5-ok-false-full-counts', {
+      kit_checks: {
+        pass: false,
+        checks: [{ id: 'ambiguity_checks', ok: false, passed: 2, total: 2 }],
+      },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f5-summary-3-of-2', {
+      ambiguity: { checked_by_passed: 3, checked_by_total: 2 },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f5-kit-summary-3-of-2', {
+      kit_checks: { pass: true, ambiguity: { passed: 3, total: 2 } },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f5-kit-summary-pass-conflict', {
+      kit_checks: { pass: true, ambiguity: { pass: true, passed: 1, total: 2, failed: 1 } },
+    }))).status).toBe(400)
+
+    // Round 2 Finding 6: re-import recomputes stale askedBy="model" and stale askedBeforeBuilding=true on workflow questions.
+    const r6Run = mkRun('r2-f6-reimport-attribution', {
+      person_exchanges: [
+        {
+          at: '2026-12-01T10:01:00.000Z',
+          action: 'answer',
+          kind: 'clarification',
+          asked_by: 'workflow',
+          about_ambiguity: true,
+          before_building: true,
+        },
+        {
+          at: '2026-12-01T10:02:00.000Z',
+          action: 'end',
+          says_done: true,
+        },
+      ],
+    })
+    const r6First = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r6Run)
+    expect(r6First.status).toBe(201)
+    const r6Id = ((await r6First.json()) as { data: { id: string } }).data.id
+    // Corrupt stored DB rows to mimic stale pre-fix attribution (askedBy="model" everywhere, askedBeforeBuilding=true).
+    await h.db.update(runEvents).set({ askedBy: 'model' }).where(eq(runEvents.benchmarkResultId, r6Id))
+    await h.db.update(benchmarkResults).set({ askedBeforeBuilding: true }).where(eq(benchmarkResults.id, r6Id))
+    const r6Replay = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r6Run)
+    expect(((await r6Replay.json()) as { data: { status: string } }).data.status).toBe('replaced')
+    const [r6Row] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.id, r6Id))
+    expect(r6Row?.askedBeforeBuilding).toBe(false)
+    const r6Evs = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, r6Id))
+    expect(r6Evs.sort((a, b) => a.seq - b.seq).map((e) => [e.seq, e.kind, e.askedBy])).toEqual([
+      [1, 'clarification', 'workflow'],
+      [2, 'end', null],
+    ])
+    const r6Stable = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r6Run)
+    expect(((await r6Stable.json()) as { data: { status: string } }).data.status).toBe('unchanged')
+
+    // Round 2 Finding 7: needed_person.list entry with action="end" is excluded from scoring (null, not true).
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f7-needed-person-action-end', {
+      driver: 'ui',
+      needed_person: {
+        total: 1,
+        list: [{
+          n: 1,
+          at: '2026-12-01T10:01:00.000Z',
+          action: 'end',
+          kind: 'clarification',
+          asked_by: 'model',
           about_ambiguity: true,
           before_building: true,
         }],
@@ -1318,6 +1452,7 @@ describe('/v1/bench ingest (B2)', () => {
       ['ambiguity:rounding', 'ambiguity', true],
     ])
     expect(map.get('f7-ui-needed-person')?.askedBeforeBuilding).toBe(true)
+    expect(map.get('r2-f7-needed-person-action-end')?.askedBeforeBuilding).toBeNull()
     const f7Ev = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, map.get('f7-ui-needed-person')!.id))
     expect(f7Ev).toEqual([expect.objectContaining({
       kind: 'clarification',

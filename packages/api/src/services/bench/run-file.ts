@@ -159,6 +159,7 @@ export const runFileSchema = z.looseObject({
         .array(
           z.looseObject({
             at: z.union([z.string(), z.number()]).nullable().optional(),
+            action: str,
             kind: z.string().optional(),
             stage: str,
             asked_by: str,

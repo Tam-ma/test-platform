@@ -47,13 +47,13 @@ export function desktopRecord(src) {
     ...(Array.isArray(src.needed_person?.list)
       ? {
           list: src.needed_person.list.map(e => Object.fromEntries(
-            ['n','at','kind','stage','asked_by','initiated_by','prompted','before_building','about_ambiguity']
+            ['n','at','action','kind','stage','asked_by','initiated_by','prompted','before_building','about_ambiguity']
               .filter(k => k in e).map(k => [k, e[k]]))),
         }
       : {}),
   }
   record.person_exchanges = src.person_exchanges?.map(e => Object.fromEntries(
-    ['at','action','kind','asked_by','initiated_by','prompted','before_building','about_ambiguity']
+    ['at','action','kind','stage','asked_by','initiated_by','prompted','before_building','about_ambiguity']
       .filter(k => k in e).map(k => [k, e[k]])))
   record.ranking = { id: src.ranking?.id }
   record.orchestrator = { provider: 'tamma-desktop', model: src.orchestrator.model }

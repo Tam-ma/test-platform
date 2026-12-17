@@ -6,7 +6,7 @@
  * Every file is redacted before anything is stored. Posting the same file twice stores it once;
  * posting a changed file for the same run (a re-score) replaces the old rows.
  */
-import { and, desc, eq, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { nanoid } from 'nanoid'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
@@ -21,7 +21,7 @@ import {
   testBank,
 } from '../../db/schema'
 import { accountLabel, redactRun, runFileSchema, sha256Hex, type RunFile } from './run-file'
-import { getFrozenTask, type FrozenTaskBundle } from './tasks'
+import { getFrozenTask, getRetiredFrozenTask, type FrozenTaskBundle, type RetiredFrozenTask } from './tasks'
 
 type DB = DrizzleD1Database<typeof schema>
 
@@ -67,6 +67,7 @@ interface VerifiedProvenance {
   version: string
   starterSha256: string | null
   frozen: FrozenTaskBundle | null
+  retired: RetiredFrozenTask | null
 }
 
 const HEX64 = /^[a-f0-9]{64}$/
@@ -78,9 +79,11 @@ const isPresent = (v: string | null | undefined): v is string => v !== undefined
  * - Top-level and nested version/checksum fields must agree when both are present.
  * - Published frozen versions take canonical ticket and starter checksum from the frozen bundle,
  *   and refuse records whose ticket or checksum disagrees.
+ * - Retired frozen versions remain importable for historical runs / backfill (checked via sha256 + ticketSha256),
+ *   while GET /v1/bench/tasks/:task/:version serves only active versions.
  * - Genuinely unversioned legacy records (no version and no starter checksum) are accepted.
  */
-function verifyProvenance(raw: RunFile, redacted: RunFile): VerifiedProvenance {
+async function verifyProvenance(raw: RunFile, redacted: RunFile): Promise<VerifiedProvenance> {
   const rawSlug = raw.task.slug ?? raw.task.id
   const redactedSlug = redacted.task.slug ?? redacted.task.id
   const hasTopVer = isPresent(raw.task_version)
@@ -116,21 +119,33 @@ function verifyProvenance(raw: RunFile, redacted: RunFile): VerifiedProvenance {
       throw new IngestError('starter_sha256 requires a matching frozen task version', 400)
     }
     // Persist only the redacted slug for legacy unversioned records.
-    return { slug: redactedSlug, version: 'unversioned', starterSha256: null, frozen: null }
+    return { slug: redactedSlug, version: 'unversioned', starterSha256: null, frozen: null, retired: null }
   }
 
   const frozen = getFrozenTask(rawSlug, version)
-  if (!frozen) {
-    // Never echo raw unredacted task identifiers in API errors.
-    throw new IngestError(`Unknown frozen task version: ${redactedSlug}@${version}`, 400)
+  if (frozen) {
+    if (starterSha !== null && starterSha !== frozen.sha256) {
+      throw new IngestError(`Starter checksum mismatch for ${frozen.task}@${version}`, 400)
+    }
+    if (isPresent(raw.task.request) && raw.task.request !== frozen.ticket) {
+      throw new IngestError(`Task ticket mismatch for ${frozen.task}@${version}`, 400)
+    }
+    return { slug: frozen.task, version: frozen.version, starterSha256: frozen.sha256, frozen, retired: null }
   }
-  if (starterSha !== null && starterSha !== frozen.sha256) {
-    throw new IngestError(`Starter checksum mismatch for ${frozen.task}@${version}`, 400)
+
+  const retired = getRetiredFrozenTask(rawSlug, version)
+  if (retired) {
+    if (starterSha !== null && starterSha !== retired.sha256) {
+      throw new IngestError(`Starter checksum mismatch for ${retired.task}@${version}`, 400)
+    }
+    if (isPresent(raw.task.request) && (await sha256Hex(raw.task.request)) !== retired.ticketSha256) {
+      throw new IngestError(`Task ticket mismatch for ${retired.task}@${version}`, 400)
+    }
+    return { slug: retired.task, version: retired.version, starterSha256: retired.sha256, frozen: null, retired }
   }
-  if (isPresent(raw.task.request) && raw.task.request !== frozen.ticket) {
-    throw new IngestError(`Task ticket mismatch for ${frozen.task}@${version}`, 400)
-  }
-  return { slug: frozen.task, version: frozen.version, starterSha256: frozen.sha256, frozen }
+
+  // Never echo raw unredacted task identifiers in API errors.
+  throw new IngestError(`Unknown frozen task version: ${redactedSlug}@${version}`, 400)
 }
 const when = (iso: string | null | undefined) => {
   if (!iso) return null
@@ -162,8 +177,20 @@ interface QuestionEventInput {
 }
 
 function classifyInitiator(e: QuestionEventInput): 'agent' | 'non_agent' | 'unknown' {
+  const askedBy = e.asked_by?.trim().toLowerCase() || ''
+  const initiatedBy = e.initiated_by?.trim().toLowerCase() || ''
+  if (askedBy && initiatedBy) {
+    const aClass = AGENT_STARTERS.has(askedBy) ? 'agent' : 'non_agent'
+    const iClass = AGENT_STARTERS.has(initiatedBy) ? 'agent' : 'non_agent'
+    if (aClass !== iClass) {
+      throw new IngestError(
+        `Conflicting question starter fields (asked_by="${e.asked_by}" vs initiated_by="${e.initiated_by}")`,
+        400,
+      )
+    }
+  }
   if (e.prompted === true) return 'non_agent'
-  const starter = (e.asked_by ?? e.initiated_by)?.trim().toLowerCase()
+  const starter = askedBy || initiatedBy
   if (!starter) return 'unknown'
   return AGENT_STARTERS.has(starter) ? 'agent' : 'non_agent'
 }
@@ -182,6 +209,29 @@ function eventAtSeconds(rawAt: unknown, startedAt: Date | null): number | null {
   return null
 }
 
+function validateCountBounds(
+  label: string,
+  passed: number | null | undefined,
+  total: number | null | undefined,
+  failed?: number | null | undefined,
+): void {
+  for (const [name, val] of [['passed', passed], ['total', total], ['failed', failed]] as const) {
+    if (val === null || val === undefined) continue
+    if (!Number.isInteger(val) || val < 0) {
+      throw new IngestError(`Invalid ${label} ${name} count: ${val}`, 400)
+    }
+  }
+  if (typeof passed === 'number' && typeof total === 'number' && passed > total) {
+    throw new IngestError(`Invalid ${label} counts: passed (${passed}) exceeds total (${total})`, 400)
+  }
+  if (typeof failed === 'number' && typeof total === 'number' && failed > total) {
+    throw new IngestError(`Invalid ${label} counts: failed (${failed}) exceeds total (${total})`, 400)
+  }
+  if (typeof passed === 'number' && typeof failed === 'number' && typeof total === 'number' && passed + failed > total) {
+    throw new IngestError(`Invalid ${label} counts: passed (${passed}) + failed (${failed}) exceeds total (${total})`, 400)
+  }
+}
+
 /**
  * Evaluates question/clarification events to determine whether the agent asked about the task's
  * ambiguity unprompted before building.
@@ -193,13 +243,14 @@ function eventAtSeconds(rawAt: unknown, startedAt: Date | null): number | null {
  * - Returns `null` when any potentially qualifying event has missing/unknown fields, or when no
  *   question/exchange evidence is present. Never guesses `true`.
  */
-function evaluateAskedBeforeBuildingFromEvents(r: RunFile): boolean | null {
+function evaluateAskedBeforeBuildingFromEvents(r: RunFile): { value: boolean | null; hasQuestionEvents: boolean } {
   const allEvents: QuestionEventInput[] = [
     ...(r.person_exchanges ?? []),
     ...(r.needed_person?.list ?? []),
   ]
   const questionEvents = allEvents.filter(isQuestionEvent)
 
+  let qualified = false
   let hasUnknownCandidate = false
   for (const e of questionEvents) {
     const initiator = classifyInitiator(e)
@@ -207,7 +258,8 @@ function evaluateAskedBeforeBuildingFromEvents(r: RunFile): boolean | null {
     const before = e.before_building === true ? true : e.before_building === false ? false : null
 
     if (about === true && initiator === 'agent' && before === true) {
-      return true
+      qualified = true
+      continue
     }
     // Ruled out if any of the 3 criteria is explicitly false / non-agent.
     if (about === false || initiator === 'non_agent' || before === false) {
@@ -217,10 +269,11 @@ function evaluateAskedBeforeBuildingFromEvents(r: RunFile): boolean | null {
     hasUnknownCandidate = true
   }
 
-  if (hasUnknownCandidate) return null
-  if (questionEvents.length > 0) return false
-  if (Array.isArray(r.person_exchanges)) return false
-  return null
+  if (qualified) return { value: true, hasQuestionEvents: true }
+  if (hasUnknownCandidate) return { value: null, hasQuestionEvents: true }
+  if (questionEvents.length > 0) return { value: false, hasQuestionEvents: true }
+  if (Array.isArray(r.person_exchanges)) return { value: false, hasQuestionEvents: false }
+  return { value: null, hasQuestionEvents: false }
 }
 
 export interface CollectedCheck {
@@ -241,9 +294,10 @@ interface VerifiedAmbiguity {
 /**
  * Merges every check source (`kit_checks.checks`, `ambiguity.checks`, `kit_checks.ambiguity.checks`)
  * and validates that all ambiguity scoring signals agree:
- * - (a) summary (`asked_before_building`, `ambiguity.asked_before_building`) vs events -> 400 on conflict.
+ * - (a) summary (`asked_before_building`, `ambiguity.asked_before_building`) vs events -> 400 on conflict;
+ *   positive summary with question events present requires at least one qualifying event.
  * - (b) summary (`ambiguity.checked_by_pass`, `kit_checks.ambiguity.pass`, counts) vs all merged
- *   ambiguity checks -> 400 on conflict; any failure across any source yields `false`.
+ *   ambiguity checks -> 400 on conflict or invalid count bounds; any failure across any source yields `false`.
  */
 function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
   // --- (a) asked_before_building ---
@@ -263,10 +317,16 @@ function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
       : typeof r.ambiguity?.asked_before_building === 'boolean'
         ? r.ambiguity.asked_before_building
         : null
-  const eventsAsked = evaluateAskedBeforeBuildingFromEvents(r)
+  const { value: eventsAsked, hasQuestionEvents } = evaluateAskedBeforeBuildingFromEvents(r)
   if (summaryAsked !== null && eventsAsked !== null && summaryAsked !== eventsAsked) {
     throw new IngestError(
       `Conflicting asked_before_building summary (${summaryAsked}) vs events (${eventsAsked})`,
+      400,
+    )
+  }
+  if (summaryAsked === true && hasQuestionEvents && eventsAsked !== true) {
+    throw new IngestError(
+      'Conflicting asked_before_building summary (true) with question events that do not prove an unprompted agent ambiguity question before building',
       400,
     )
   }
@@ -279,6 +339,23 @@ function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
     forcedKind?: string,
   ) => {
     const kind = forcedKind ?? checkKind(c.id)
+    if (kind === 'ambiguity') {
+      validateCountBounds(`ambiguity check "${c.id}"`, c.passed, c.total)
+      if (typeof c.passed === 'number' && typeof c.total === 'number' && c.total > 0) {
+        if (c.ok && c.passed !== c.total) {
+          throw new IngestError(
+            `Conflicting ambiguity check "${c.id}": ok=true but passed (${c.passed}) !== total (${c.total})`,
+            400,
+          )
+        }
+        if (!c.ok && c.passed === c.total) {
+          throw new IngestError(
+            `Conflicting ambiguity check "${c.id}": ok=false but passed (${c.passed}) === total (${c.total})`,
+            400,
+          )
+        }
+      }
+    }
     const prev = byId.get(c.id)
     if (prev) {
       if (prev.ok !== c.ok) {
@@ -331,14 +408,22 @@ function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
     )
   }
 
-  // Validate ambiguity counts if provided alongside pass flags or checks.
+  // Validate ambiguity summary counts and consistency with pass flags and checks.
+  validateCountBounds('ambiguity', r.ambiguity?.checked_by_passed, r.ambiguity?.checked_by_total)
+  validateCountBounds(
+    'kit_checks.ambiguity',
+    r.kit_checks?.ambiguity?.passed,
+    r.kit_checks?.ambiguity?.total,
+    r.kit_checks?.ambiguity?.failed,
+  )
+
   const countSignals: boolean[] = []
   if (
     typeof r.ambiguity?.checked_by_passed === 'number' &&
     typeof r.ambiguity?.checked_by_total === 'number' &&
     r.ambiguity.checked_by_total > 0
   ) {
-    countSignals.push(r.ambiguity.checked_by_passed >= r.ambiguity.checked_by_total)
+    countSignals.push(r.ambiguity.checked_by_passed === r.ambiguity.checked_by_total)
   }
   if (typeof r.kit_checks?.ambiguity?.failed === 'number' && r.kit_checks.ambiguity.failed > 0) {
     countSignals.push(false)
@@ -347,7 +432,7 @@ function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
     typeof r.kit_checks?.ambiguity?.total === 'number' &&
     r.kit_checks.ambiguity.total > 0
   ) {
-    countSignals.push(r.kit_checks.ambiguity.passed >= r.kit_checks.ambiguity.total)
+    countSignals.push(r.kit_checks.ambiguity.passed === r.kit_checks.ambiguity.total)
   }
   for (const sig of countSignals) {
     if (summaryPass !== null && summaryPass !== sig) {
@@ -473,24 +558,23 @@ export class BenchIngestService {
 
   /** The task version a run belongs to. Until tasks are uploaded (B6.2), a placeholder row stands in. */
   private async taskFor(r: RunFile, prov: VerifiedProvenance): Promise<string> {
-    const { slug, version, frozen } = prov
+    const { slug, version, frozen, retired } = prov
     const [found] = await this.db
       .select({ id: testBank.id, prompt: testBank.prompt, starterCode: testBank.starterCode })
       .from(testBank)
       .where(and(eq(testBank.slug, slug), eq(testBank.version, version)))
     if (found) {
-      if (frozen) {
-        const canonicalStarter = JSON.stringify({ sha256: frozen.sha256 })
-        const patch: Partial<{ prompt: string; starterCode: string }> = {}
-        if (!found.prompt) patch.prompt = frozen.ticket
-        if (!found.starterCode) patch.starterCode = canonicalStarter
-        if (Object.keys(patch).length > 0) {
-          await this.db.update(testBank).set(patch).where(eq(testBank.id, found.id))
-        }
+      const canonicalSha = frozen?.sha256 ?? retired?.sha256 ?? null
+      const patch: Partial<{ prompt: string; starterCode: string }> = {}
+      if (frozen && !found.prompt) patch.prompt = frozen.ticket
+      if (canonicalSha && !found.starterCode) patch.starterCode = JSON.stringify({ sha256: canonicalSha })
+      if (Object.keys(patch).length > 0) {
+        await this.db.update(testBank).set(patch).where(eq(testBank.id, found.id))
       }
       return found.id
     }
     const id = `${slug}@${version}`
+    const canonicalSha = frozen?.sha256 ?? retired?.sha256 ?? null
     await this.db
       .insert(testBank)
       .values({
@@ -498,7 +582,7 @@ export class BenchIngestService {
         format: 'agent-ticket',
         slug,
         version,
-        status: 'active',
+        status: retired ? 'retired' : 'active',
         project: r.task.project ?? null,
         language: 'javascript',
         scenario: r.task.kind ?? 'agent-ticket',
@@ -506,7 +590,7 @@ export class BenchIngestService {
         title: r.task.title ?? slug,
         description: '',
         prompt: frozen ? frozen.ticket : (r.task.request ?? ''),
-        starterCode: frozen ? JSON.stringify({ sha256: frozen.sha256 }) : null,
+        starterCode: canonicalSha ? JSON.stringify({ sha256: canonicalSha }) : null,
         // The hidden parts are not uploaded yet (B6.2); nothing secret is stored here.
         solution: '{}',
         testSuite: '{}',
@@ -537,7 +621,7 @@ export class BenchIngestService {
     if (r.dry_run !== batch.dryRun) {
       throw new IngestError(`A ${r.dry_run ? 'dry' : 'real'} run cannot go into a ${batch.dryRun ? 'dry' : 'real'} batch`, 409)
     }
-    const prov = verifyProvenance(rawParsed.data, r)
+    const prov = await verifyProvenance(rawParsed.data, r)
     const amb = verifyAndDeriveAmbiguity(r)
 
     const rawText = JSON.stringify(redacted)
@@ -560,7 +644,7 @@ export class BenchIngestService {
       await this.taskFor(r, prov)
       let backfilled = false
 
-      const aggNullChecks = [
+      const aggDiffChecks = [
         derived.starterSha256 !== null ? isNull(benchmarkResults.starterSha256) : null,
         derived.acceptancePassed !== null ? isNull(benchmarkResults.acceptancePassed) : null,
         derived.acceptanceTotal !== null ? isNull(benchmarkResults.acceptanceTotal) : null,
@@ -568,11 +652,21 @@ export class BenchIngestService {
         derived.timeLimitMs !== null ? isNull(benchmarkResults.timeLimitMs) : null,
         derived.totalElapsedMs !== null ? isNull(benchmarkResults.totalElapsedMs) : null,
         derived.tooSlow !== null ? isNull(benchmarkResults.tooSlow) : null,
-        derived.askedBeforeBuilding !== null ? isNull(benchmarkResults.askedBeforeBuilding) : null,
-        derived.ambiguityBehaviourPassed !== null ? isNull(benchmarkResults.ambiguityBehaviourPassed) : null,
+        derived.askedBeforeBuilding === null
+          ? isNotNull(benchmarkResults.askedBeforeBuilding)
+          : or(
+              isNull(benchmarkResults.askedBeforeBuilding),
+              ne(benchmarkResults.askedBeforeBuilding, derived.askedBeforeBuilding),
+            ),
+        derived.ambiguityBehaviourPassed === null
+          ? isNotNull(benchmarkResults.ambiguityBehaviourPassed)
+          : or(
+              isNull(benchmarkResults.ambiguityBehaviourPassed),
+              ne(benchmarkResults.ambiguityBehaviourPassed, derived.ambiguityBehaviourPassed),
+            ),
       ].filter((x): x is NonNullable<typeof x> => x !== null)
 
-      if (aggNullChecks.length > 0) {
+      if (aggDiffChecks.length > 0) {
         const updatedAgg = await this.db
           .update(benchmarkResults)
           .set({
@@ -583,10 +677,10 @@ export class BenchIngestService {
             timeLimitMs: sql`COALESCE(${benchmarkResults.timeLimitMs}, ${derived.timeLimitMs})`,
             totalElapsedMs: sql`COALESCE(${benchmarkResults.totalElapsedMs}, ${derived.totalElapsedMs})`,
             tooSlow: sql`COALESCE(${benchmarkResults.tooSlow}, ${derived.tooSlow === null ? null : derived.tooSlow ? 1 : 0})`,
-            askedBeforeBuilding: sql`COALESCE(${benchmarkResults.askedBeforeBuilding}, ${derived.askedBeforeBuilding === null ? null : derived.askedBeforeBuilding ? 1 : 0})`,
-            ambiguityBehaviourPassed: sql`COALESCE(${benchmarkResults.ambiguityBehaviourPassed}, ${derived.ambiguityBehaviourPassed === null ? null : derived.ambiguityBehaviourPassed ? 1 : 0})`,
+            askedBeforeBuilding: derived.askedBeforeBuilding,
+            ambiguityBehaviourPassed: derived.ambiguityBehaviourPassed,
           })
-          .where(and(eq(benchmarkResults.id, existing.id), eq(benchmarkResults.rawRef, rawRef), or(...aggNullChecks)))
+          .where(and(eq(benchmarkResults.id, existing.id), eq(benchmarkResults.rawRef, rawRef), or(...aggDiffChecks)))
           .returning({ id: benchmarkResults.id })
         if (updatedAgg.length > 0) backfilled = true
       }
@@ -654,24 +748,30 @@ export class BenchIngestService {
           const e = events[i]
           const seq = i + 1
           if (existingEventSeqs.has(seq)) {
-            const evNullChecks = [
-              e.beforeBuilding !== null ? isNull(runEvents.beforeBuilding) : null,
+            // Recompute event attribution (`asked_by`), `before_building`, and `at` to match a fresh
+            // import (fixing stale pre-0007 rows where `asked_by` was hardcoded to 'model' or null).
+            const evDiffChecks = [
+              e.beforeBuilding === null
+                ? isNotNull(runEvents.beforeBuilding)
+                : or(isNull(runEvents.beforeBuilding), ne(runEvents.beforeBuilding, e.beforeBuilding)),
+              e.askedBy === null
+                ? isNotNull(runEvents.askedBy)
+                : or(isNull(runEvents.askedBy), ne(runEvents.askedBy, e.askedBy)),
               e.at !== null ? isNull(runEvents.at) : null,
-              e.askedBy !== null ? isNull(runEvents.askedBy) : null,
             ].filter((x): x is NonNullable<typeof x> => x !== null)
-            if (evNullChecks.length === 0) continue
+            if (evDiffChecks.length === 0) continue
             const updatedEv = await this.db
               .update(runEvents)
               .set({
-                beforeBuilding: sql`COALESCE(${runEvents.beforeBuilding}, ${e.beforeBuilding === null ? null : e.beforeBuilding ? 1 : 0})`,
+                beforeBuilding: e.beforeBuilding,
                 at: sql`COALESCE(${runEvents.at}, ${e.at})`,
-                askedBy: sql`COALESCE(${runEvents.askedBy}, ${e.askedBy})`,
+                askedBy: e.askedBy,
               })
               .where(and(
                 eq(runEvents.benchmarkResultId, existing.id),
                 eq(runEvents.seq, seq),
                 sql`EXISTS (SELECT 1 FROM benchmark_results WHERE id = ${existing.id} AND raw_ref = ${rawRef})`,
-                or(...evNullChecks),
+                or(...evDiffChecks),
               ))
               .returning({ id: runEvents.id })
             if (updatedEv.length > 0) backfilled = true
