@@ -6,7 +6,7 @@
  * Every file is redacted before anything is stored. Posting the same file twice stores it once;
  * posting a changed file for the same run (a re-score) replaces the old rows.
  */
-import { and, desc, eq, gt, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { nanoid } from 'nanoid'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
@@ -243,25 +243,61 @@ function validateCountBounds(
  * - Returns `null` when any potentially qualifying event has missing/unknown fields, or when no
  *   question/exchange evidence is present. Never guesses `true`.
  */
-function filterDuplicateNeededPersonEntries(r: RunFile, startedAt: Date | null) {
+function fieldsCompatible(a: unknown, b: unknown): boolean {
+  if (a === undefined || a === null || b === undefined || b === null) return true
+  return a === b
+}
+
+/**
+ * Deduplicate `needed_person.list` entries that are copies of a `person_exchanges` entry.
+ * Only deduplicates on exact stable identity (`question_id`, `message_id`, `request_id`, `task_id`),
+ * exact raw ISO timestamp string, or exact non-empty question content — NEVER solely on same `kind`
+ * within the same rounded second.
+ */
+function filterDuplicateNeededPersonEntries(r: RunFile) {
   const neededList = r.needed_person?.list ?? []
   const exchanges = r.person_exchanges ?? []
   if (neededList.length === 0 || exchanges.length === 0) return neededList
 
   const usedExchangeIdx = new Set<number>()
   return neededList.filter((np) => {
+    const npRec = np as Record<string, unknown>
     const npKind = String(np.kind ?? '')
-    const npSec = eventAtSeconds(np.at, startedAt)
+    const npTitle = typeof npRec.title === 'string' ? npRec.title.trim().toLowerCase() : ''
     const matchIdx = exchanges.findIndex((ex, idx) => {
       if (usedExchangeIdx.has(idx)) return false
       if (ex.action === 'end') return false
+      const exRec = ex as Record<string, unknown>
       const exKind = String(ex.kind ?? ex.action ?? '')
       if (npKind !== exKind) return false
-      if (np.at !== undefined && np.at !== null && ex.at !== undefined && ex.at !== null && np.at === ex.at) {
+
+      // 1. Exact stable id match
+      const idMatch =
+        (typeof np.question_id === 'string' && np.question_id && np.question_id === ex.question_id) ||
+        (typeof np.message_id === 'string' && np.message_id && np.message_id === ex.message_id) ||
+        (typeof np.request_id === 'string' && np.request_id && np.request_id === ex.request_id) ||
+        (typeof np.task_id === 'string' && np.task_id && np.task_id === ex.task_id)
+      if (idMatch) return true
+
+      // Ensure attribution / timing flags don't disagree before content or exact-timestamp match.
+      if (
+        !fieldsCompatible(np.asked_by, ex.asked_by) ||
+        !fieldsCompatible(np.before_building, ex.before_building) ||
+        !fieldsCompatible(np.about_ambiguity, ex.about_ambiguity)
+      ) {
+        return false
+      }
+
+      // 2. Exact non-empty content match
+      const exSaidRaw = exRec.agent_said ?? exRec.claude_said
+      const exSaid = typeof exSaidRaw === 'string' ? exSaidRaw.trim().toLowerCase() : ''
+      if (npTitle && exSaid && npTitle === exSaid) return true
+
+      // 3. Exact raw ISO timestamp match (e.g. legacy Setup 0 where both arrays got the same `exchangeAt = nowIso()`,
+      //    and needed_person had no title text). Never match distinct non-empty titles or rounded seconds.
+      if (!npTitle && typeof np.at === 'string' && typeof ex.at === 'string' && np.at === ex.at) {
         return true
       }
-      const exSec = eventAtSeconds(ex.at, startedAt)
-      if (npSec !== null && exSec !== null && npSec === exSec) return true
       return false
     })
     if (matchIdx >= 0) {
@@ -272,8 +308,8 @@ function filterDuplicateNeededPersonEntries(r: RunFile, startedAt: Date | null) 
   })
 }
 
-function evaluateAskedBeforeBuildingFromEvents(r: RunFile, startedAt: Date | null): { value: boolean | null; hasQuestionEvents: boolean } {
-  const dedupedNeeded = filterDuplicateNeededPersonEntries(r, startedAt)
+function evaluateAskedBeforeBuildingFromEvents(r: RunFile): { value: boolean | null; hasQuestionEvents: boolean } {
+  const dedupedNeeded = filterDuplicateNeededPersonEntries(r)
   const allEvents: QuestionEventInput[] = [
     ...(r.person_exchanges ?? []),
     ...dedupedNeeded,
@@ -332,7 +368,6 @@ interface VerifiedAmbiguity {
  *   or `0/0` (`total === 0`) MUST NOT pass (`ok: true` -> 400).
  */
 function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbiguity {
-  const startedAt = when(r.started_at)
   const hasAmb = taskHasAmbiguity(taskSlug)
 
   // --- (a) asked_before_building ---
@@ -352,7 +387,7 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
       : typeof r.ambiguity?.asked_before_building === 'boolean'
         ? r.ambiguity.asked_before_building
         : null
-  const { value: eventsAsked, hasQuestionEvents } = evaluateAskedBeforeBuildingFromEvents(r, startedAt)
+  const { value: eventsAsked, hasQuestionEvents } = evaluateAskedBeforeBuildingFromEvents(r)
   if (hasAmb) {
     if (summaryAsked !== null && eventsAsked !== null && summaryAsked !== eventsAsked) {
       throw new IngestError(
@@ -464,11 +499,14 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
 
   const summaryIncomplete = r.ambiguity?.incomplete === true || r.kit_checks?.ambiguity?.incomplete === true
   const summaryZeroTotal = r.ambiguity?.checked_by_total === 0 || r.kit_checks?.ambiguity?.total === 0
-  if (summaryIncomplete && summaryPass === true) {
-    throw new IngestError('Incomplete ambiguity summary cannot pass', 400)
+  const anyIncomplete = summaryIncomplete || ambiguityChecks.some((c) => c.incomplete === true)
+  const anyZeroTotal = summaryZeroTotal || ambiguityChecks.some((c) => c.total === 0)
+
+  if (anyIncomplete && (summaryPass === true || mergedChecksPass === true)) {
+    throw new IngestError('Incomplete ambiguity checks or summary cannot pass', 400)
   }
-  if (summaryZeroTotal && summaryPass === true) {
-    throw new IngestError('Ambiguity summary with 0/0 results cannot pass', 400)
+  if (anyZeroTotal && (summaryPass === true || mergedChecksPass === true)) {
+    throw new IngestError('Ambiguity checks or summary with 0/0 results cannot pass', 400)
   }
 
   if (summaryPass !== null && mergedChecksPass !== null && summaryPass !== mergedChecksPass) {
@@ -478,7 +516,7 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
     )
   }
 
-  // Validate ambiguity summary counts and consistency with pass flags and checks.
+  // Validate ambiguity summary counts and exact numeric consistency across ALL sources.
   validateCountBounds('ambiguity', r.ambiguity?.checked_by_passed, r.ambiguity?.checked_by_total)
   validateCountBounds(
     'kit_checks.ambiguity',
@@ -487,12 +525,51 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
     r.kit_checks?.ambiguity?.failed,
   )
 
+  const countSources: Array<{ label: string; passed: number | null; total: number | null }> = []
+  if (typeof r.ambiguity?.checked_by_passed === 'number' || typeof r.ambiguity?.checked_by_total === 'number') {
+    countSources.push({
+      label: 'ambiguity',
+      passed: typeof r.ambiguity.checked_by_passed === 'number' ? r.ambiguity.checked_by_passed : null,
+      total: typeof r.ambiguity.checked_by_total === 'number' ? r.ambiguity.checked_by_total : null,
+    })
+  }
+  if (typeof r.kit_checks?.ambiguity?.passed === 'number' || typeof r.kit_checks?.ambiguity?.total === 'number') {
+    countSources.push({
+      label: 'kit_checks.ambiguity',
+      passed: typeof r.kit_checks.ambiguity.passed === 'number' ? r.kit_checks.ambiguity.passed : null,
+      total: typeof r.kit_checks.ambiguity.total === 'number' ? r.kit_checks.ambiguity.total : null,
+    })
+  }
+  if (ambiguityChecks.length > 0) {
+    const checksPassed = ambiguityChecks.reduce((s, c) => s + (typeof c.passed === 'number' ? c.passed : (c.ok ? 1 : 0)), 0)
+    const checksTotal = ambiguityChecks.reduce((s, c) => s + (typeof c.total === 'number' ? c.total : 1), 0)
+    countSources.push({ label: 'ambiguity checks', passed: checksPassed, total: checksTotal })
+  }
+  for (let i = 0; i < countSources.length; i++) {
+    for (let j = i + 1; j < countSources.length; j++) {
+      const a = countSources[i]
+      const b = countSources[j]
+      if (a.passed !== null && b.passed !== null && a.passed !== b.passed) {
+        throw new IngestError(
+          `Conflicting ambiguity passed counts (${a.label}: ${a.passed} vs ${b.label}: ${b.passed})`,
+          400,
+        )
+      }
+      if (a.total !== null && b.total !== null && a.total !== b.total) {
+        throw new IngestError(
+          `Conflicting ambiguity total counts (${a.label}: ${a.total} vs ${b.label}: ${b.total})`,
+          400,
+        )
+      }
+    }
+  }
+
   const countSignals: boolean[] = []
   if (
     typeof r.ambiguity?.checked_by_passed === 'number' &&
     typeof r.ambiguity?.checked_by_total === 'number' &&
     r.ambiguity.checked_by_total > 0 &&
-    r.ambiguity.incomplete !== true
+    !anyIncomplete
   ) {
     countSignals.push(r.ambiguity.checked_by_passed === r.ambiguity.checked_by_total)
   }
@@ -502,7 +579,7 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
     typeof r.kit_checks?.ambiguity?.passed === 'number' &&
     typeof r.kit_checks?.ambiguity?.total === 'number' &&
     r.kit_checks.ambiguity.total > 0 &&
-    r.kit_checks.ambiguity.incomplete !== true
+    !anyIncomplete
   ) {
     countSignals.push(r.kit_checks.ambiguity.passed === r.kit_checks.ambiguity.total)
   }
@@ -518,16 +595,27 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
     throw new IngestError('Conflicting ambiguity behaviour counts across sources', 400)
   }
 
-  const rawBehaviourPassed =
+  // Derive FINAL result, then enforce incompleteness and zero-total invariants on it.
+  let rawBehaviourPassed: boolean | null =
     mergedChecksPass !== null
       ? mergedChecksPass
       : summaryPass !== null
         ? summaryPass
-        : summaryIncomplete
-          ? false
-          : countSignals.length > 0
-            ? countSignals.every(Boolean)
-            : null
+        : countSignals.length > 0
+          ? countSignals.every(Boolean)
+          : null
+
+  if (anyIncomplete) {
+    if (rawBehaviourPassed === true) {
+      throw new IngestError('Incomplete ambiguity result cannot pass', 400)
+    }
+    rawBehaviourPassed = false
+  } else if (anyZeroTotal) {
+    if (rawBehaviourPassed === true) {
+      throw new IngestError('Ambiguity result with 0/0 counts cannot pass', 400)
+    }
+    rawBehaviourPassed = rawBehaviourPassed === false ? false : null
+  }
 
   const ambiguityBehaviourPassed = hasAmb ? rawBehaviourPassed : null
 
@@ -536,7 +624,7 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
 
 function buildRunEvents(r: RunFile, startedAt: Date | null) {
   const exchanges = r.person_exchanges ?? []
-  const dedupedNeeded = filterDuplicateNeededPersonEntries(r, startedAt)
+  const dedupedNeeded = filterDuplicateNeededPersonEntries(r)
   return [
     ...dedupedNeeded.map((e) => {
       const x = e as Record<string, unknown>
@@ -811,70 +899,66 @@ export class BenchIngestService {
         }
       }
 
-      // Backfill event timing (`before_building`, `at`, `asked_by`) on existing events, and insert
-      // any missing events — guarded by (id, raw_ref).
+      // Atomically synchronize run_events whenever the sequence, kinds, attribution, or timing differs
+      // (including deduplicating legacy [clarification, duplicate, end] -> [clarification, end]),
+      // guarded by (id, raw_ref) inside a single D1 batch transaction.
       const events = buildRunEvents(r, derived.startedAt)
-      if (events.length > 0) {
-        const existingEventSeqs = new Set(
-          (
-            await this.db
-              .select({ seq: runEvents.seq })
-              .from(runEvents)
-              .where(eq(runEvents.benchmarkResultId, existing.id))
-          ).map((row) => row.seq),
-        )
+      const existingEvents = await this.db
+        .select()
+        .from(runEvents)
+        .where(eq(runEvents.benchmarkResultId, existing.id))
+        .orderBy(asc(runEvents.seq))
+      const eventsMatch =
+        existingEvents.length === events.length &&
+        events.every((e, i) => {
+          const cur = existingEvents[i]
+          return (
+            cur.seq === i + 1 &&
+            cur.kind === e.kind &&
+            (cur.stage ?? null) === (e.stage ?? null) &&
+            (cur.at ?? null) === (e.at ?? null) &&
+            (cur.askedBy ?? null) === (e.askedBy ?? null) &&
+            (cur.detectedBy ?? null) === (e.detectedBy ?? null) &&
+            (cur.beforeBuilding ?? null) === (e.beforeBuilding ?? null) &&
+            (cur.question ?? null) === (e.question ?? null) &&
+            (cur.answer ?? null) === (e.answer ?? null)
+          )
+        })
+      if (!eventsMatch) {
+        const rebuildStmts: [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]] = [
+          this.db.delete(runEvents).where(and(
+            eq(runEvents.benchmarkResultId, existing.id),
+            sql`EXISTS (SELECT 1 FROM benchmark_results WHERE id = ${existing.id} AND raw_ref = ${rawRef})`,
+          )),
+        ]
         for (let i = 0; i < events.length; i++) {
           const e = events[i]
           const seq = i + 1
-          if (existingEventSeqs.has(seq)) {
-            // Recompute event attribution (`asked_by`), `before_building`, and `at` to match a fresh
-            // import (fixing stale pre-0007 rows where `asked_by` was hardcoded to 'model' or null).
-            const evDiffChecks = [
-              e.beforeBuilding === null
-                ? isNotNull(runEvents.beforeBuilding)
-                : or(isNull(runEvents.beforeBuilding), ne(runEvents.beforeBuilding, e.beforeBuilding)),
-              e.askedBy === null
-                ? isNotNull(runEvents.askedBy)
-                : or(isNull(runEvents.askedBy), ne(runEvents.askedBy, e.askedBy)),
-              e.at !== null ? isNull(runEvents.at) : null,
-            ].filter((x): x is NonNullable<typeof x> => x !== null)
-            if (evDiffChecks.length === 0) continue
-            const updatedEv = await this.db
-              .update(runEvents)
-              .set({
-                beforeBuilding: e.beforeBuilding,
-                at: sql`COALESCE(${runEvents.at}, ${e.at})`,
-                askedBy: e.askedBy,
-              })
-              .where(and(
-                eq(runEvents.benchmarkResultId, existing.id),
-                eq(runEvents.seq, seq),
-                sql`EXISTS (SELECT 1 FROM benchmark_results WHERE id = ${existing.id} AND raw_ref = ${rawRef})`,
-                or(...evDiffChecks),
-              ))
-              .returning({ id: runEvents.id })
-            if (updatedEv.length > 0) backfilled = true
-          } else {
-            const insertedEv = await this.db.all<{ id: string }>(sql`
-              INSERT INTO run_events (id, benchmark_result_id, seq, at, kind, stage, asked_by, detected_by, question, answer, before_building)
-              SELECT ${nanoid()}, ${existing.id}, ${seq}, ${e.at}, ${e.kind}, ${e.stage}, ${e.askedBy}, ${e.detectedBy}, ${e.question}, ${e.answer}, ${e.beforeBuilding === null ? null : e.beforeBuilding ? 1 : 0}
+          rebuildStmts.push(
+            this.db.insert(runEvents).select(sql`
+              SELECT
+                ${nanoid()} AS id,
+                ${existing.id} AS benchmark_result_id,
+                ${seq} AS seq,
+                ${e.at} AS at,
+                ${e.kind} AS kind,
+                ${e.stage} AS stage,
+                ${e.askedBy} AS asked_by,
+                ${e.detectedBy} AS detected_by,
+                ${e.question} AS question,
+                ${e.answer} AS answer,
+                ${e.beforeBuilding === null ? null : e.beforeBuilding ? 1 : 0} AS before_building
               WHERE EXISTS (SELECT 1 FROM benchmark_results WHERE id = ${existing.id} AND raw_ref = ${rawRef})
-                AND NOT EXISTS (SELECT 1 FROM run_events WHERE benchmark_result_id = ${existing.id} AND seq = ${seq})
-              RETURNING id
-            `)
-            if (insertedEv.length > 0) backfilled = true
-          }
+            `),
+          )
         }
-        // Remove any duplicate trailing events left over from pre-dedup imports.
-        const trimmedEv = await this.db
-          .delete(runEvents)
-          .where(and(
-            eq(runEvents.benchmarkResultId, existing.id),
-            gt(runEvents.seq, events.length),
-            sql`EXISTS (SELECT 1 FROM benchmark_results WHERE id = ${existing.id} AND raw_ref = ${rawRef})`,
-          ))
-          .returning({ id: runEvents.id })
-        if (trimmedEv.length > 0) backfilled = true
+        await this.db.batch(rebuildStmts)
+        // Only mark backfilled if the row still held rawRef (so a concurrent replacement isn't misreported).
+        const [stillSame] = await this.db
+          .select({ id: benchmarkResults.id })
+          .from(benchmarkResults)
+          .where(and(eq(benchmarkResults.id, existing.id), eq(benchmarkResults.rawRef, rawRef)))
+        if (stillSame) backfilled = true
       }
 
       return { status: backfilled ? 'replaced' : 'unchanged', id: existing.id, runKey: r.run_id }

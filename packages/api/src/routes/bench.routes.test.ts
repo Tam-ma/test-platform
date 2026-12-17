@@ -1508,6 +1508,96 @@ describe('/v1/bench ingest (B2)', () => {
       },
     }))).status).toBe(201)
 
+    // Round 4 Item 4: incomplete:true / 0/0 summaries must NOT pass even when nested checks pass;
+    // contradictory 1/1 vs 2/2 counts across sources must return 400.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r4-f4-incomplete-summary-passing-check', {
+      ambiguity: { incomplete: true, checks: [{ id: 'ambiguity:a', ok: true }] },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r4-f4-zero-total-passing-check', {
+      ambiguity: { checked_by_passed: 0, checked_by_total: 0, checks: [{ id: 'ambiguity:a', ok: true }] },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r4-f4-contradictory-1of1-vs-2of2', {
+      ambiguity: { checked_by_passed: 1, checked_by_total: 1 },
+      kit_checks: { pass: true, ambiguity: { passed: 2, total: 2 } },
+    }))).status).toBe(400)
+
+    // Round 4 Item 7a: re-import atomically rebuilds legacy [clarification, duplicate, end] -> [clarification, end].
+    const r4AtomicRun = mkRun('r4-f7-atomic-rebuild', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [
+        {
+          at: '2026-12-01T10:01:00.000Z',
+          action: 'answer',
+          kind: 'clarification',
+          asked_by: 'model',
+          about_ambiguity: true,
+          before_building: true,
+          claude_said: 'Which way does the rate go?',
+          person_said: 'USD per unit.',
+        },
+        {
+          at: '2026-12-01T10:05:00.000Z',
+          action: 'end',
+          says_done: true,
+        },
+      ],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:00.000Z',
+          kind: 'clarification',
+          asked_by: 'model',
+          about_ambiguity: true,
+          before_building: true,
+        }],
+      },
+    })
+    const r4AtomicFirst = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r4AtomicRun)
+    expect(r4AtomicFirst.status).toBe(201)
+    const r4AtomicId = ((await r4AtomicFirst.json()) as { data: { id: string } }).data.id
+    // Simulate legacy pre-dedup DB rows: [seq 1: clarification (dup), seq 2: clarification, seq 3: end].
+    await h.db.delete(runEvents).where(eq(runEvents.benchmarkResultId, r4AtomicId))
+    await h.db.insert(runEvents).values([
+      { id: nanoid(), benchmarkResultId: r4AtomicId, seq: 1, at: 60, kind: 'clarification', askedBy: 'model', detectedBy: null, beforeBuilding: true },
+      { id: nanoid(), benchmarkResultId: r4AtomicId, seq: 2, at: 60, kind: 'clarification', askedBy: 'model', detectedBy: 'person_model', question: 'Which way does the rate go?', answer: 'USD per unit.', beforeBuilding: true },
+      { id: nanoid(), benchmarkResultId: r4AtomicId, seq: 3, at: 300, kind: 'end', askedBy: null, detectedBy: 'person_model', beforeBuilding: null },
+    ])
+    const r4AtomicReplay = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r4AtomicRun)
+    expect(((await r4AtomicReplay.json()) as { data: { status: string } }).data.status).toBe('replaced')
+    const r4RebuiltEvs = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, r4AtomicId))
+    expect(r4RebuiltEvs.sort((a, b) => a.seq - b.seq).map((e) => [e.seq, e.kind, e.detectedBy])).toEqual([
+      [1, 'clarification', 'person_model'],
+      [2, 'end', 'person_model'],
+    ])
+    const r4AtomicStable = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r4AtomicRun)
+    expect(((await r4AtomicStable.json()) as { data: { status: string } }).data.status).toBe('unchanged')
+
+    // Round 4 Item 7b: two distinct questions of the same kind in the same rounded second are NOT deduplicated.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r4-f7-no-same-sec-dedup', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [{
+        at: '2026-12-01T10:01:00.100Z',
+        action: 'answer',
+        kind: 'question',
+        asked_by: 'model',
+        about_ambiguity: false,
+        before_building: true,
+        claude_said: 'First question about styling?',
+        person_said: 'No.',
+      }],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:00.400Z',
+          kind: 'question',
+          title: 'Second distinct question about icons?',
+          asked_by: 'orchestrator',
+          about_ambiguity: false,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+
     const storedRows = await h.db.select().from(benchmarkResults)
     const map = new Map(storedRows.map((r) => [r.runKey, r]))
     expect(map.get('f1-missing-about')?.askedBeforeBuilding).toBeNull()
@@ -1532,6 +1622,8 @@ describe('/v1/bench ingest (B2)', () => {
     const r3DedupeEvs = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, map.get('r3-f8-dedupe-claude')!.id))
     expect(r3DedupeEvs).toHaveLength(1)
     expect(r3DedupeEvs[0]).toMatchObject({ kind: 'clarification', askedBy: 'model', detectedBy: 'person_model', beforeBuilding: true })
+    const r4DistinctEvs = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, map.get('r4-f7-no-same-sec-dedup')!.id))
+    expect(r4DistinctEvs).toHaveLength(2)
 
     // Verify compareRuns skips sheet-ops even if a legacy row had askedBeforeBuilding=false.
     await h.db.update(benchmarkResults).set({ askedBeforeBuilding: false }).where(eq(benchmarkResults.id, map.get('r3-f7-sheet-ops')!.id))
