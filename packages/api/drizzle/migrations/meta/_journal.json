@@ -50,6 +50,13 @@
       "when": 1797435000000,
       "tag": "0006_bench_too_slow",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797494554478,
+      "tag": "0007_bench_ambiguity_scoring",
+      "breakpoints": true
     }
   ]
 }

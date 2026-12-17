@@ -6,7 +6,7 @@ import { mkdir, readFile, writeFile, appendFile, rm, open } from 'node:fs/promis
 import path from 'node:path'
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
-const frozen = 'gridcalc-sort@92ce80acceae35fe445293b24ebadd9598d40c17a780d3542d14faabfed2c20e'
+const frozen = 'gridcalc-sort@a9daf3fc26aa5955ae805ace69ba3b01cc57a2d2817a30db25d41aa34eda43ed'
 
 async function main() {
   const [bundleDir, dest, reference, agent, provider, model, setup, repetition, ...extra] = process.argv.slice(2)

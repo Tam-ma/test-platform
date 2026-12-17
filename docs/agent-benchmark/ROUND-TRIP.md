@@ -3,7 +3,7 @@
 From the repository root, use a benchmark API key with `bench:pull` in `BENCH_API_KEY`. Set `BENCH_API_URL` if the API is elsewhere than localhost port 3187.
 
 ```sh
-task=gridcalc-sort@92ce80acceae35fe445293b24ebadd9598d40c17a780d3542d14faabfed2c20e
+task=gridcalc-sort@a9daf3fc26aa5955ae805ace69ba3b01cc57a2d2817a30db25d41aa34eda43ed
 npm run bench -- pull "$task" pulled
 node benchmark/bin/baseline.mjs pulled run-1 "$task" patch-baseline openai "$BENCH_MODEL" one-shot 1
 ```
