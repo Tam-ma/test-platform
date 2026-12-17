@@ -30,10 +30,31 @@ export function desktopRecord(src) {
   const record = Object.fromEntries(['schema','run_id','setup','task','task_version','starter_sha256','run_index','started_at','ended_at','wall_time_s',
     'active_task_time_s','time_limit_s','total_elapsed_s','on_time_limit_minutes','timing',
     'outcome','end_reason','kit_checks','quality_checks','verdicts','failures','diff','roles_used','ceiling_minutes',
-    'too_slow','orchestrator_done'].filter(k => k in src).map(k => [k,src[k]]))
+    'too_slow','asked_before_building','orchestrator_done'].filter(k => k in src).map(k => [k,src[k]]))
+  if (src.ambiguity && typeof src.ambiguity === 'object') {
+    const amb = Object.fromEntries(
+      ['asked_before_building','checked_by_pass','checked_by_passed','checked_by_total','incomplete']
+        .filter(k => k in src.ambiguity).map(k => [k, src.ambiguity[k]]))
+    if (Array.isArray(src.ambiguity.checks)) {
+      amb.checks = src.ambiguity.checks.map(c => Object.fromEntries(
+        ['id','ok','detail','passed','total','incomplete'].filter(k => k in c).map(k => [k, c[k]])))
+    }
+    record.ambiguity = amb
+  }
   record.driver = 'ui'
-  record.needed_person = { total: src.needed_person?.total }
-  record.person_exchanges = src.person_exchanges?.map(({action,kind}) => ({action,kind}))
+  record.needed_person = {
+    total: src.needed_person?.total,
+    ...(Array.isArray(src.needed_person?.list)
+      ? {
+          list: src.needed_person.list.map(e => Object.fromEntries(
+            ['n','at','action','kind','stage','question_id','message_id','request_id','task_id','asked_by','initiated_by','prompted','before_building','about_ambiguity']
+              .filter(k => k in e).map(k => [k, e[k]]))),
+        }
+      : {}),
+  }
+  record.person_exchanges = src.person_exchanges?.map(e => Object.fromEntries(
+    ['at','action','kind','stage','question_id','message_id','request_id','task_id','asked_by','initiated_by','prompted','before_building','about_ambiguity']
+      .filter(k => k in e).map(k => [k, e[k]])))
   record.ranking = { id: src.ranking?.id }
   record.orchestrator = { provider: 'tamma-desktop', model: src.orchestrator.model }
   record.app = { version: src.app?.version }

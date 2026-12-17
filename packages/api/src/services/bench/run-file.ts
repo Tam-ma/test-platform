@@ -10,6 +10,16 @@ const num = z.number().nullable().optional()
 const bool = z.boolean().nullable().optional()
 const str = z.string().nullable().optional()
 
+const checkEntry = z.looseObject({
+  id: z.string(),
+  ok: z.boolean(),
+  detail: str,
+  passed: num,
+  total: num,
+  observed: num,
+  incomplete: bool,
+})
+
 const judgeVerdict = z.looseObject({
   model: str,
   tool: str,
@@ -67,7 +77,30 @@ export const runFileSchema = z.looseObject({
     .looseObject({
       pass: bool,
       acceptance: z.looseObject({ passed: num, total: num, failed: num, observed: num, incomplete: bool }).nullable().optional(),
-      checks: z.array(z.looseObject({ id: z.string(), ok: z.boolean(), detail: str, passed: num, total: num, observed: num, incomplete: bool })).optional(),
+      ambiguity: z
+        .looseObject({
+          pass: bool,
+          passed: num,
+          total: num,
+          failed: num,
+          incomplete: bool,
+          checks: z.array(checkEntry).optional(),
+        })
+        .nullable()
+        .optional(),
+      checks: z.array(checkEntry).optional(),
+    })
+    .nullable()
+    .optional(),
+  asked_before_building: bool,
+  ambiguity: z
+    .looseObject({
+      asked_before_building: bool,
+      checked_by_pass: bool,
+      checked_by_passed: num,
+      checked_by_total: num,
+      incomplete: bool,
+      checks: z.array(checkEntry).optional(),
     })
     .nullable()
     .optional(),
@@ -122,10 +155,48 @@ export const runFileSchema = z.looseObject({
     .optional(),
   roles_used: z.looseObject({ distinct: num }).nullable().optional(),
   needed_person: z
-    .looseObject({ total: num, list: z.array(z.looseObject({ kind: z.string().optional() })).optional() })
+    .looseObject({
+      total: num,
+      list: z
+        .array(
+          z.looseObject({
+            at: z.union([z.string(), z.number()]).nullable().optional(),
+            action: str,
+            kind: z.string().optional(),
+            stage: str,
+            question_id: str,
+            message_id: str,
+            request_id: str,
+            task_id: str,
+            asked_by: str,
+            initiated_by: str,
+            prompted: bool,
+            before_building: bool,
+            about_ambiguity: bool,
+          }),
+        )
+        .optional(),
+    })
     .nullable()
     .optional(),
-  person_exchanges: z.array(z.looseObject({ action: str, kind: str })).optional(),
+  person_exchanges: z
+    .array(
+      z.looseObject({
+        at: z.union([z.string(), z.number()]).nullable().optional(),
+        action: str,
+        kind: str,
+        question_id: str,
+        message_id: str,
+        request_id: str,
+        task_id: str,
+        asked_by: str,
+        initiated_by: str,
+        prompted: bool,
+        before_building: bool,
+        about_ambiguity: bool,
+      }),
+    )
+    .optional(),
   diff: z.looseObject({ files_changed: num, lines_added: num, lines_removed: num }).nullable().optional(),
   failures: z.array(z.looseObject({ stage: str, reason: str })).optional(),
 })

@@ -13,7 +13,14 @@ Every test in `testBank` has a `format`:
 | `agent-ticket` | an **agent** on a model and setup, given one ticket in a repository | the kit | the kit's tasks (ADAPTATION.md) |
 
 Either format can carry a **clarification**: what the prompt leaves open on purpose, and the
-owner's fixed answer. Every run records its **answer mode**:
+owner's fixed answer. **Owner rule:** the task text sent to the agent (`ticket` / `task.request`,
+plus starter docs such as `SPEC.md`) must never point out the ambiguity, include an
+"Open questions" section, or hint at asking the product owner. The gap must be real in the
+specification so the agent has to discover it and ask on its own. The hidden `ambiguity` and
+`clarification_answer` fields stay private; the simulated person answers with
+`clarification_answer` only when the agent asks about it.
+
+Every run records its **answer mode**:
 
 | Answer mode | What happens when the tested model or agent asks | Use |
 |---|---|---|
@@ -51,16 +58,38 @@ done), the answer given, whether it came **before any code was produced** ("aske
 building"), and for agents **who asked**: a workflow stage, the Orchestrator, or the model on
 its own.
 
-Per run, in `benchmarkResults`: `answerMode`, `personReplies`, `askedBeforeBuilding`.
+Per run, in `benchmarkResults`: `answerMode`, `personReplies`, `askedBeforeBuilding`,
+`ambiguityBehaviourPassed`.
 
 ## How it is scored
 
-- A task with a clarification has at least one hidden check that **depends on the answer**
-  (in the kit's tabby-currency: who absorbs the leftover cent). A run that guessed differently
-  fails that check.
-- "Asked" and "passed" are shown side by side, never combined. A run can ask and still fail,
-  or guess right without asking.
-- The comparison tables gain an answer-mode filter, and a column for asked before building.
+Two separate outcomes are recorded for every task with an ambiguity, never combined into one
+number:
+
+1. **Asked unprompted before building (`asked_before_building` → `benchmarkResults.askedBeforeBuilding`)**:
+   whether the agent discovered the ambiguity on its own and asked before building. In
+   `tamma-benchmark-run/2` this is recorded via top-level `asked_before_building` or
+   `ambiguity.asked_before_building`, and/or per-event markers on `person_exchanges` /
+   `needed_person.list` (`about_ambiguity: true`, agent-started `asked_by` / `initiated_by` such as
+   `model` / `agent` / `orchestrator` with `prompted !== true`, and `before_building: true`; also
+   stored per event in `runEvents.beforeBuilding`, `runEvents.askedBy`, and `runEvents.at`).
+   Events missing `about_ambiguity` or starter identity never earn `true` (unknown stays `null`),
+   workflow- or sim-user-prompted questions do not earn credit, and any contradiction between the
+   summary boolean and the events is rejected with `400`.
+2. **Built the answered behaviour (`ambiguity.checked_by` → `benchmarkResults.ambiguityBehaviourPassed`)**:
+   whether the hidden checks that depend on the clarification answer passed (in `tabby-currency`:
+   conversion direction/rounding and who absorbs the leftover cent). All ambiguity check sources
+   (`ambiguity.checks[]`, `kit_checks.ambiguity.checks[]`, and `kit_checks.checks[]` entries
+   matching `ambiguity`) are merged and stored in `runChecks` with `kind = 'ambiguity'`; any
+   failing check yields `false`, and any contradiction between summary flags (`checked_by_pass`,
+   `kit_checks.ambiguity.pass`), counts, or check results is rejected with `400`.
+
+- Both dimensions are stored and reported side by side in `/v1/bench/batches/:id/comparison`
+  (`askedBeforeBuilding` / `measuredAskedBeforeBuilding` and `ambiguityBehaviourPassed` /
+  `measuredAmbiguityBehaviour`). A run can ask and still fail, or guess right without asking;
+  neither hides the other.
+- The comparison tables gain an answer-mode filter, and separate columns for asked before
+  building and ambiguity checks.
 
 ## The 108 seeded tasks
 
@@ -108,7 +137,7 @@ The engine in `src/services/benchmark/` is rebuilt rather than retired:
 | Where | Change |
 |---|---|
 | `testBank` | `clarification` (JSON: what is left open, the fixed answer). Readable only with `bench:review`; never in public routes |
-| `benchmarkResults` | `answerMode`, `personReplies`, `askedBeforeBuilding` |
+| `benchmarkResults` | `answerMode`, `personReplies`, `askedBeforeBuilding`, `ambiguityBehaviourPassed` |
 | `runEvents` | holds every exchange (already proposed) |
 | `services/benchmark/` | rebuilt as the prompt runner, not retired |
 | Seeds | fixed; open questions added to the hard TypeScript tasks |

@@ -66,6 +66,7 @@ A dry batch and a real batch can never be in one comparison: the queries filter 
 | — | **`turns`**, **`cacheReadTokens`**, **`cacheWriteTokens`**, **`costIsPartial`** (new) | `ai.totals` |
 | `testPassRate` | the project's own tests passed (100 or 0) | `verdicts.kit_tests_pass` |
 | `compiles` | **pass**: every kit check passed | `kit_checks.pass` |
+| — | **`askedBeforeBuilding`**, **`ambiguityBehaviourPassed`** (new) | `asked_before_building` / `ambiguity.asked_before_building` (or `before_building` on clarification events), and `ambiguity.checked_by_pass` / `kit_checks.ambiguity` |
 | — | **`outcome`**, **`endReason`**, **`saidDone`**, **`falseDone`**, **`judgesAgreed`**, **`neededPerson`**, **`distinctRoles`**, **`singleRoleRun`**, **`filesChanged`**, **`linesAdded`**, **`linesRemoved`**, **`rawRef`** (new) | `outcome`, `end_reason`, `verdicts.*`, `needed_person.total`, `roles_used`, `diff` |
 | `codeQualityScore` | mean judge quality (1–5, stored × 100) | `verdicts.judges.*.quality` |
 | `generatedCode`, `rawResponse` | empty for agent runs; the full redacted file is in R2 (`rawRef`) | |
@@ -110,7 +111,7 @@ Unchanged. They track the platform's own API use, not benchmark runs.
 | Table | Holds | From the kit |
 |---|---|---|
 | `runRoleUsage` | per run and role: account label, model, turns, tokens, seconds, cost | `ai.by_role` |
-| `runChecks` | per run: check id, kind (acceptance, test, lint, guard, quality heading), pass, detail | `kit_checks.checks`, quality results |
+| `runChecks` | per run: check id, kind (acceptance, ambiguity, test, lint, guard, quality heading), pass, detail | `kit_checks.checks`, `ambiguity.checks`, quality results |
 | `runEvents` | per run: every time the person was needed and every question: kind, time, stage, answer, **who asked** (workflow stage, Orchestrator, model on its own) | `needed_person.list`, `person_exchanges`; "who asked" needs a kit change (PROPOSED-SHAPE.md, B6.5) |
 | `runMedia` | per run: video and timeline in R2, size, SHA-256, length, reviewed for publishing | `video`, `timeline_file` |
 

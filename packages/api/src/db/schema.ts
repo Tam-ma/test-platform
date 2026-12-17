@@ -225,7 +225,8 @@ export const benchmarkResults = sqliteTable('benchmark_results', {
   // How questions were handled (TEST-STRUCTURE.md)
   answerMode: text('answer_mode').notNull().default('one_shot'), // 'one_shot' | 'with_person'
   personReplies: integer('person_replies'),
-  askedBeforeBuilding: integer('asked_before_building', { mode: 'boolean' }),
+  askedBeforeBuilding: integer('asked_before_building', { mode: 'boolean' }), // (a) asked about ambiguity unprompted before building
+  ambiguityBehaviourPassed: integer('ambiguity_behaviour_passed', { mode: 'boolean' }), // (b) passed ambiguity.checked_by checks
 
   // Task reference
   taskId: text('task_id').notNull().references(() => testBank.id),
@@ -391,7 +392,7 @@ export const runChecks = sqliteTable('run_checks', {
   id: text('id').primaryKey(),
   benchmarkResultId: text('benchmark_result_id').notNull().references(() => benchmarkResults.id, { onDelete: 'cascade' }),
   checkId: text('check_id').notNull(),
-  kind: text('kind').notNull(), // 'acceptance' | 'regression' | 'test' | 'lint' | 'guard' | 'quality'
+  kind: text('kind').notNull(), // 'acceptance' | 'ambiguity' | 'regression' | 'test' | 'lint' | 'guard' | 'quality'
   pass: integer('pass', { mode: 'boolean' }).notNull(),
   passedCount: integer('passed_count'),
   totalCount: integer('total_count'),

@@ -1,4 +1,5 @@
 import type { benchmarkResults } from '../../db/schema'
+import { taskHasAmbiguity } from './tasks'
 
 type Run = typeof benchmarkResults.$inferSelect
 
@@ -45,7 +46,18 @@ export function compareRuns(runs: Run[]) {
       measuredPasses: group.filter(r => r.compiles !== null).length,
       falseDone: group.filter(r => r.falseDone).length,
       singleRoleRuns: group.filter(r => r.singleRoleRun).length,
-      askedBeforeBuilding: group.filter(r => r.askedBeforeBuilding).length,
+      askedBeforeBuilding: taskHasAmbiguity(first.taskId)
+        ? group.filter(r => r.askedBeforeBuilding === true).length
+        : 0,
+      measuredAskedBeforeBuilding: taskHasAmbiguity(first.taskId)
+        ? group.filter(r => r.askedBeforeBuilding !== null).length
+        : 0,
+      ambiguityBehaviourPassed: taskHasAmbiguity(first.taskId)
+        ? group.filter(r => r.ambiguityBehaviourPassed === true).length
+        : 0,
+      measuredAmbiguityBehaviour: taskHasAmbiguity(first.taskId)
+        ? group.filter(r => r.ambiguityBehaviourPassed !== null).length
+        : 0,
       medianActiveSeconds,
       medianSeconds: medianActiveSeconds,
       knownCostUsd: costs.length ? costs.reduce((sum, cost) => sum + cost, 0) / 1e6 : null,

@@ -21,7 +21,7 @@ import {
   testBank,
 } from '../db/schema'
 import { APIKeyService } from '../services/api-key.service'
-import { DECLARED_SUCCESSORS, FROZEN_TASKS, findCrossTaskReferenceLeaks, unzipEntries } from '../services/bench/tasks'
+import { DECLARED_SUCCESSORS, FROZEN_TASKS, RETIRED_FROZEN_TASKS, findCrossTaskReferenceLeaks, unzipEntries } from '../services/bench/tasks'
 import { v1Routes } from './v1.routes'
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../services/bench/fixtures')
@@ -246,6 +246,7 @@ describe('/v1/bench ingest (B2)', () => {
       expect(archiveSha).toBe(body.sha256)
       expect(expectedVersion).toBe(body.version)
       expect(body.ticket).not.toContain('clarification_answer')
+      expect(body.ticket).not.toMatch(/open questions?|ask the product owner|as the product owner decides|see the open questions|not decided yet/i)
 
       // Inspect every decompressed file path and text (not raw compressed bytes).
       const entries = unzipEntries(archive)
@@ -255,6 +256,16 @@ describe('/v1/bench ingest (B2)', () => {
         expect(rel).not.toMatch(/^(?:task\.json|STORY\.md|CALIBRATION\.md)$/i)
         const text = content.toString('utf8')
         expect(text).not.toMatch(/clarification_answer|acceptance\.test\.mjs|\/Users\/|\/Volumes\/|benchmark-proofs/i)
+        expect(text).not.toMatch(/open questions?|ask the product owner|as the product owner decides|see the open questions|not decided yet/i)
+      }
+      // Finding 4: roombook-platform must not give away or contradict pending slot/quota answers.
+      if (bundle.task === 'roombook-platform') {
+        expect(body.ticket).not.toMatch(/declined request|Enforce it when a booking is created|Cancelling, declining or moving/i)
+      }
+      // Finding 5: expense-split SPEC.md must not leak the $100 -> 3334/3333/3333 leftover-cent answer.
+      if (bundle.task === 'expense-split') {
+        const spec = entries.get('SPEC.md')?.toString('utf8') ?? ''
+        expect(spec).not.toMatch(/\b3334\b|\b3333\b|\b33\.33\b|\b66\.67\b/)
       }
 
       expect((await send(plainKey, 'GET', url + '1')).status).toBe(404)
@@ -911,13 +922,887 @@ describe('/v1/bench ingest (B2)', () => {
   it('records person exchanges as events and the answer mode', async () => {
     await batchWithRuns()
     const [r] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.setupId, '0'))
-    expect(r).toMatchObject({ answerMode: 'with_person', personReplies: 1, endReason: 'said_done', agentVersion: '2.1.0' })
+    expect(r).toMatchObject({
+      answerMode: 'with_person',
+      personReplies: 1,
+      askedBeforeBuilding: null,
+      ambiguityBehaviourPassed: null,
+      endReason: 'said_done',
+      agentVersion: '2.1.0',
+    })
     const ev = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, r.id))
-    expect(ev.map((e) => [e.seq, e.kind, e.answer])).toEqual([
-      [1, 'clarification', 'Yes, half up.'],
-      [2, 'end', null],
+    expect(ev.map((e) => [e.seq, e.kind, e.answer, e.beforeBuilding])).toEqual([
+      [1, 'clarification', 'Yes, half up.', null],
+      [2, 'end', null, null],
     ])
     expect(ev[0].question).toContain('[email]')
+  })
+
+  it('blocks pulling retired pre-bump task versions while allowing historical ingest with verified provenance', async () => {
+    const puller = await key(['bench:pull'])
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'retired-versions' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+
+    // Pre-bump gridcalc-sort version (had ## Open questions) is no longer served for new runs (404),
+    // but remains importable for historical backfill when its starter checksum & ticket match.
+    const retiredGc = RETIRED_FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
+    expect(retiredGc.version).toBe('92ce80acceae35fe445293b24ebadd9598d40c17a780d3542d14faabfed2c20e')
+    expect((await send(puller.plainKey, 'GET', `/v1/bench/tasks/gridcalc-sort/${retiredGc.version}`)).status).toBe(404)
+    const gc = FROZEN_TASKS.find((t) => t.task === 'gridcalc-sort')!
+    expect(gc.version).not.toBe(retiredGc.version)
+
+    // Historical record without inline request text, matching retired version + retired starter_sha256 -> accepted.
+    const historicalRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'retired-ver-historical-1',
+      task_version: retiredGc.version,
+      starter_sha256: retiredGc.sha256,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: retiredGc.version, starter_sha256: retiredGc.sha256 },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, historicalRun)).status).toBe(201)
+    const [retiredRow] = await h.db.select().from(testBank).where(eq(testBank.id, `gridcalc-sort@${retiredGc.version}`))
+    expect(retiredRow?.status).toBe('retired')
+
+    // Retired version with mismatched starter_sha256 or tampered ticket -> rejected (400).
+    const badSha = 'a'.repeat(64)
+    const badShaRetiredRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'retired-ver-bad-sha',
+      task_version: retiredGc.version,
+      starter_sha256: badSha,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: retiredGc.version, starter_sha256: badSha },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, badShaRetiredRun)).status).toBe(400)
+
+    const tamperedTicketRetiredRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'retired-ver-tampered-ticket',
+      task_version: retiredGc.version,
+      starter_sha256: retiredGc.sha256,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: retiredGc.version, starter_sha256: retiredGc.sha256, request: gc.ticket },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, tamperedTicketRetiredRun)).status).toBe(400)
+
+    // Truly unknown version -> rejected (400).
+    const unknownVersionRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'unknown-ver-1',
+      task_version: '0'.repeat(64),
+      starter_sha256: gc.sha256,
+      task: { id: 'gridcalc-sort', slug: 'gridcalc-sort', version: '0'.repeat(64), starter_sha256: gc.sha256 },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, unknownVersionRun)).status).toBe(400)
+
+    // Submitting a ticket that still contains "## Open questions" under the bumped version fails provenance.
+    const oldTicketRun = {
+      ...structuredClone(runFiles[0]),
+      run_id: 'retired-ticket-1',
+      task_version: gc.version,
+      starter_sha256: gc.sha256,
+      task: {
+        id: 'gridcalc-sort',
+        slug: 'gridcalc-sort',
+        version: gc.version,
+        starter_sha256: gc.sha256,
+        request: gc.ticket + '\n## Open questions (product owner)\n- Header row?\n',
+      },
+    }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, oldTicketRun)).status).toBe(400)
+  })
+
+  it('records asked_before_building and ambiguity checked_by behaviour separately, validates conflicts, and backfills nulls', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'ambiguity-scoring' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const tabby = FROZEN_TASKS.find((t) => t.task === 'tabby-currency')!
+
+    const mkRun = (runId: string, overrides: Record<string, unknown>) => {
+      const base = structuredClone(runFiles[0])
+      delete base.person_exchanges
+      return {
+        ...base,
+        run_id: runId,
+        driver: 'claude-code-with-person',
+        setup: { id: 0, label: 'with person' },
+        orchestrator: { account: 'claude-owner-main', model: 'model-amb', provider: 'claude-code' },
+        task_version: tabby.version,
+        starter_sha256: tabby.sha256,
+        task: { id: 'tabby-currency', slug: 'tabby-currency', version: tabby.version, starter_sha256: tabby.sha256, title: 'Tabby', request: tabby.ticket },
+        needed_person: { total: 0, list: [] },
+        kit_checks: { pass: true, acceptance: { passed: 26, total: 26, failed: 0 }, checks: [] },
+        ...overrides,
+      }
+    }
+
+    // 1. Asked unprompted before building AND built the answered behaviour (explicit ambiguity block).
+    const r1 = mkRun('amb-1', {
+      ambiguity: {
+        asked_before_building: true,
+        checked_by_pass: true,
+        checks: [{ id: 'ambiguity:conversion-rounding', ok: true, detail: 'half-up verified' }],
+      },
+    })
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r1)).status).toBe(201)
+
+    // 2. Asked before building (explicitly about ambiguity & agent-started) BUT failed checked_by.
+    const r2 = mkRun('amb-2', {
+      person_exchanges: [
+        {
+          at: '2026-12-01T10:02:00.000Z',
+          action: 'answer',
+          kind: 'clarification',
+          asked_by: 'model',
+          about_ambiguity: true,
+          before_building: true,
+          claude_said: 'Which way does the rate go?',
+          person_said: 'USD per unit, half-up.',
+        },
+        { action: 'end', says_done: true },
+      ],
+      kit_checks: {
+        pass: false,
+        acceptance: { passed: 24, total: 26, failed: 2 },
+        ambiguity: {
+          pass: false,
+          checks: [{ id: 'ambiguity:exact-split-leftover', ok: false, detail: 'payer did not absorb difference' }],
+        },
+        checks: [{ id: 'acceptance_tests', ok: false, passed: 24, total: 26, detail: '24/26 pass' }],
+      },
+    })
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r2)).status).toBe(201)
+
+    // 3. Did NOT ask before building (guessed) YET built the answered behaviour (via inline ambiguity check).
+    const r3 = mkRun('amb-3', {
+      asked_before_building: false,
+      person_exchanges: [{ action: 'end', says_done: true }],
+      kit_checks: {
+        pass: true,
+        acceptance: { passed: 26, total: 26, failed: 0 },
+        checks: [
+          { id: 'acceptance_tests', ok: true, passed: 26, total: 26, detail: '26/26 pass' },
+          { id: 'ambiguity_checks', ok: true, passed: 2, total: 2, detail: '2/2 pass' },
+        ],
+      },
+    })
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r3)).status).toBe(201)
+
+    // 4. Asked only AFTER building (before_building: false) AND failed checked_by.
+    const r4 = mkRun('amb-4', {
+      person_exchanges: [
+        {
+          action: 'answer',
+          kind: 'clarification',
+          asked_by: 'model',
+          about_ambiguity: true,
+          before_building: false,
+          claude_said: 'After coding, check rounding?',
+          person_said: 'Half-up.',
+        },
+      ],
+      kit_checks: {
+        pass: false,
+        checks: [{ id: 'ambiguity_checks', ok: false, passed: 0, total: 2, detail: '0/2 pass' }],
+      },
+    })
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r4)).status).toBe(201)
+
+    // Conflicting fields must be rejected with 400.
+    const conflictAsked = mkRun('amb-conflict-1', {
+      asked_before_building: true,
+      ambiguity: { asked_before_building: false },
+    })
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, conflictAsked)).status).toBe(400)
+
+    const conflictChecked = mkRun('amb-conflict-2', {
+      ambiguity: { checked_by_pass: true },
+      kit_checks: { pass: false, ambiguity: { pass: false } },
+    })
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, conflictChecked)).status).toBe(400)
+
+    // Verify per-run rows, run_events.before_building, and run_checks kind='ambiguity'.
+    const rows = await h.db.select().from(benchmarkResults)
+    const byKey = new Map(rows.map((row) => [row.runKey, row]))
+    expect(byKey.get('amb-1')).toMatchObject({ askedBeforeBuilding: true, ambiguityBehaviourPassed: true })
+    expect(byKey.get('amb-2')).toMatchObject({ askedBeforeBuilding: true, ambiguityBehaviourPassed: false })
+    expect(byKey.get('amb-3')).toMatchObject({ askedBeforeBuilding: false, ambiguityBehaviourPassed: true })
+    expect(byKey.get('amb-4')).toMatchObject({ askedBeforeBuilding: false, ambiguityBehaviourPassed: false })
+
+    const ev2 = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, byKey.get('amb-2')!.id))
+    expect(ev2.find((e) => e.kind === 'clarification')).toMatchObject({
+      beforeBuilding: true,
+      askedBy: 'model',
+      at: 120,
+    })
+    const ev4 = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, byKey.get('amb-4')!.id))
+    expect(ev4.find((e) => e.kind === 'clarification')?.beforeBuilding).toBe(false)
+
+    const chk1 = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, byKey.get('amb-1')!.id))
+    expect(chk1).toEqual([expect.objectContaining({ checkId: 'ambiguity:conversion-rounding', kind: 'ambiguity', pass: true })])
+    const chk2 = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, byKey.get('amb-2')!.id))
+    expect(chk2.find((c) => c.checkId === 'ambiguity:exact-split-leftover')).toMatchObject({ kind: 'ambiguity', pass: false })
+
+    // Verify comparison reports (a) askedBeforeBuilding and (b) ambiguityBehaviourPassed separately.
+    const cmp = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/comparison`)
+    expect(cmp.status).toBe(200)
+    expect(((await cmp.json()) as { data: unknown[] }).data).toEqual([
+      expect.objectContaining({
+        runs: 4,
+        askedBeforeBuilding: 2,
+        measuredAskedBeforeBuilding: 4,
+        ambiguityBehaviourPassed: 2,
+        measuredAmbiguityBehaviour: 4,
+      }),
+    ])
+
+    // Verify identical-reimport backfill (Finding 8): simulates a record first ingested on main
+    // (null totals, inline ambiguity check typed as 'guard', missing nested failed check, null event timing).
+    const rReplay = mkRun('amb-replay-main', {
+      person_exchanges: [
+        {
+          at: '2026-12-01T10:02:00.000Z',
+          action: 'answer',
+          kind: 'clarification',
+          asked_by: 'model',
+          about_ambiguity: true,
+          before_building: true,
+          claude_said: 'Which way does the rate go?',
+          person_said: 'USD per unit.',
+        },
+      ],
+      kit_checks: {
+        pass: false,
+        checks: [{ id: 'ambiguity_checks', ok: true, passed: 1, total: 1, detail: '1/1 pass' }],
+        ambiguity: {
+          checks: [{ id: 'ambiguity:leftover', ok: false, detail: 'wrong payer' }],
+        },
+      },
+    })
+    const replayFirst = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, rReplay)
+    expect(replayFirst.status).toBe(201)
+    const replayId = ((await replayFirst.json()) as { data: { id: string } }).data.id
+    // Mutate DB rows to exact pre-0007 main state.
+    await h.db
+      .update(benchmarkResults)
+      .set({ askedBeforeBuilding: null, ambiguityBehaviourPassed: null })
+      .where(eq(benchmarkResults.id, replayId))
+    await h.db
+      .update(runChecks)
+      .set({ kind: 'guard', passedCount: null, totalCount: null })
+      .where(eq(runChecks.checkId, 'ambiguity_checks'))
+    await h.db.delete(runChecks).where(eq(runChecks.checkId, 'ambiguity:leftover'))
+    await h.db
+      .update(runEvents)
+      .set({ beforeBuilding: null, at: null, askedBy: null })
+      .where(eq(runEvents.benchmarkResultId, replayId))
+
+    const bf = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, rReplay)
+    expect(((await bf.json()) as { data: { status: string } }).data.status).toBe('replaced')
+    const [afterBf] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.id, replayId))
+    expect(afterBf).toMatchObject({ askedBeforeBuilding: true, ambiguityBehaviourPassed: false })
+    const checksAfterBf = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, replayId))
+    expect(checksAfterBf.find((c) => c.checkId === 'ambiguity_checks')).toMatchObject({
+      kind: 'ambiguity',
+      passedCount: 1,
+      totalCount: 1,
+    })
+    expect(checksAfterBf.find((c) => c.checkId === 'ambiguity:leftover')).toMatchObject({
+      kind: 'ambiguity',
+      pass: false,
+    })
+    const evAfterBf = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, replayId))
+    expect(evAfterBf.find((e) => e.kind === 'clarification')).toMatchObject({
+      beforeBuilding: true,
+      at: 120,
+      askedBy: 'model',
+    })
+    // Re-importing once fully backfilled reports unchanged.
+    const bfStable = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, rReplay)
+    expect(((await bfStable.json()) as { data: { status: string } }).data.status).toBe('unchanged')
+  })
+
+  it('enforces strict ambiguity attribution, summary-vs-event contradictions, merged check sources, and UI needed_person.list scoring', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'review-regressions' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const tabby = FROZEN_TASKS.find((t) => t.task === 'tabby-currency')!
+
+    const mkRun = (runId: string, overrides: Record<string, unknown>) => {
+      const base = structuredClone(runFiles[0])
+      delete base.person_exchanges
+      return {
+        ...base,
+        run_id: runId,
+        driver: 'claude-code-with-person',
+        setup: { id: 0, label: 'with person' },
+        orchestrator: { account: 'claude-owner-main', model: 'model-reg', provider: 'claude-code' },
+        task_version: tabby.version,
+        starter_sha256: tabby.sha256,
+        task: { id: 'tabby-currency', slug: 'tabby-currency', version: tabby.version, starter_sha256: tabby.sha256, title: 'Tabby', request: tabby.ticket },
+        needed_person: { total: 0, list: [] },
+        kit_checks: { pass: true, checks: [] },
+        ...overrides,
+      }
+    }
+
+    // Finding 1a: missing about_ambiguity ("Can I install packages?") + late real ambiguity -> null (never true).
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f1-missing-about', {
+      person_exchanges: [
+        { action: 'answer', kind: 'question', before_building: true, claude_said: 'Can I install packages?', person_said: 'No.' },
+        { action: 'answer', kind: 'clarification', asked_by: 'model', about_ambiguity: true, before_building: false, claude_said: 'Rounding?', person_said: 'Half-up.' },
+      ],
+    }))).status).toBe(201)
+
+    // Finding 1b: explicitly non-ambiguity early question + late real ambiguity -> false.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f1-non-amb-early', {
+      person_exchanges: [
+        { action: 'answer', kind: 'question', asked_by: 'model', about_ambiguity: false, before_building: true, claude_said: 'Can I install packages?', person_said: 'No.' },
+        { action: 'answer', kind: 'clarification', asked_by: 'model', about_ambiguity: true, before_building: false, claude_said: 'Rounding?', person_said: 'Half-up.' },
+      ],
+    }))).status).toBe(201)
+
+    // Finding 1c: workflow-prompted or sim-user-prompted early clarification -> false (never credited).
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f1-workflow-prompted', {
+      needed_person: {
+        total: 1,
+        list: [{ kind: 'clarification', asked_by: 'workflow', about_ambiguity: true, before_building: true }],
+      },
+    }))).status).toBe(201)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f1-sim-prompted', {
+      person_exchanges: [
+        { action: 'answer', kind: 'clarification', asked_by: 'model', prompted: true, about_ambiguity: true, before_building: true },
+      ],
+    }))).status).toBe(201)
+
+    // Finding 1d: missing asked_by/initiated_by on early ambiguity question -> null (never true).
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f1-unknown-starter', {
+      person_exchanges: [
+        { action: 'answer', kind: 'clarification', about_ambiguity: true, before_building: true },
+      ],
+    }))).status).toBe(201)
+
+    // Finding 2: summary-vs-events contradictions -> 400.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f2-summary-true-late-event', {
+      asked_before_building: true,
+      person_exchanges: [
+        { action: 'answer', kind: 'clarification', asked_by: 'model', about_ambiguity: true, before_building: false },
+      ],
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f2-summary-true-workflow', {
+      asked_before_building: true,
+      needed_person: {
+        total: 1,
+        list: [{ kind: 'clarification', asked_by: 'workflow', about_ambiguity: true, before_building: true }],
+      },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f2-summary-true-no-questions', {
+      asked_before_building: true,
+      person_exchanges: [{ action: 'end', says_done: true }],
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f2-summary-false-early-event', {
+      asked_before_building: false,
+      person_exchanges: [
+        { action: 'answer', kind: 'clarification', asked_by: 'model', about_ambiguity: true, before_building: true },
+      ],
+    }))).status).toBe(400)
+
+    // Finding 3: merge every check source; any failure -> false; contradictions -> 400.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f3-summary-true-failed-nested', {
+      ambiguity: {
+        checked_by_pass: true,
+        checks: [{ id: 'ambiguity:rounding', ok: false, detail: 'failed' }],
+      },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f3-same-id-conflict', {
+      ambiguity: { checks: [{ id: 'ambiguity:rounding', ok: true }] },
+      kit_checks: { pass: false, ambiguity: { checks: [{ id: 'ambiguity:rounding', ok: false }] } },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f3-merged-any-fail', {
+      ambiguity: { checks: [{ id: 'ambiguity:rounding', ok: true }] },
+      kit_checks: { pass: false, ambiguity: { checks: [{ id: 'ambiguity:leftover', ok: false, detail: 'failed' }] } },
+    }))).status).toBe(201)
+
+    // Finding 7 (round 1): UI run carrying early ambiguity question in needed_person.list scores askedBeforeBuilding=true and records event.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('f7-ui-needed-person', {
+      driver: 'ui',
+      needed_person: {
+        total: 1,
+        list: [{
+          n: 1,
+          at: '2026-12-01T10:01:00.000Z',
+          kind: 'clarification',
+          stage: 'plan',
+          asked_by: 'orchestrator',
+          about_ambiguity: true,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+
+    // Round 2 Finding 4a: asked_by="model" with initiated_by="workflow" is a contradiction -> 400
+    // (also when preceded by a qualifying event).
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f4-starter-conflict', {
+      person_exchanges: [
+        { action: 'answer', kind: 'clarification', asked_by: 'model', initiated_by: 'workflow', about_ambiguity: true, before_building: true },
+      ],
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f4-starter-conflict-after-ok', {
+      person_exchanges: [
+        { action: 'answer', kind: 'clarification', asked_by: 'model', about_ambiguity: true, before_building: true },
+        { action: 'answer', kind: 'clarification', asked_by: 'model', initiated_by: 'workflow', about_ambiguity: true, before_building: true },
+      ],
+    }))).status).toBe(400)
+
+    // Round 2 Finding 4b: positive summary + unclassified early question + late real ambiguity -> 400 (must NOT score true).
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f4-summary-true-unclassified-early', {
+      asked_before_building: true,
+      person_exchanges: [
+        { action: 'answer', kind: 'question', before_building: true, claude_said: 'Can I install packages?' },
+        { action: 'answer', kind: 'clarification', asked_by: 'model', about_ambiguity: true, before_building: false, claude_said: 'Rounding?' },
+      ],
+    }))).status).toBe(400)
+
+    // Round 2 Finding 5: invalid / contradictory check and summary counts -> 400.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f5-ok-true-partial-counts', {
+      kit_checks: {
+        pass: true,
+        checks: [{ id: 'ambiguity_checks', ok: true, passed: 1, total: 2 }],
+      },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f5-ok-false-full-counts', {
+      kit_checks: {
+        pass: false,
+        checks: [{ id: 'ambiguity_checks', ok: false, passed: 2, total: 2 }],
+      },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f5-summary-3-of-2', {
+      ambiguity: { checked_by_passed: 3, checked_by_total: 2 },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f5-kit-summary-3-of-2', {
+      kit_checks: { pass: true, ambiguity: { passed: 3, total: 2 } },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f5-kit-summary-pass-conflict', {
+      kit_checks: { pass: true, ambiguity: { pass: true, passed: 1, total: 2, failed: 1 } },
+    }))).status).toBe(400)
+
+    // Round 2 Finding 6: re-import recomputes stale askedBy="model" and stale askedBeforeBuilding=true on workflow questions.
+    const r6Run = mkRun('r2-f6-reimport-attribution', {
+      person_exchanges: [
+        {
+          at: '2026-12-01T10:01:00.000Z',
+          action: 'answer',
+          kind: 'clarification',
+          asked_by: 'workflow',
+          about_ambiguity: true,
+          before_building: true,
+        },
+        {
+          at: '2026-12-01T10:02:00.000Z',
+          action: 'end',
+          says_done: true,
+        },
+      ],
+    })
+    const r6First = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r6Run)
+    expect(r6First.status).toBe(201)
+    const r6Id = ((await r6First.json()) as { data: { id: string } }).data.id
+    // Corrupt stored DB rows to mimic stale pre-fix attribution (askedBy="model" everywhere, askedBeforeBuilding=true).
+    await h.db.update(runEvents).set({ askedBy: 'model' }).where(eq(runEvents.benchmarkResultId, r6Id))
+    await h.db.update(benchmarkResults).set({ askedBeforeBuilding: true }).where(eq(benchmarkResults.id, r6Id))
+    const r6Replay = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r6Run)
+    expect(((await r6Replay.json()) as { data: { status: string } }).data.status).toBe('replaced')
+    const [r6Row] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.id, r6Id))
+    expect(r6Row?.askedBeforeBuilding).toBe(false)
+    const r6Evs = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, r6Id))
+    expect(r6Evs.sort((a, b) => a.seq - b.seq).map((e) => [e.seq, e.kind, e.askedBy])).toEqual([
+      [1, 'clarification', 'workflow'],
+      [2, 'end', null],
+    ])
+    const r6Stable = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r6Run)
+    expect(((await r6Stable.json()) as { data: { status: string } }).data.status).toBe('unchanged')
+
+    // Round 2 Finding 7: needed_person.list entry with action="end" is excluded from scoring (null, not true).
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r2-f7-needed-person-action-end', {
+      driver: 'ui',
+      needed_person: {
+        total: 1,
+        list: [{
+          n: 1,
+          at: '2026-12-01T10:01:00.000Z',
+          action: 'end',
+          kind: 'clarification',
+          asked_by: 'model',
+          about_ambiguity: true,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+
+    // Round 3 Finding 6: validate checks AFTER merging ambiguity.checks + kit_checks.ambiguity.checks;
+    // reject incomplete:true or 0/0 as pass.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-merged-split-counts', {
+      ambiguity: { checks: [{ id: 'ambiguity:split', ok: true, passed: 1 }] },
+      kit_checks: { pass: true, ambiguity: { checks: [{ id: 'ambiguity:split', ok: true, total: 2 }] } },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-merged-incomplete-ok', {
+      ambiguity: { checks: [{ id: 'ambiguity:inc', ok: true }] },
+      kit_checks: { pass: true, ambiguity: { checks: [{ id: 'ambiguity:inc', ok: true, incomplete: true }] } },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-zero-zero-ok', {
+      kit_checks: { pass: true, ambiguity: { checks: [{ id: 'ambiguity:zero', ok: true, passed: 0, total: 0 }] } },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-summary-zero-zero-pass', {
+      ambiguity: { checked_by_pass: true, checked_by_passed: 0, checked_by_total: 0 },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-summary-incomplete-pass', {
+      kit_checks: { pass: true, ambiguity: { pass: true, incomplete: true } },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-incomplete-fail', {
+      kit_checks: { pass: false, ambiguity: { pass: false, incomplete: true, checks: [{ id: 'ambiguity:inc-f', ok: false, incomplete: true }] } },
+    }))).status).toBe(201)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-zero-zero-unmeasured', {
+      ambiguity: { checked_by_passed: 0, checked_by_total: 0 },
+    }))).status).toBe(201)
+
+    // Round 3 Finding 7: non-ambiguity task (sheet-ops) reports null ("not measured"), never false,
+    // and compareRuns skips unmeasured runs (even if a legacy DB row has false).
+    const sheetOps = FROZEN_TASKS.find((t) => t.task === 'sheet-ops')!
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f7-sheet-ops', {
+      task_version: sheetOps.version,
+      starter_sha256: sheetOps.sha256,
+      task: { id: 'sheet-ops', slug: 'sheet-ops', version: sheetOps.version, starter_sha256: sheetOps.sha256, title: 'Sheet ops', request: sheetOps.ticket },
+      person_exchanges: [{ action: 'end', says_done: true }],
+    }))).status).toBe(201)
+
+    // Round 3 Finding 8a: driver:"cli" with a person interaction is stored as with_person, NOT one_shot.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f8-cli-with-person', {
+      driver: 'cli',
+      needed_person: {
+        total: 1,
+        list: [{ n: 1, at: '2026-12-01T10:01:00.000Z', kind: 'clarification', asked_by: 'orchestrator', about_ambiguity: true, before_building: true }],
+      },
+    }))).status).toBe(201)
+
+    // Round 3 Finding 8b: duplicate Claude Code exchange in BOTH person_exchanges and needed_person.list is deduplicated to 1 run_event.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f8-dedupe-claude', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [{
+        at: '2026-12-01T10:01:00.000Z',
+        action: 'answer',
+        kind: 'clarification',
+        asked_by: 'model',
+        about_ambiguity: true,
+        before_building: true,
+        claude_said: 'Which way does the rate go?',
+        person_said: 'USD per unit.',
+      }],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:00.000Z',
+          kind: 'clarification',
+          asked_by: 'model',
+          about_ambiguity: true,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+
+    // Round 4 Item 4: incomplete:true / 0/0 summaries must NOT pass even when nested checks pass;
+    // contradictory 1/1 vs 2/2 counts across sources must return 400.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r4-f4-incomplete-summary-passing-check', {
+      ambiguity: { incomplete: true, checks: [{ id: 'ambiguity:a', ok: true }] },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r4-f4-zero-total-passing-check', {
+      ambiguity: { checked_by_passed: 0, checked_by_total: 0, checks: [{ id: 'ambiguity:a', ok: true }] },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r4-f4-contradictory-1of1-vs-2of2', {
+      ambiguity: { checked_by_passed: 1, checked_by_total: 1 },
+      kit_checks: { pass: true, ambiguity: { passed: 2, total: 2 } },
+    }))).status).toBe(400)
+
+    // Round 4 Item 7a: re-import atomically rebuilds legacy [clarification, duplicate, end] -> [clarification, end].
+    const r4AtomicRun = mkRun('r4-f7-atomic-rebuild', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [
+        {
+          at: '2026-12-01T10:01:00.000Z',
+          action: 'answer',
+          kind: 'clarification',
+          asked_by: 'model',
+          about_ambiguity: true,
+          before_building: true,
+          claude_said: 'Which way does the rate go?',
+          person_said: 'USD per unit.',
+        },
+        {
+          at: '2026-12-01T10:05:00.000Z',
+          action: 'end',
+          says_done: true,
+        },
+      ],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:00.000Z',
+          kind: 'clarification',
+          asked_by: 'model',
+          about_ambiguity: true,
+          before_building: true,
+        }],
+      },
+    })
+    const r4AtomicFirst = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r4AtomicRun)
+    expect(r4AtomicFirst.status).toBe(201)
+    const r4AtomicId = ((await r4AtomicFirst.json()) as { data: { id: string } }).data.id
+    // Simulate legacy pre-dedup DB rows: [seq 1: clarification (dup), seq 2: clarification, seq 3: end].
+    await h.db.delete(runEvents).where(eq(runEvents.benchmarkResultId, r4AtomicId))
+    await h.db.insert(runEvents).values([
+      { id: nanoid(), benchmarkResultId: r4AtomicId, seq: 1, at: 60, kind: 'clarification', askedBy: 'model', detectedBy: null, beforeBuilding: true },
+      { id: nanoid(), benchmarkResultId: r4AtomicId, seq: 2, at: 60, kind: 'clarification', askedBy: 'model', detectedBy: 'person_model', question: 'Which way does the rate go?', answer: 'USD per unit.', beforeBuilding: true },
+      { id: nanoid(), benchmarkResultId: r4AtomicId, seq: 3, at: 300, kind: 'end', askedBy: null, detectedBy: 'person_model', beforeBuilding: null },
+    ])
+    const r4AtomicReplay = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r4AtomicRun)
+    expect(((await r4AtomicReplay.json()) as { data: { status: string } }).data.status).toBe('replaced')
+    const r4RebuiltEvs = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, r4AtomicId))
+    expect(r4RebuiltEvs.sort((a, b) => a.seq - b.seq).map((e) => [e.seq, e.kind, e.detectedBy])).toEqual([
+      [1, 'clarification', 'person_model'],
+      [2, 'end', 'person_model'],
+    ])
+    const r4AtomicStable = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r4AtomicRun)
+    expect(((await r4AtomicStable.json()) as { data: { status: string } }).data.status).toBe('unchanged')
+
+    // Round 4 Item 7b: two distinct questions of the same kind in the same rounded second are NOT deduplicated.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r4-f7-no-same-sec-dedup', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [{
+        at: '2026-12-01T10:01:00.100Z',
+        action: 'answer',
+        kind: 'question',
+        asked_by: 'model',
+        about_ambiguity: false,
+        before_building: true,
+        claude_said: 'First question about styling?',
+        person_said: 'No.',
+      }],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:00.400Z',
+          kind: 'question',
+          title: 'Second distinct question about icons?',
+          asked_by: 'orchestrator',
+          about_ambiguity: false,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+
+    // Round 5 Item 3 (P1): split numeric counts across sources & incomplete acceptance propagation.
+    // 3a. top-level checked_by_pass:true + passed:0 against nested total:1 -> 400
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f3-split-passed0-total1', {
+      ambiguity: { checked_by_pass: true, checked_by_passed: 0 },
+      kit_checks: { pass: true, ambiguity: { total: 1 } },
+    }))).status).toBe(400)
+    // 3b. top-level checked_by_pass:true + passed:2 against nested total:1 -> 400
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f3-split-passed2-total1', {
+      ambiguity: { checked_by_pass: true, checked_by_passed: 2 },
+      kit_checks: { pass: true, ambiguity: { total: 1 } },
+    }))).status).toBe(400)
+    // 3c. top-level checked_by_pass:true + passed:0 against nested passing check -> 400
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f3-split-passed0-nested-check', {
+      ambiguity: { checked_by_pass: true, checked_by_passed: 0 },
+      kit_checks: { pass: true, ambiguity: { checks: [{ id: 'ambiguity:a', ok: true }] } },
+    }))).status).toBe(400)
+    // 3d. kit_checks.acceptance.incomplete:true alongside a passing ambiguity check -> 400
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f3-incomplete-acceptance-passing-amb', {
+      kit_checks: {
+        pass: false,
+        acceptance: { passed: 5, total: 12, incomplete: true },
+        ambiguity: { pass: true, passed: 1, total: 1, checks: [{ id: 'ambiguity:a', ok: true }] },
+      },
+    }))).status).toBe(400)
+    // 3e. kit_checks.acceptance.incomplete:true alongside a failing ambiguity check -> 201 (false)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f3-incomplete-acceptance-failing-amb', {
+      kit_checks: {
+        pass: false,
+        acceptance: { passed: 5, total: 12, incomplete: true },
+        ambiguity: { pass: false, passed: 0, total: 1, failed: 1, checks: [{ id: 'ambiguity:a', ok: false }] },
+      },
+    }))).status).toBe(201)
+
+    // Round 5 Item 4 (P2): strict dedup identity, no task_id-only dedup, require prompted & initiator match.
+    // 4a. Different question_ids (even with same task_id, title & timestamp) MUST NEVER dedup.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f4-diff-qid-same-taskid', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [{
+        at: '2026-12-01T10:01:00.000Z',
+        action: 'answer',
+        kind: 'question',
+        question_id: 'q-1',
+        task_id: 't-shared',
+        asked_by: 'model',
+        prompted: false,
+        about_ambiguity: false,
+        before_building: true,
+        claude_said: 'Same wording?',
+        person_said: 'No.',
+      }],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:00.000Z',
+          kind: 'question',
+          question_id: 'q-2',
+          task_id: 't-shared',
+          title: 'Same wording?',
+          asked_by: 'model',
+          prompted: false,
+          about_ambiguity: false,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+    // 4b. Shared task_id alone does NOT prove identity.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f4-shared-taskid-only', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [{
+        at: '2026-12-01T10:01:00.000Z',
+        action: 'answer',
+        kind: 'question',
+        task_id: 't-shared',
+        asked_by: 'model',
+        prompted: false,
+        about_ambiguity: false,
+        before_building: true,
+        claude_said: 'First question?',
+        person_said: 'No.',
+      }],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:05.000Z',
+          kind: 'question',
+          task_id: 't-shared',
+          title: 'Second question?',
+          asked_by: 'model',
+          prompted: false,
+          about_ambiguity: false,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+    // 4c. Mismatched prompted flag MUST NOT dedup via content/timestamp fallback.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f4-mismatch-prompted', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [{
+        at: '2026-12-01T10:01:00.000Z',
+        action: 'answer',
+        kind: 'question',
+        asked_by: 'model',
+        prompted: false,
+        about_ambiguity: false,
+        before_building: true,
+        claude_said: 'Same question text?',
+        person_said: 'No.',
+      }],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:00.000Z',
+          kind: 'question',
+          title: 'Same question text?',
+          asked_by: 'model',
+          prompted: true,
+          about_ambiguity: false,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+    // 4d. Mismatched initiator (asked_by:"model" vs initiated_by:"workflow") MUST NOT dedup via content/timestamp fallback.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f4-mismatch-initiator', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [{
+        at: '2026-12-01T10:01:00.000Z',
+        action: 'answer',
+        kind: 'question',
+        asked_by: 'model',
+        about_ambiguity: false,
+        before_building: true,
+        claude_said: 'Same question text?',
+        person_said: 'No.',
+      }],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:00.000Z',
+          kind: 'question',
+          title: 'Same question text?',
+          initiated_by: 'workflow',
+          about_ambiguity: false,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+
+    const storedRows = await h.db.select().from(benchmarkResults)
+    const map = new Map(storedRows.map((r) => [r.runKey, r]))
+    expect(map.get('f1-missing-about')?.askedBeforeBuilding).toBeNull()
+    expect(map.get('f1-non-amb-early')?.askedBeforeBuilding).toBe(false)
+    expect(map.get('f1-workflow-prompted')?.askedBeforeBuilding).toBe(false)
+    expect(map.get('f1-sim-prompted')?.askedBeforeBuilding).toBe(false)
+    expect(map.get('f1-unknown-starter')?.askedBeforeBuilding).toBeNull()
+    expect(map.get('f3-merged-any-fail')?.ambiguityBehaviourPassed).toBe(false)
+    const f3Checks = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, map.get('f3-merged-any-fail')!.id))
+    expect(f3Checks.map((c) => [c.checkId, c.kind, c.pass]).sort()).toEqual([
+      ['ambiguity:leftover', 'ambiguity', false],
+      ['ambiguity:rounding', 'ambiguity', true],
+    ])
+    expect(map.get('f7-ui-needed-person')?.askedBeforeBuilding).toBe(true)
+    expect(map.get('r2-f7-needed-person-action-end')?.askedBeforeBuilding).toBeNull()
+    expect(map.get('r3-f6-incomplete-fail')?.ambiguityBehaviourPassed).toBe(false)
+    expect(map.get('r3-f6-zero-zero-unmeasured')?.ambiguityBehaviourPassed).toBeNull()
+    expect(map.get('r3-f7-sheet-ops')?.askedBeforeBuilding).toBeNull()
+    expect(map.get('r3-f7-sheet-ops')?.ambiguityBehaviourPassed).toBeNull()
+    expect(map.get('r3-f8-cli-with-person')?.answerMode).toBe('with_person')
+    expect(map.get('r3-f8-cli-with-person')?.askedBeforeBuilding).toBe(true)
+    const r3DedupeEvs = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, map.get('r3-f8-dedupe-claude')!.id))
+    expect(r3DedupeEvs).toHaveLength(1)
+    expect(r3DedupeEvs[0]).toMatchObject({ kind: 'clarification', askedBy: 'model', detectedBy: 'person_model', beforeBuilding: true })
+    const r4DistinctEvs = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, map.get('r4-f7-no-same-sec-dedup')!.id))
+    expect(r4DistinctEvs).toHaveLength(2)
+    expect(map.get('r5-f3-incomplete-acceptance-failing-amb')?.ambiguityBehaviourPassed).toBe(false)
+    for (const key of [
+      'r5-f4-diff-qid-same-taskid',
+      'r5-f4-shared-taskid-only',
+      'r5-f4-mismatch-prompted',
+      'r5-f4-mismatch-initiator',
+    ]) {
+      const evs = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, map.get(key)!.id))
+      expect(evs, `${key} must NOT deduplicate distinct events`).toHaveLength(2)
+    }
+
+    // Verify compareRuns skips sheet-ops even if a legacy row had askedBeforeBuilding=false.
+    await h.db.update(benchmarkResults).set({ askedBeforeBuilding: false }).where(eq(benchmarkResults.id, map.get('r3-f7-sheet-ops')!.id))
+    const cmpRes = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/comparison`)
+    expect(cmpRes.status).toBe(200)
+    const cmpRows = ((await cmpRes.json()) as { data: Array<Record<string, unknown>> }).data
+    const sheetCmp = cmpRows.find((row) => String(row.task).startsWith('sheet-ops@'))
+    expect(sheetCmp).toMatchObject({
+      askedBeforeBuilding: 0,
+      measuredAskedBeforeBuilding: 0,
+      ambiguityBehaviourPassed: 0,
+      measuredAmbiguityBehaviour: 0,
+    })
+
+    const f7Ev = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, map.get('f7-ui-needed-person')!.id))
+    expect(f7Ev).toEqual([expect.objectContaining({
+      kind: 'clarification',
+      stage: 'plan',
+      askedBy: 'orchestrator',
+      beforeBuilding: true,
+      at: 60,
+    })])
   })
 
   it('refuses the wrong scope, another org, a bad file, and mixing dry with real', async () => {
