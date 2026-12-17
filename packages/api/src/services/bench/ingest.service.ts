@@ -250,20 +250,32 @@ function fieldsCompatible(a: unknown, b: unknown): boolean {
 
 /**
  * Deduplicate `needed_person.list` entries that are copies of a `person_exchanges` entry.
- * Only deduplicates on exact stable identity (`question_id`, `message_id`, `request_id`, `task_id`),
- * exact raw ISO timestamp string, or exact non-empty question content — NEVER solely on same `kind`
- * within the same rounded second.
+ * - Distinct `question_id` / `message_id` / `request_id` / `task_id` values NEVER deduplicate.
+ * - Only per-question stable IDs (`question_id`, `message_id`, `request_id`) prove identity on their own;
+ *   a shared `task_id` alone does NOT prove identity.
+ * - Any content or exact-timestamp fallback requires matching `prompted`, initiator (`asked_by` / `initiated_by`),
+ *   and timing/ambiguity attribution — NEVER solely same `kind` within the same rounded second.
  */
 function filterDuplicateNeededPersonEntries(r: RunFile) {
   const neededList = r.needed_person?.list ?? []
   const exchanges = r.person_exchanges ?? []
   if (neededList.length === 0 || exchanges.length === 0) return neededList
 
+  const nonEmptyStr = (v: unknown): string => (typeof v === 'string' && v.trim() ? v.trim() : '')
   const usedExchangeIdx = new Set<number>()
   return neededList.filter((np) => {
     const npRec = np as Record<string, unknown>
     const npKind = String(np.kind ?? '')
     const npTitle = typeof npRec.title === 'string' ? npRec.title.trim().toLowerCase() : ''
+    const npQid = nonEmptyStr(np.question_id)
+    const npMid = nonEmptyStr(np.message_id)
+    const npRid = nonEmptyStr(np.request_id)
+    const npTid = nonEmptyStr(np.task_id)
+    const npAskedBy = nonEmptyStr(np.asked_by).toLowerCase() || null
+    const npInitiatedBy = nonEmptyStr(np.initiated_by).toLowerCase() || null
+    const npStarter = npAskedBy ?? npInitiatedBy
+    const npInitiatorClass = classifyInitiator(np)
+
     const matchIdx = exchanges.findIndex((ex, idx) => {
       if (usedExchangeIdx.has(idx)) return false
       if (ex.action === 'end') return false
@@ -271,17 +283,35 @@ function filterDuplicateNeededPersonEntries(r: RunFile) {
       const exKind = String(ex.kind ?? ex.action ?? '')
       if (npKind !== exKind) return false
 
-      // 1. Exact stable id match
+      const exQid = nonEmptyStr(ex.question_id)
+      const exMid = nonEmptyStr(ex.message_id)
+      const exRid = nonEmptyStr(ex.request_id)
+      const exTid = nonEmptyStr(ex.task_id)
+
+      // Different stable IDs prove different events and must NEVER be deduped.
+      if (npQid && exQid && npQid !== exQid) return false
+      if (npMid && exMid && npMid !== exMid) return false
+      if (npRid && exRid && npRid !== exRid) return false
+      if (npTid && exTid && npTid !== exTid) return false
+
+      // 1. Exact per-question stable ID match (shared task_id alone does NOT prove identity).
       const idMatch =
-        (typeof np.question_id === 'string' && np.question_id && np.question_id === ex.question_id) ||
-        (typeof np.message_id === 'string' && np.message_id && np.message_id === ex.message_id) ||
-        (typeof np.request_id === 'string' && np.request_id && np.request_id === ex.request_id) ||
-        (typeof np.task_id === 'string' && np.task_id && np.task_id === ex.task_id)
+        (Boolean(npQid) && npQid === exQid) ||
+        (Boolean(npMid) && npMid === exMid) ||
+        (Boolean(npRid) && npRid === exRid)
       if (idMatch) return true
 
-      // Ensure attribution / timing flags don't disagree before content or exact-timestamp match.
+      // Ensure prompted, initiator, and timing/ambiguity attribution match before content or timestamp fallback.
+      if ((np.prompted === true) !== (ex.prompted === true)) return false
+      if (!fieldsCompatible(np.prompted, ex.prompted)) return false
+      const exAskedBy = nonEmptyStr(ex.asked_by).toLowerCase() || null
+      const exInitiatedBy = nonEmptyStr(ex.initiated_by).toLowerCase() || null
+      if (!fieldsCompatible(npAskedBy, exAskedBy)) return false
+      if (!fieldsCompatible(npInitiatedBy, exInitiatedBy)) return false
+      const exStarter = exAskedBy ?? exInitiatedBy
+      if (npStarter !== exStarter) return false
+      if (npInitiatorClass !== classifyInitiator(ex)) return false
       if (
-        !fieldsCompatible(np.asked_by, ex.asked_by) ||
         !fieldsCompatible(np.before_building, ex.before_building) ||
         !fieldsCompatible(np.about_ambiguity, ex.about_ambiguity)
       ) {
@@ -449,12 +479,17 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
 
   const checks = [...byId.values()]
   const ambiguityChecks = checks.filter((c) => c.kind === 'ambiguity')
+  const acceptanceIncomplete =
+    r.kit_checks?.acceptance?.incomplete === true ||
+    checks.some((c) => c.kind === 'acceptance' && c.incomplete === true)
 
-  // Validate EVERY merged ambiguity check AFTER merging across all sources.
+  // Validate EVERY merged ambiguity check AFTER merging across all sources,
+  // carrying incomplete acceptance through to ambiguity checks derived from it.
   for (const c of ambiguityChecks) {
     validateCountBounds(`ambiguity check "${c.id}"`, c.passed, c.total)
-    if (c.incomplete === true && c.ok) {
-      throw new IngestError(`Incomplete ambiguity check "${c.id}" cannot have ok=true`, 400)
+    const effectiveIncomplete = c.incomplete === true || acceptanceIncomplete
+    if (effectiveIncomplete && c.ok) {
+      throw new IngestError(`Incomplete ambiguity or acceptance check "${c.id}" cannot have ok=true`, 400)
     }
     if (c.total === 0 && c.ok) {
       throw new IngestError(`Ambiguity check "${c.id}" with 0/0 results cannot pass`, 400)
@@ -466,7 +501,7 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
           400,
         )
       }
-      if (!c.ok && c.passed === c.total && c.incomplete !== true) {
+      if (!c.ok && c.passed === c.total && !effectiveIncomplete) {
         throw new IngestError(
           `Conflicting ambiguity check "${c.id}": ok=false but passed (${c.passed}) === total (${c.total})`,
           400,
@@ -477,7 +512,7 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
 
   const mergedChecksPass =
     ambiguityChecks.length > 0
-      ? ambiguityChecks.every((c) => c.ok && c.incomplete !== true && c.total !== 0)
+      ? ambiguityChecks.every((c) => c.ok && c.incomplete !== true && !acceptanceIncomplete && c.total !== 0)
       : null
 
   if (
@@ -497,16 +532,83 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
         ? r.kit_checks.ambiguity.pass
         : null
 
+  // Validate per-source count bounds, then combine ALL numeric fields from EVERY source
+  // (including split counts like top-level passed + nested total) into one validated total.
+  validateCountBounds('ambiguity', r.ambiguity?.checked_by_passed, r.ambiguity?.checked_by_total)
+  validateCountBounds(
+    'kit_checks.ambiguity',
+    r.kit_checks?.ambiguity?.passed,
+    r.kit_checks?.ambiguity?.total,
+    r.kit_checks?.ambiguity?.failed,
+  )
+
+  const passedEntries: Array<{ label: string; value: number }> = []
+  const totalEntries: Array<{ label: string; value: number }> = []
+  const failedEntries: Array<{ label: string; value: number }> = []
+
+  if (typeof r.ambiguity?.checked_by_passed === 'number') {
+    passedEntries.push({ label: 'ambiguity.checked_by_passed', value: r.ambiguity.checked_by_passed })
+  }
+  if (typeof r.ambiguity?.checked_by_total === 'number') {
+    totalEntries.push({ label: 'ambiguity.checked_by_total', value: r.ambiguity.checked_by_total })
+  }
+  if (typeof r.kit_checks?.ambiguity?.passed === 'number') {
+    passedEntries.push({ label: 'kit_checks.ambiguity.passed', value: r.kit_checks.ambiguity.passed })
+  }
+  if (typeof r.kit_checks?.ambiguity?.total === 'number') {
+    totalEntries.push({ label: 'kit_checks.ambiguity.total', value: r.kit_checks.ambiguity.total })
+  }
+  if (typeof r.kit_checks?.ambiguity?.failed === 'number') {
+    failedEntries.push({ label: 'kit_checks.ambiguity.failed', value: r.kit_checks.ambiguity.failed })
+  }
+  if (ambiguityChecks.length > 0) {
+    const checksPassed = ambiguityChecks.reduce((s, c) => s + (typeof c.passed === 'number' ? c.passed : (c.ok ? 1 : 0)), 0)
+    const checksTotal = ambiguityChecks.reduce((s, c) => s + (typeof c.total === 'number' ? c.total : 1), 0)
+    passedEntries.push({ label: 'ambiguity checks', value: checksPassed })
+    totalEntries.push({ label: 'ambiguity checks', value: checksTotal })
+  }
+
+  const unifyCount = (kind: string, entries: Array<{ label: string; value: number }>): number | null => {
+    if (entries.length === 0) return null
+    const first = entries[0]
+    for (let i = 1; i < entries.length; i++) {
+      if (entries[i].value !== first.value) {
+        throw new IngestError(
+          `Conflicting ambiguity ${kind} counts (${first.label}: ${first.value} vs ${entries[i].label}: ${entries[i].value})`,
+          400,
+        )
+      }
+    }
+    return first.value
+  }
+
+  const combinedPassed = unifyCount('passed', passedEntries)
+  const combinedTotal = unifyCount('total', totalEntries)
+  const combinedFailed = unifyCount('failed', failedEntries)
+  validateCountBounds('combined ambiguity', combinedPassed, combinedTotal, combinedFailed)
+
   const summaryIncomplete = r.ambiguity?.incomplete === true || r.kit_checks?.ambiguity?.incomplete === true
-  const summaryZeroTotal = r.ambiguity?.checked_by_total === 0 || r.kit_checks?.ambiguity?.total === 0
-  const anyIncomplete = summaryIncomplete || ambiguityChecks.some((c) => c.incomplete === true)
-  const anyZeroTotal = summaryZeroTotal || ambiguityChecks.some((c) => c.total === 0)
+  const hasAmbiguityEvidence =
+    ambiguityChecks.length > 0 ||
+    summaryPass !== null ||
+    summaryIncomplete ||
+    combinedPassed !== null ||
+    combinedTotal !== null ||
+    combinedFailed !== null
+  const anyIncomplete =
+    summaryIncomplete ||
+    ambiguityChecks.some((c) => c.incomplete === true) ||
+    (acceptanceIncomplete && hasAmbiguityEvidence)
+  const anyZeroTotal = combinedTotal === 0 || ambiguityChecks.some((c) => c.total === 0)
 
   if (anyIncomplete && (summaryPass === true || mergedChecksPass === true)) {
-    throw new IngestError('Incomplete ambiguity checks or summary cannot pass', 400)
+    throw new IngestError('Incomplete acceptance or ambiguity checks/summary cannot pass', 400)
   }
   if (anyZeroTotal && (summaryPass === true || mergedChecksPass === true)) {
     throw new IngestError('Ambiguity checks or summary with 0/0 results cannot pass', 400)
+  }
+  if (combinedPassed === 0 && (summaryPass === true || mergedChecksPass === true)) {
+    throw new IngestError('Ambiguity result with 0 passed cannot pass', 400)
   }
 
   if (summaryPass !== null && mergedChecksPass !== null && summaryPass !== mergedChecksPass) {
@@ -516,83 +618,20 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
     )
   }
 
-  // Validate ambiguity summary counts and exact numeric consistency across ALL sources.
-  validateCountBounds('ambiguity', r.ambiguity?.checked_by_passed, r.ambiguity?.checked_by_total)
-  validateCountBounds(
-    'kit_checks.ambiguity',
-    r.kit_checks?.ambiguity?.passed,
-    r.kit_checks?.ambiguity?.total,
-    r.kit_checks?.ambiguity?.failed,
-  )
-
-  const countSources: Array<{ label: string; passed: number | null; total: number | null }> = []
-  if (typeof r.ambiguity?.checked_by_passed === 'number' || typeof r.ambiguity?.checked_by_total === 'number') {
-    countSources.push({
-      label: 'ambiguity',
-      passed: typeof r.ambiguity.checked_by_passed === 'number' ? r.ambiguity.checked_by_passed : null,
-      total: typeof r.ambiguity.checked_by_total === 'number' ? r.ambiguity.checked_by_total : null,
-    })
-  }
-  if (typeof r.kit_checks?.ambiguity?.passed === 'number' || typeof r.kit_checks?.ambiguity?.total === 'number') {
-    countSources.push({
-      label: 'kit_checks.ambiguity',
-      passed: typeof r.kit_checks.ambiguity.passed === 'number' ? r.kit_checks.ambiguity.passed : null,
-      total: typeof r.kit_checks.ambiguity.total === 'number' ? r.kit_checks.ambiguity.total : null,
-    })
-  }
-  if (ambiguityChecks.length > 0) {
-    const checksPassed = ambiguityChecks.reduce((s, c) => s + (typeof c.passed === 'number' ? c.passed : (c.ok ? 1 : 0)), 0)
-    const checksTotal = ambiguityChecks.reduce((s, c) => s + (typeof c.total === 'number' ? c.total : 1), 0)
-    countSources.push({ label: 'ambiguity checks', passed: checksPassed, total: checksTotal })
-  }
-  for (let i = 0; i < countSources.length; i++) {
-    for (let j = i + 1; j < countSources.length; j++) {
-      const a = countSources[i]
-      const b = countSources[j]
-      if (a.passed !== null && b.passed !== null && a.passed !== b.passed) {
-        throw new IngestError(
-          `Conflicting ambiguity passed counts (${a.label}: ${a.passed} vs ${b.label}: ${b.passed})`,
-          400,
-        )
-      }
-      if (a.total !== null && b.total !== null && a.total !== b.total) {
-        throw new IngestError(
-          `Conflicting ambiguity total counts (${a.label}: ${a.total} vs ${b.label}: ${b.total})`,
-          400,
-        )
-      }
-    }
+  let combinedCountPass: boolean | null = null
+  if (combinedFailed !== null && combinedFailed > 0) {
+    combinedCountPass = false
+  } else if (combinedPassed !== null && combinedTotal !== null && combinedTotal > 0) {
+    combinedCountPass = !anyIncomplete && combinedPassed === combinedTotal
   }
 
-  const countSignals: boolean[] = []
-  if (
-    typeof r.ambiguity?.checked_by_passed === 'number' &&
-    typeof r.ambiguity?.checked_by_total === 'number' &&
-    r.ambiguity.checked_by_total > 0 &&
-    !anyIncomplete
-  ) {
-    countSignals.push(r.ambiguity.checked_by_passed === r.ambiguity.checked_by_total)
-  }
-  if (typeof r.kit_checks?.ambiguity?.failed === 'number' && r.kit_checks.ambiguity.failed > 0) {
-    countSignals.push(false)
-  } else if (
-    typeof r.kit_checks?.ambiguity?.passed === 'number' &&
-    typeof r.kit_checks?.ambiguity?.total === 'number' &&
-    r.kit_checks.ambiguity.total > 0 &&
-    !anyIncomplete
-  ) {
-    countSignals.push(r.kit_checks.ambiguity.passed === r.kit_checks.ambiguity.total)
-  }
-  for (const sig of countSignals) {
-    if (summaryPass !== null && summaryPass !== sig) {
-      throw new IngestError('Conflicting ambiguity behaviour summary vs counts', 400)
+  if (combinedCountPass !== null) {
+    if (summaryPass !== null && summaryPass !== combinedCountPass) {
+      throw new IngestError('Conflicting ambiguity behaviour summary vs combined counts', 400)
     }
-    if (mergedChecksPass !== null && mergedChecksPass !== sig) {
-      throw new IngestError('Conflicting ambiguity behaviour checks vs counts', 400)
+    if (mergedChecksPass !== null && mergedChecksPass !== combinedCountPass) {
+      throw new IngestError('Conflicting ambiguity behaviour checks vs combined counts', 400)
     }
-  }
-  if (countSignals.length > 1 && new Set(countSignals).size > 1) {
-    throw new IngestError('Conflicting ambiguity behaviour counts across sources', 400)
   }
 
   // Derive FINAL result, then enforce incompleteness and zero-total invariants on it.
@@ -601,9 +640,7 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
       ? mergedChecksPass
       : summaryPass !== null
         ? summaryPass
-        : countSignals.length > 0
-          ? countSignals.every(Boolean)
-          : null
+        : combinedCountPass
 
   if (anyIncomplete) {
     if (rawBehaviourPassed === true) {

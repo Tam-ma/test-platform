@@ -1598,6 +1598,153 @@ describe('/v1/bench ingest (B2)', () => {
       },
     }))).status).toBe(201)
 
+    // Round 5 Item 3 (P1): split numeric counts across sources & incomplete acceptance propagation.
+    // 3a. top-level checked_by_pass:true + passed:0 against nested total:1 -> 400
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f3-split-passed0-total1', {
+      ambiguity: { checked_by_pass: true, checked_by_passed: 0 },
+      kit_checks: { pass: true, ambiguity: { total: 1 } },
+    }))).status).toBe(400)
+    // 3b. top-level checked_by_pass:true + passed:2 against nested total:1 -> 400
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f3-split-passed2-total1', {
+      ambiguity: { checked_by_pass: true, checked_by_passed: 2 },
+      kit_checks: { pass: true, ambiguity: { total: 1 } },
+    }))).status).toBe(400)
+    // 3c. top-level checked_by_pass:true + passed:0 against nested passing check -> 400
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f3-split-passed0-nested-check', {
+      ambiguity: { checked_by_pass: true, checked_by_passed: 0 },
+      kit_checks: { pass: true, ambiguity: { checks: [{ id: 'ambiguity:a', ok: true }] } },
+    }))).status).toBe(400)
+    // 3d. kit_checks.acceptance.incomplete:true alongside a passing ambiguity check -> 400
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f3-incomplete-acceptance-passing-amb', {
+      kit_checks: {
+        pass: false,
+        acceptance: { passed: 5, total: 12, incomplete: true },
+        ambiguity: { pass: true, passed: 1, total: 1, checks: [{ id: 'ambiguity:a', ok: true }] },
+      },
+    }))).status).toBe(400)
+    // 3e. kit_checks.acceptance.incomplete:true alongside a failing ambiguity check -> 201 (false)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f3-incomplete-acceptance-failing-amb', {
+      kit_checks: {
+        pass: false,
+        acceptance: { passed: 5, total: 12, incomplete: true },
+        ambiguity: { pass: false, passed: 0, total: 1, failed: 1, checks: [{ id: 'ambiguity:a', ok: false }] },
+      },
+    }))).status).toBe(201)
+
+    // Round 5 Item 4 (P2): strict dedup identity, no task_id-only dedup, require prompted & initiator match.
+    // 4a. Different question_ids (even with same task_id, title & timestamp) MUST NEVER dedup.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f4-diff-qid-same-taskid', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [{
+        at: '2026-12-01T10:01:00.000Z',
+        action: 'answer',
+        kind: 'question',
+        question_id: 'q-1',
+        task_id: 't-shared',
+        asked_by: 'model',
+        prompted: false,
+        about_ambiguity: false,
+        before_building: true,
+        claude_said: 'Same wording?',
+        person_said: 'No.',
+      }],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:00.000Z',
+          kind: 'question',
+          question_id: 'q-2',
+          task_id: 't-shared',
+          title: 'Same wording?',
+          asked_by: 'model',
+          prompted: false,
+          about_ambiguity: false,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+    // 4b. Shared task_id alone does NOT prove identity.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f4-shared-taskid-only', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [{
+        at: '2026-12-01T10:01:00.000Z',
+        action: 'answer',
+        kind: 'question',
+        task_id: 't-shared',
+        asked_by: 'model',
+        prompted: false,
+        about_ambiguity: false,
+        before_building: true,
+        claude_said: 'First question?',
+        person_said: 'No.',
+      }],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:05.000Z',
+          kind: 'question',
+          task_id: 't-shared',
+          title: 'Second question?',
+          asked_by: 'model',
+          prompted: false,
+          about_ambiguity: false,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+    // 4c. Mismatched prompted flag MUST NOT dedup via content/timestamp fallback.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f4-mismatch-prompted', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [{
+        at: '2026-12-01T10:01:00.000Z',
+        action: 'answer',
+        kind: 'question',
+        asked_by: 'model',
+        prompted: false,
+        about_ambiguity: false,
+        before_building: true,
+        claude_said: 'Same question text?',
+        person_said: 'No.',
+      }],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:00.000Z',
+          kind: 'question',
+          title: 'Same question text?',
+          asked_by: 'model',
+          prompted: true,
+          about_ambiguity: false,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+    // 4d. Mismatched initiator (asked_by:"model" vs initiated_by:"workflow") MUST NOT dedup via content/timestamp fallback.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r5-f4-mismatch-initiator', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [{
+        at: '2026-12-01T10:01:00.000Z',
+        action: 'answer',
+        kind: 'question',
+        asked_by: 'model',
+        about_ambiguity: false,
+        before_building: true,
+        claude_said: 'Same question text?',
+        person_said: 'No.',
+      }],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:00.000Z',
+          kind: 'question',
+          title: 'Same question text?',
+          initiated_by: 'workflow',
+          about_ambiguity: false,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+
     const storedRows = await h.db.select().from(benchmarkResults)
     const map = new Map(storedRows.map((r) => [r.runKey, r]))
     expect(map.get('f1-missing-about')?.askedBeforeBuilding).toBeNull()
@@ -1624,6 +1771,16 @@ describe('/v1/bench ingest (B2)', () => {
     expect(r3DedupeEvs[0]).toMatchObject({ kind: 'clarification', askedBy: 'model', detectedBy: 'person_model', beforeBuilding: true })
     const r4DistinctEvs = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, map.get('r4-f7-no-same-sec-dedup')!.id))
     expect(r4DistinctEvs).toHaveLength(2)
+    expect(map.get('r5-f3-incomplete-acceptance-failing-amb')?.ambiguityBehaviourPassed).toBe(false)
+    for (const key of [
+      'r5-f4-diff-qid-same-taskid',
+      'r5-f4-shared-taskid-only',
+      'r5-f4-mismatch-prompted',
+      'r5-f4-mismatch-initiator',
+    ]) {
+      const evs = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, map.get(key)!.id))
+      expect(evs, `${key} must NOT deduplicate distinct events`).toHaveLength(2)
+    }
 
     // Verify compareRuns skips sheet-ops even if a legacy row had askedBeforeBuilding=false.
     await h.db.update(benchmarkResults).set({ askedBeforeBuilding: false }).where(eq(benchmarkResults.id, map.get('r3-f7-sheet-ops')!.id))
