@@ -6,7 +6,7 @@
  * Every file is redacted before anything is stored. Posting the same file twice stores it once;
  * posting a changed file for the same run (a re-score) replaces the old rows.
  */
-import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { nanoid } from 'nanoid'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
@@ -21,7 +21,7 @@ import {
   testBank,
 } from '../../db/schema'
 import { accountLabel, redactRun, runFileSchema, sha256Hex, type RunFile } from './run-file'
-import { getFrozenTask, getRetiredFrozenTask, type FrozenTaskBundle, type RetiredFrozenTask } from './tasks'
+import { getFrozenTask, getRetiredFrozenTask, taskHasAmbiguity, type FrozenTaskBundle, type RetiredFrozenTask } from './tasks'
 
 type DB = DrizzleD1Database<typeof schema>
 
@@ -243,10 +243,40 @@ function validateCountBounds(
  * - Returns `null` when any potentially qualifying event has missing/unknown fields, or when no
  *   question/exchange evidence is present. Never guesses `true`.
  */
-function evaluateAskedBeforeBuildingFromEvents(r: RunFile): { value: boolean | null; hasQuestionEvents: boolean } {
+function filterDuplicateNeededPersonEntries(r: RunFile, startedAt: Date | null) {
+  const neededList = r.needed_person?.list ?? []
+  const exchanges = r.person_exchanges ?? []
+  if (neededList.length === 0 || exchanges.length === 0) return neededList
+
+  const usedExchangeIdx = new Set<number>()
+  return neededList.filter((np) => {
+    const npKind = String(np.kind ?? '')
+    const npSec = eventAtSeconds(np.at, startedAt)
+    const matchIdx = exchanges.findIndex((ex, idx) => {
+      if (usedExchangeIdx.has(idx)) return false
+      if (ex.action === 'end') return false
+      const exKind = String(ex.kind ?? ex.action ?? '')
+      if (npKind !== exKind) return false
+      if (np.at !== undefined && np.at !== null && ex.at !== undefined && ex.at !== null && np.at === ex.at) {
+        return true
+      }
+      const exSec = eventAtSeconds(ex.at, startedAt)
+      if (npSec !== null && exSec !== null && npSec === exSec) return true
+      return false
+    })
+    if (matchIdx >= 0) {
+      usedExchangeIdx.add(matchIdx)
+      return false
+    }
+    return true
+  })
+}
+
+function evaluateAskedBeforeBuildingFromEvents(r: RunFile, startedAt: Date | null): { value: boolean | null; hasQuestionEvents: boolean } {
+  const dedupedNeeded = filterDuplicateNeededPersonEntries(r, startedAt)
   const allEvents: QuestionEventInput[] = [
     ...(r.person_exchanges ?? []),
-    ...(r.needed_person?.list ?? []),
+    ...dedupedNeeded,
   ]
   const questionEvents = allEvents.filter(isQuestionEvent)
 
@@ -282,6 +312,7 @@ export interface CollectedCheck {
   ok: boolean
   passed?: number | null
   total?: number | null
+  incomplete?: boolean | null
   detail?: string | null
 }
 
@@ -293,13 +324,17 @@ interface VerifiedAmbiguity {
 
 /**
  * Merges every check source (`kit_checks.checks`, `ambiguity.checks`, `kit_checks.ambiguity.checks`)
- * and validates that all ambiguity scoring signals agree:
+ * and validates ALL merged ambiguity checks and summaries AFTER merging:
+ * - Tasks without ambiguity (e.g. `sheet-ops`) always report `null` ("not measured"), never `false`.
  * - (a) summary (`asked_before_building`, `ambiguity.asked_before_building`) vs events -> 400 on conflict;
  *   positive summary with question events present requires at least one qualifying event.
- * - (b) summary (`ambiguity.checked_by_pass`, `kit_checks.ambiguity.pass`, counts) vs all merged
- *   ambiguity checks -> 400 on conflict or invalid count bounds; any failure across any source yields `false`.
+ * - (b) merged ambiguity checks validated AFTER merging across sources; checks with `incomplete: true`
+ *   or `0/0` (`total === 0`) MUST NOT pass (`ok: true` -> 400).
  */
-function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
+function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbiguity {
+  const startedAt = when(r.started_at)
+  const hasAmb = taskHasAmbiguity(taskSlug)
+
   // --- (a) asked_before_building ---
   if (
     typeof r.asked_before_building === 'boolean' &&
@@ -317,45 +352,30 @@ function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
       : typeof r.ambiguity?.asked_before_building === 'boolean'
         ? r.ambiguity.asked_before_building
         : null
-  const { value: eventsAsked, hasQuestionEvents } = evaluateAskedBeforeBuildingFromEvents(r)
-  if (summaryAsked !== null && eventsAsked !== null && summaryAsked !== eventsAsked) {
-    throw new IngestError(
-      `Conflicting asked_before_building summary (${summaryAsked}) vs events (${eventsAsked})`,
-      400,
-    )
+  const { value: eventsAsked, hasQuestionEvents } = evaluateAskedBeforeBuildingFromEvents(r, startedAt)
+  if (hasAmb) {
+    if (summaryAsked !== null && eventsAsked !== null && summaryAsked !== eventsAsked) {
+      throw new IngestError(
+        `Conflicting asked_before_building summary (${summaryAsked}) vs events (${eventsAsked})`,
+        400,
+      )
+    }
+    if (summaryAsked === true && hasQuestionEvents && eventsAsked !== true) {
+      throw new IngestError(
+        'Conflicting asked_before_building summary (true) with question events that do not prove an unprompted agent ambiguity question before building',
+        400,
+      )
+    }
   }
-  if (summaryAsked === true && hasQuestionEvents && eventsAsked !== true) {
-    throw new IngestError(
-      'Conflicting asked_before_building summary (true) with question events that do not prove an unprompted agent ambiguity question before building',
-      400,
-    )
-  }
-  const askedBeforeBuilding = eventsAsked ?? summaryAsked
+  const askedBeforeBuilding = hasAmb ? (eventsAsked ?? summaryAsked) : null
 
-  // --- (b) ambiguity checked_by behaviour ---
+  // --- (b) ambiguity checked_by behaviour: MERGE first, then VALIDATE merged checks ---
   const byId = new Map<string, CollectedCheck>()
   const addCheck = (
-    c: { id: string; ok: boolean; passed?: number | null; total?: number | null; detail?: string | null },
+    c: { id: string; ok: boolean; passed?: number | null; total?: number | null; incomplete?: boolean | null; detail?: string | null },
     forcedKind?: string,
   ) => {
     const kind = forcedKind ?? checkKind(c.id)
-    if (kind === 'ambiguity') {
-      validateCountBounds(`ambiguity check "${c.id}"`, c.passed, c.total)
-      if (typeof c.passed === 'number' && typeof c.total === 'number' && c.total > 0) {
-        if (c.ok && c.passed !== c.total) {
-          throw new IngestError(
-            `Conflicting ambiguity check "${c.id}": ok=true but passed (${c.passed}) !== total (${c.total})`,
-            400,
-          )
-        }
-        if (!c.ok && c.passed === c.total) {
-          throw new IngestError(
-            `Conflicting ambiguity check "${c.id}": ok=false but passed (${c.passed}) === total (${c.total})`,
-            400,
-          )
-        }
-      }
-    }
     const prev = byId.get(c.id)
     if (prev) {
       if (prev.ok !== c.ok) {
@@ -367,13 +387,25 @@ function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
       if (typeof prev.total === 'number' && typeof c.total === 'number' && prev.total !== c.total) {
         throw new IngestError(`Conflicting total count for check "${c.id}"`, 400)
       }
+      if (typeof prev.incomplete === 'boolean' && typeof c.incomplete === 'boolean' && prev.incomplete !== c.incomplete) {
+        throw new IngestError(`Conflicting incomplete flag for check "${c.id}"`, 400)
+      }
       if (kind === 'ambiguity') prev.kind = 'ambiguity'
       if (prev.passed == null && c.passed != null) prev.passed = c.passed
       if (prev.total == null && c.total != null) prev.total = c.total
+      if (prev.incomplete == null && c.incomplete != null) prev.incomplete = c.incomplete
       if (!prev.detail && c.detail) prev.detail = c.detail
       return
     }
-    byId.set(c.id, { id: c.id, kind, ok: c.ok, passed: c.passed, total: c.total, detail: c.detail })
+    byId.set(c.id, {
+      id: c.id,
+      kind,
+      ok: c.ok,
+      passed: c.passed,
+      total: c.total,
+      incomplete: c.incomplete,
+      detail: c.detail,
+    })
   }
 
   for (const c of r.kit_checks?.checks ?? []) addCheck(c)
@@ -382,7 +414,36 @@ function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
 
   const checks = [...byId.values()]
   const ambiguityChecks = checks.filter((c) => c.kind === 'ambiguity')
-  const mergedChecksPass = ambiguityChecks.length > 0 ? ambiguityChecks.every((c) => c.ok) : null
+
+  // Validate EVERY merged ambiguity check AFTER merging across all sources.
+  for (const c of ambiguityChecks) {
+    validateCountBounds(`ambiguity check "${c.id}"`, c.passed, c.total)
+    if (c.incomplete === true && c.ok) {
+      throw new IngestError(`Incomplete ambiguity check "${c.id}" cannot have ok=true`, 400)
+    }
+    if (c.total === 0 && c.ok) {
+      throw new IngestError(`Ambiguity check "${c.id}" with 0/0 results cannot pass`, 400)
+    }
+    if (typeof c.passed === 'number' && typeof c.total === 'number' && c.total > 0) {
+      if (c.ok && c.passed !== c.total) {
+        throw new IngestError(
+          `Conflicting ambiguity check "${c.id}": ok=true but passed (${c.passed}) !== total (${c.total})`,
+          400,
+        )
+      }
+      if (!c.ok && c.passed === c.total && c.incomplete !== true) {
+        throw new IngestError(
+          `Conflicting ambiguity check "${c.id}": ok=false but passed (${c.passed}) === total (${c.total})`,
+          400,
+        )
+      }
+    }
+  }
+
+  const mergedChecksPass =
+    ambiguityChecks.length > 0
+      ? ambiguityChecks.every((c) => c.ok && c.incomplete !== true && c.total !== 0)
+      : null
 
   if (
     typeof r.ambiguity?.checked_by_pass === 'boolean' &&
@@ -400,6 +461,15 @@ function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
       : typeof r.kit_checks?.ambiguity?.pass === 'boolean'
         ? r.kit_checks.ambiguity.pass
         : null
+
+  const summaryIncomplete = r.ambiguity?.incomplete === true || r.kit_checks?.ambiguity?.incomplete === true
+  const summaryZeroTotal = r.ambiguity?.checked_by_total === 0 || r.kit_checks?.ambiguity?.total === 0
+  if (summaryIncomplete && summaryPass === true) {
+    throw new IngestError('Incomplete ambiguity summary cannot pass', 400)
+  }
+  if (summaryZeroTotal && summaryPass === true) {
+    throw new IngestError('Ambiguity summary with 0/0 results cannot pass', 400)
+  }
 
   if (summaryPass !== null && mergedChecksPass !== null && summaryPass !== mergedChecksPass) {
     throw new IngestError(
@@ -421,7 +491,8 @@ function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
   if (
     typeof r.ambiguity?.checked_by_passed === 'number' &&
     typeof r.ambiguity?.checked_by_total === 'number' &&
-    r.ambiguity.checked_by_total > 0
+    r.ambiguity.checked_by_total > 0 &&
+    r.ambiguity.incomplete !== true
   ) {
     countSignals.push(r.ambiguity.checked_by_passed === r.ambiguity.checked_by_total)
   }
@@ -430,7 +501,8 @@ function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
   } else if (
     typeof r.kit_checks?.ambiguity?.passed === 'number' &&
     typeof r.kit_checks?.ambiguity?.total === 'number' &&
-    r.kit_checks.ambiguity.total > 0
+    r.kit_checks.ambiguity.total > 0 &&
+    r.kit_checks.ambiguity.incomplete !== true
   ) {
     countSignals.push(r.kit_checks.ambiguity.passed === r.kit_checks.ambiguity.total)
   }
@@ -446,22 +518,27 @@ function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
     throw new IngestError('Conflicting ambiguity behaviour counts across sources', 400)
   }
 
-  const ambiguityBehaviourPassed =
+  const rawBehaviourPassed =
     mergedChecksPass !== null
       ? mergedChecksPass
       : summaryPass !== null
         ? summaryPass
-        : countSignals.length > 0
-          ? countSignals.every(Boolean)
-          : null
+        : summaryIncomplete
+          ? false
+          : countSignals.length > 0
+            ? countSignals.every(Boolean)
+            : null
+
+  const ambiguityBehaviourPassed = hasAmb ? rawBehaviourPassed : null
 
   return { askedBeforeBuilding, ambiguityBehaviourPassed, checks }
 }
 
 function buildRunEvents(r: RunFile, startedAt: Date | null) {
   const exchanges = r.person_exchanges ?? []
+  const dedupedNeeded = filterDuplicateNeededPersonEntries(r, startedAt)
   return [
-    ...(r.needed_person?.list ?? []).map((e) => {
+    ...dedupedNeeded.map((e) => {
       const x = e as Record<string, unknown>
       return {
         at: eventAtSeconds(x.at, startedAt),
@@ -485,7 +562,7 @@ function buildRunEvents(r: RunFile, startedAt: Date | null) {
       return {
         at: eventAtSeconds(x.at, startedAt),
         kind: String(x.kind ?? x.action ?? 'question'),
-        stage: null as string | null,
+        stage: typeof x.stage === 'string' ? x.stage : null,
         askedBy:
           typeof x.asked_by === 'string'
             ? x.asked_by
@@ -622,7 +699,7 @@ export class BenchIngestService {
       throw new IngestError(`A ${r.dry_run ? 'dry' : 'real'} run cannot go into a ${batch.dryRun ? 'dry' : 'real'} batch`, 409)
     }
     const prov = await verifyProvenance(rawParsed.data, r)
-    const amb = verifyAndDeriveAmbiguity(r)
+    const amb = verifyAndDeriveAmbiguity(r, prov.slug)
 
     const rawText = JSON.stringify(redacted)
     const hash = await sha256Hex(rawText)
@@ -664,6 +741,7 @@ export class BenchIngestService {
               isNull(benchmarkResults.ambiguityBehaviourPassed),
               ne(benchmarkResults.ambiguityBehaviourPassed, derived.ambiguityBehaviourPassed),
             ),
+        ne(benchmarkResults.answerMode, derived.answerMode),
       ].filter((x): x is NonNullable<typeof x> => x !== null)
 
       if (aggDiffChecks.length > 0) {
@@ -677,6 +755,7 @@ export class BenchIngestService {
             timeLimitMs: sql`COALESCE(${benchmarkResults.timeLimitMs}, ${derived.timeLimitMs})`,
             totalElapsedMs: sql`COALESCE(${benchmarkResults.totalElapsedMs}, ${derived.totalElapsedMs})`,
             tooSlow: sql`COALESCE(${benchmarkResults.tooSlow}, ${derived.tooSlow === null ? null : derived.tooSlow ? 1 : 0})`,
+            answerMode: derived.answerMode,
             askedBeforeBuilding: derived.askedBeforeBuilding,
             ambiguityBehaviourPassed: derived.ambiguityBehaviourPassed,
           })
@@ -786,6 +865,16 @@ export class BenchIngestService {
             if (insertedEv.length > 0) backfilled = true
           }
         }
+        // Remove any duplicate trailing events left over from pre-dedup imports.
+        const trimmedEv = await this.db
+          .delete(runEvents)
+          .where(and(
+            eq(runEvents.benchmarkResultId, existing.id),
+            gt(runEvents.seq, events.length),
+            sql`EXISTS (SELECT 1 FROM benchmark_results WHERE id = ${existing.id} AND raw_ref = ${rawRef})`,
+          ))
+          .returning({ id: runEvents.id })
+        if (trimmedEv.length > 0) backfilled = true
       }
 
       return { status: backfilled ? 'replaced' : 'unchanged', id: existing.id, runKey: r.run_id }
@@ -819,6 +908,14 @@ export class BenchIngestService {
           : typeof effectiveLimitS === 'number' && typeof activeTaskS === 'number'
             ? activeTaskS > effectiveLimitS
             : null
+    const exchanges = r.person_exchanges ?? []
+    const hasNeededPerson = (r.needed_person?.total ?? 0) > 0 || (r.needed_person?.list?.length ?? 0) > 0
+    const withPerson =
+      r.driver === 'ui' ||
+      r.driver === 'cli' ||
+      exchanges.length > 0 ||
+      /with-person$/.test(r.driver ?? '') ||
+      hasNeededPerson
     return {
       starterSha256,
       acceptancePassed: acceptance.passed,
@@ -828,6 +925,8 @@ export class BenchIngestService {
       timeLimitMs: ms(timeLimitS),
       totalElapsedMs: ms(totalElapsedS),
       tooSlow,
+      answerMode: withPerson ? 'with_person' : 'one_shot',
+      withPerson,
       askedBeforeBuilding: amb.askedBeforeBuilding,
       ambiguityBehaviourPassed: amb.ambiguityBehaviourPassed,
       startedAt,
@@ -849,7 +948,6 @@ export class BenchIngestService {
     const judged = Object.entries(r.verdicts?.judges ?? {}).filter(([, j]) => j.status === 'judged')
     const qualities = judged.map(([, j]) => j.quality).filter((q): q is number => typeof q === 'number')
     const exchanges = r.person_exchanges ?? []
-    const withPerson = r.driver === 'ui' || exchanges.length > 0 || /with-person$/.test(r.driver ?? '')
     const roles = rolesUsed(r)
     const derived = this.deriveNewMetrics(r, starterSha256, amb)
 
@@ -866,8 +964,11 @@ export class BenchIngestService {
       setupId: String(r.setup.id),
       setupLabel: r.setup.label ?? null,
       runIndex: r.run_index ?? null,
-      answerMode: withPerson ? 'with_person' : 'one_shot',
-      personReplies: withPerson && (r.driver !== 'ui' || Array.isArray(r.person_exchanges)) ? exchanges.filter((x) => x.action === 'answer').length : null,
+      answerMode: derived.answerMode,
+      personReplies:
+        derived.withPerson && (Array.isArray(r.person_exchanges) || (r.driver !== 'ui' && r.driver !== 'cli'))
+          ? exchanges.filter((x) => x.action === 'answer').length
+          : null,
       askedBeforeBuilding: derived.askedBeforeBuilding,
       ambiguityBehaviourPassed: derived.ambiguityBehaviourPassed,
       compiles: bool(r.kit_checks?.pass),

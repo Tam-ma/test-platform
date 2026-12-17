@@ -98,4 +98,12 @@ export function getRetiredFrozenTask(task: string, version: string): RetiredFroz
   return retiredByReference.get(`${task}@${version}`) ?? null
 }
 
+const NON_AMBIGUITY_TASKS = new Set(['sheet-ops'])
+
+/** True unless the task is a known non-ambiguity task (such as `sheet-ops`), accepting `slug` or `slug@version`. */
+export function taskHasAmbiguity(taskSlugOrId: string): boolean {
+  const slug = String(taskSlugOrId ?? '').split('@')[0]
+  return !NON_AMBIGUITY_TASKS.has(slug)
+}
+
 export { DECLARED_SUCCESSORS, findCrossTaskReferenceLeaks, unzipEntries } from './leak-check'

@@ -83,6 +83,7 @@ export const runFileSchema = z.looseObject({
           passed: num,
           total: num,
           failed: num,
+          incomplete: bool,
           checks: z.array(checkEntry).optional(),
         })
         .nullable()
@@ -98,6 +99,7 @@ export const runFileSchema = z.looseObject({
       checked_by_pass: bool,
       checked_by_passed: num,
       checked_by_total: num,
+      incomplete: bool,
       checks: z.array(checkEntry).optional(),
     })
     .nullable()

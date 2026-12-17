@@ -33,11 +33,11 @@ export function desktopRecord(src) {
     'too_slow','asked_before_building','orchestrator_done'].filter(k => k in src).map(k => [k,src[k]]))
   if (src.ambiguity && typeof src.ambiguity === 'object') {
     const amb = Object.fromEntries(
-      ['asked_before_building','checked_by_pass','checked_by_passed','checked_by_total']
+      ['asked_before_building','checked_by_pass','checked_by_passed','checked_by_total','incomplete']
         .filter(k => k in src.ambiguity).map(k => [k, src.ambiguity[k]]))
     if (Array.isArray(src.ambiguity.checks)) {
       amb.checks = src.ambiguity.checks.map(c => Object.fromEntries(
-        ['id','ok','detail','passed','total'].filter(k => k in c).map(k => [k, c[k]])))
+        ['id','ok','detail','passed','total','incomplete'].filter(k => k in c).map(k => [k, c[k]])))
     }
     record.ambiguity = amb
   }

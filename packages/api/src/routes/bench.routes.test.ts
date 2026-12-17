@@ -1438,6 +1438,76 @@ describe('/v1/bench ingest (B2)', () => {
       },
     }))).status).toBe(201)
 
+    // Round 3 Finding 6: validate checks AFTER merging ambiguity.checks + kit_checks.ambiguity.checks;
+    // reject incomplete:true or 0/0 as pass.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-merged-split-counts', {
+      ambiguity: { checks: [{ id: 'ambiguity:split', ok: true, passed: 1 }] },
+      kit_checks: { pass: true, ambiguity: { checks: [{ id: 'ambiguity:split', ok: true, total: 2 }] } },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-merged-incomplete-ok', {
+      ambiguity: { checks: [{ id: 'ambiguity:inc', ok: true }] },
+      kit_checks: { pass: true, ambiguity: { checks: [{ id: 'ambiguity:inc', ok: true, incomplete: true }] } },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-zero-zero-ok', {
+      kit_checks: { pass: true, ambiguity: { checks: [{ id: 'ambiguity:zero', ok: true, passed: 0, total: 0 }] } },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-summary-zero-zero-pass', {
+      ambiguity: { checked_by_pass: true, checked_by_passed: 0, checked_by_total: 0 },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-summary-incomplete-pass', {
+      kit_checks: { pass: true, ambiguity: { pass: true, incomplete: true } },
+    }))).status).toBe(400)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-incomplete-fail', {
+      kit_checks: { pass: false, ambiguity: { pass: false, incomplete: true, checks: [{ id: 'ambiguity:inc-f', ok: false, incomplete: true }] } },
+    }))).status).toBe(201)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f6-zero-zero-unmeasured', {
+      ambiguity: { checked_by_passed: 0, checked_by_total: 0 },
+    }))).status).toBe(201)
+
+    // Round 3 Finding 7: non-ambiguity task (sheet-ops) reports null ("not measured"), never false,
+    // and compareRuns skips unmeasured runs (even if a legacy DB row has false).
+    const sheetOps = FROZEN_TASKS.find((t) => t.task === 'sheet-ops')!
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f7-sheet-ops', {
+      task_version: sheetOps.version,
+      starter_sha256: sheetOps.sha256,
+      task: { id: 'sheet-ops', slug: 'sheet-ops', version: sheetOps.version, starter_sha256: sheetOps.sha256, title: 'Sheet ops', request: sheetOps.ticket },
+      person_exchanges: [{ action: 'end', says_done: true }],
+    }))).status).toBe(201)
+
+    // Round 3 Finding 8a: driver:"cli" with a person interaction is stored as with_person, NOT one_shot.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f8-cli-with-person', {
+      driver: 'cli',
+      needed_person: {
+        total: 1,
+        list: [{ n: 1, at: '2026-12-01T10:01:00.000Z', kind: 'clarification', asked_by: 'orchestrator', about_ambiguity: true, before_building: true }],
+      },
+    }))).status).toBe(201)
+
+    // Round 3 Finding 8b: duplicate Claude Code exchange in BOTH person_exchanges and needed_person.list is deduplicated to 1 run_event.
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, mkRun('r3-f8-dedupe-claude', {
+      driver: 'claude-code-with-person',
+      person_exchanges: [{
+        at: '2026-12-01T10:01:00.000Z',
+        action: 'answer',
+        kind: 'clarification',
+        asked_by: 'model',
+        about_ambiguity: true,
+        before_building: true,
+        claude_said: 'Which way does the rate go?',
+        person_said: 'USD per unit.',
+      }],
+      needed_person: {
+        total: 1,
+        list: [{
+          at: '2026-12-01T10:01:00.000Z',
+          kind: 'clarification',
+          asked_by: 'model',
+          about_ambiguity: true,
+          before_building: true,
+        }],
+      },
+    }))).status).toBe(201)
+
     const storedRows = await h.db.select().from(benchmarkResults)
     const map = new Map(storedRows.map((r) => [r.runKey, r]))
     expect(map.get('f1-missing-about')?.askedBeforeBuilding).toBeNull()
@@ -1453,6 +1523,29 @@ describe('/v1/bench ingest (B2)', () => {
     ])
     expect(map.get('f7-ui-needed-person')?.askedBeforeBuilding).toBe(true)
     expect(map.get('r2-f7-needed-person-action-end')?.askedBeforeBuilding).toBeNull()
+    expect(map.get('r3-f6-incomplete-fail')?.ambiguityBehaviourPassed).toBe(false)
+    expect(map.get('r3-f6-zero-zero-unmeasured')?.ambiguityBehaviourPassed).toBeNull()
+    expect(map.get('r3-f7-sheet-ops')?.askedBeforeBuilding).toBeNull()
+    expect(map.get('r3-f7-sheet-ops')?.ambiguityBehaviourPassed).toBeNull()
+    expect(map.get('r3-f8-cli-with-person')?.answerMode).toBe('with_person')
+    expect(map.get('r3-f8-cli-with-person')?.askedBeforeBuilding).toBe(true)
+    const r3DedupeEvs = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, map.get('r3-f8-dedupe-claude')!.id))
+    expect(r3DedupeEvs).toHaveLength(1)
+    expect(r3DedupeEvs[0]).toMatchObject({ kind: 'clarification', askedBy: 'model', detectedBy: 'person_model', beforeBuilding: true })
+
+    // Verify compareRuns skips sheet-ops even if a legacy row had askedBeforeBuilding=false.
+    await h.db.update(benchmarkResults).set({ askedBeforeBuilding: false }).where(eq(benchmarkResults.id, map.get('r3-f7-sheet-ops')!.id))
+    const cmpRes = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/comparison`)
+    expect(cmpRes.status).toBe(200)
+    const cmpRows = ((await cmpRes.json()) as { data: Array<Record<string, unknown>> }).data
+    const sheetCmp = cmpRows.find((row) => String(row.task).startsWith('sheet-ops@'))
+    expect(sheetCmp).toMatchObject({
+      askedBeforeBuilding: 0,
+      measuredAskedBeforeBuilding: 0,
+      ambiguityBehaviourPassed: 0,
+      measuredAmbiguityBehaviour: 0,
+    })
+
     const f7Ev = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, map.get('f7-ui-needed-person')!.id))
     expect(f7Ev).toEqual([expect.objectContaining({
       kind: 'clarification',
