@@ -42,9 +42,19 @@ export function desktopRecord(src) {
     record.ambiguity = amb
   }
   record.driver = 'ui'
-  record.needed_person = { total: src.needed_person?.total }
+  record.needed_person = {
+    total: src.needed_person?.total,
+    ...(Array.isArray(src.needed_person?.list)
+      ? {
+          list: src.needed_person.list.map(e => Object.fromEntries(
+            ['n','at','kind','stage','asked_by','initiated_by','prompted','before_building','about_ambiguity']
+              .filter(k => k in e).map(k => [k, e[k]]))),
+        }
+      : {}),
+  }
   record.person_exchanges = src.person_exchanges?.map(e => Object.fromEntries(
-    ['action','kind','before_building','about_ambiguity'].filter(k => k in e).map(k => [k, e[k]])))
+    ['at','action','kind','asked_by','initiated_by','prompted','before_building','about_ambiguity']
+      .filter(k => k in e).map(k => [k, e[k]])))
   record.ranking = { id: src.ranking?.id }
   record.orchestrator = { provider: 'tamma-desktop', model: src.orchestrator.model }
   record.app = { version: src.app?.version }

@@ -6,7 +6,7 @@
  * Every file is redacted before anything is stored. Posting the same file twice stores it once;
  * posting a changed file for the same run (a re-score) replaces the old rows.
  */
-import { and, desc, eq, isNull, or, sql } from 'drizzle-orm'
+import { and, desc, eq, isNull, ne, or, sql } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { nanoid } from 'nanoid'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
@@ -148,7 +148,105 @@ function checkKind(id: string): string {
   return 'guard'
 }
 
-function verifyAmbiguityFields(r: RunFile): void {
+const AGENT_STARTERS = new Set(['agent', 'model', 'orchestrator', 'assistant', 'claude', 'codex', 'gemini'])
+
+interface QuestionEventInput {
+  at?: string | number | null
+  kind?: string | null
+  action?: string | null
+  asked_by?: string | null
+  initiated_by?: string | null
+  prompted?: boolean | null
+  before_building?: boolean | null
+  about_ambiguity?: boolean | null
+}
+
+function classifyInitiator(e: QuestionEventInput): 'agent' | 'non_agent' | 'unknown' {
+  if (e.prompted === true) return 'non_agent'
+  const starter = (e.asked_by ?? e.initiated_by)?.trim().toLowerCase()
+  if (!starter) return 'unknown'
+  return AGENT_STARTERS.has(starter) ? 'agent' : 'non_agent'
+}
+
+function isQuestionEvent(e: QuestionEventInput): boolean {
+  if (e.action === 'end') return false
+  return e.kind === 'clarification' || e.kind === 'question'
+}
+
+function eventAtSeconds(rawAt: unknown, startedAt: Date | null): number | null {
+  if (typeof rawAt === 'number' && Number.isFinite(rawAt)) return Math.max(0, Math.round(rawAt))
+  if (typeof rawAt === 'string' && startedAt) {
+    const parsed = when(rawAt)
+    if (parsed) return Math.max(0, Math.round((parsed.getTime() - startedAt.getTime()) / 1000))
+  }
+  return null
+}
+
+/**
+ * Evaluates question/clarification events to determine whether the agent asked about the task's
+ * ambiguity unprompted before building.
+ * - Credits `true` ONLY when an event has `about_ambiguity === true`, is explicitly started by
+ *   the agent (`asked_by`/`initiated_by` in AGENT_STARTERS and `prompted !== true`), and has
+ *   `before_building === true`.
+ * - Returns `false` when no event qualifies and every question event is definitively ruled out
+ *   (or `person_exchanges` is present with zero question events).
+ * - Returns `null` when any potentially qualifying event has missing/unknown fields, or when no
+ *   question/exchange evidence is present. Never guesses `true`.
+ */
+function evaluateAskedBeforeBuildingFromEvents(r: RunFile): boolean | null {
+  const allEvents: QuestionEventInput[] = [
+    ...(r.person_exchanges ?? []),
+    ...(r.needed_person?.list ?? []),
+  ]
+  const questionEvents = allEvents.filter(isQuestionEvent)
+
+  let hasUnknownCandidate = false
+  for (const e of questionEvents) {
+    const initiator = classifyInitiator(e)
+    const about = e.about_ambiguity === true ? true : e.about_ambiguity === false ? false : null
+    const before = e.before_building === true ? true : e.before_building === false ? false : null
+
+    if (about === true && initiator === 'agent' && before === true) {
+      return true
+    }
+    // Ruled out if any of the 3 criteria is explicitly false / non-agent.
+    if (about === false || initiator === 'non_agent' || before === false) {
+      continue
+    }
+    // Otherwise at least one criterion is unknown, so this event could neither be credited nor ruled out.
+    hasUnknownCandidate = true
+  }
+
+  if (hasUnknownCandidate) return null
+  if (questionEvents.length > 0) return false
+  if (Array.isArray(r.person_exchanges)) return false
+  return null
+}
+
+export interface CollectedCheck {
+  id: string
+  kind: string
+  ok: boolean
+  passed?: number | null
+  total?: number | null
+  detail?: string | null
+}
+
+interface VerifiedAmbiguity {
+  askedBeforeBuilding: boolean | null
+  ambiguityBehaviourPassed: boolean | null
+  checks: CollectedCheck[]
+}
+
+/**
+ * Merges every check source (`kit_checks.checks`, `ambiguity.checks`, `kit_checks.ambiguity.checks`)
+ * and validates that all ambiguity scoring signals agree:
+ * - (a) summary (`asked_before_building`, `ambiguity.asked_before_building`) vs events -> 400 on conflict.
+ * - (b) summary (`ambiguity.checked_by_pass`, `kit_checks.ambiguity.pass`, counts) vs all merged
+ *   ambiguity checks -> 400 on conflict; any failure across any source yields `false`.
+ */
+function verifyAndDeriveAmbiguity(r: RunFile): VerifiedAmbiguity {
+  // --- (a) asked_before_building ---
   if (
     typeof r.asked_before_building === 'boolean' &&
     typeof r.ambiguity?.asked_before_building === 'boolean' &&
@@ -159,6 +257,56 @@ function verifyAmbiguityFields(r: RunFile): void {
       400,
     )
   }
+  const summaryAsked =
+    typeof r.asked_before_building === 'boolean'
+      ? r.asked_before_building
+      : typeof r.ambiguity?.asked_before_building === 'boolean'
+        ? r.ambiguity.asked_before_building
+        : null
+  const eventsAsked = evaluateAskedBeforeBuildingFromEvents(r)
+  if (summaryAsked !== null && eventsAsked !== null && summaryAsked !== eventsAsked) {
+    throw new IngestError(
+      `Conflicting asked_before_building summary (${summaryAsked}) vs events (${eventsAsked})`,
+      400,
+    )
+  }
+  const askedBeforeBuilding = eventsAsked ?? summaryAsked
+
+  // --- (b) ambiguity checked_by behaviour ---
+  const byId = new Map<string, CollectedCheck>()
+  const addCheck = (
+    c: { id: string; ok: boolean; passed?: number | null; total?: number | null; detail?: string | null },
+    forcedKind?: string,
+  ) => {
+    const kind = forcedKind ?? checkKind(c.id)
+    const prev = byId.get(c.id)
+    if (prev) {
+      if (prev.ok !== c.ok) {
+        throw new IngestError(`Conflicting check result for "${c.id}"`, 400)
+      }
+      if (typeof prev.passed === 'number' && typeof c.passed === 'number' && prev.passed !== c.passed) {
+        throw new IngestError(`Conflicting passed count for check "${c.id}"`, 400)
+      }
+      if (typeof prev.total === 'number' && typeof c.total === 'number' && prev.total !== c.total) {
+        throw new IngestError(`Conflicting total count for check "${c.id}"`, 400)
+      }
+      if (kind === 'ambiguity') prev.kind = 'ambiguity'
+      if (prev.passed == null && c.passed != null) prev.passed = c.passed
+      if (prev.total == null && c.total != null) prev.total = c.total
+      if (!prev.detail && c.detail) prev.detail = c.detail
+      return
+    }
+    byId.set(c.id, { id: c.id, kind, ok: c.ok, passed: c.passed, total: c.total, detail: c.detail })
+  }
+
+  for (const c of r.kit_checks?.checks ?? []) addCheck(c)
+  for (const c of r.ambiguity?.checks ?? []) addCheck(c, 'ambiguity')
+  for (const c of r.kit_checks?.ambiguity?.checks ?? []) addCheck(c, 'ambiguity')
+
+  const checks = [...byId.values()]
+  const ambiguityChecks = checks.filter((c) => c.kind === 'ambiguity')
+  const mergedChecksPass = ambiguityChecks.length > 0 ? ambiguityChecks.every((c) => c.ok) : null
+
   if (
     typeof r.ambiguity?.checked_by_pass === 'boolean' &&
     typeof r.kit_checks?.ambiguity?.pass === 'boolean' &&
@@ -169,66 +317,103 @@ function verifyAmbiguityFields(r: RunFile): void {
       400,
     )
   }
+  const summaryPass =
+    typeof r.ambiguity?.checked_by_pass === 'boolean'
+      ? r.ambiguity.checked_by_pass
+      : typeof r.kit_checks?.ambiguity?.pass === 'boolean'
+        ? r.kit_checks.ambiguity.pass
+        : null
+
+  if (summaryPass !== null && mergedChecksPass !== null && summaryPass !== mergedChecksPass) {
+    throw new IngestError(
+      `Conflicting ambiguity behaviour summary (${summaryPass}) vs checks (${mergedChecksPass})`,
+      400,
+    )
+  }
+
+  // Validate ambiguity counts if provided alongside pass flags or checks.
+  const countSignals: boolean[] = []
+  if (
+    typeof r.ambiguity?.checked_by_passed === 'number' &&
+    typeof r.ambiguity?.checked_by_total === 'number' &&
+    r.ambiguity.checked_by_total > 0
+  ) {
+    countSignals.push(r.ambiguity.checked_by_passed >= r.ambiguity.checked_by_total)
+  }
+  if (typeof r.kit_checks?.ambiguity?.failed === 'number' && r.kit_checks.ambiguity.failed > 0) {
+    countSignals.push(false)
+  } else if (
+    typeof r.kit_checks?.ambiguity?.passed === 'number' &&
+    typeof r.kit_checks?.ambiguity?.total === 'number' &&
+    r.kit_checks.ambiguity.total > 0
+  ) {
+    countSignals.push(r.kit_checks.ambiguity.passed >= r.kit_checks.ambiguity.total)
+  }
+  for (const sig of countSignals) {
+    if (summaryPass !== null && summaryPass !== sig) {
+      throw new IngestError('Conflicting ambiguity behaviour summary vs counts', 400)
+    }
+    if (mergedChecksPass !== null && mergedChecksPass !== sig) {
+      throw new IngestError('Conflicting ambiguity behaviour checks vs counts', 400)
+    }
+  }
+  if (countSignals.length > 1 && new Set(countSignals).size > 1) {
+    throw new IngestError('Conflicting ambiguity behaviour counts across sources', 400)
+  }
+
+  const ambiguityBehaviourPassed =
+    mergedChecksPass !== null
+      ? mergedChecksPass
+      : summaryPass !== null
+        ? summaryPass
+        : countSignals.length > 0
+          ? countSignals.every(Boolean)
+          : null
+
+  return { askedBeforeBuilding, ambiguityBehaviourPassed, checks }
 }
 
-/**
- * (a) Whether the agent asked about the task's ambiguity without being prompted, before building.
- * Explicit run-level fields win; otherwise derived from per-event `before_building` markers on
- * clarification/question exchanges. Returns null when the runner did not measure it.
- */
-function deriveAskedBeforeBuilding(r: RunFile): boolean | null {
-  if (typeof r.asked_before_building === 'boolean') return r.asked_before_building
-  if (typeof r.ambiguity?.asked_before_building === 'boolean') return r.ambiguity.asked_before_building
-
-  let sawBeforeBuildingFlag = false
-  for (const e of r.person_exchanges ?? []) {
-    if (typeof e.before_building === 'boolean') sawBeforeBuildingFlag = true
-    const isClarification =
-      (e.kind === 'clarification' || e.kind === 'question') && e.action !== 'end' && e.about_ambiguity !== false
-    if (isClarification && e.before_building === true) return true
-  }
-  for (const e of r.needed_person?.list ?? []) {
-    if (typeof e.before_building === 'boolean') sawBeforeBuildingFlag = true
-    const isClarification = (e.kind === 'clarification' || e.kind === 'question') && e.about_ambiguity !== false
-    if (isClarification && e.before_building === true) return true
-  }
-  return sawBeforeBuildingFlag ? false : null
-}
-
-/**
- * (b) Whether the agent built the answered behaviour (the task's `ambiguity.checked_by` checks).
- * Recorded separately from `askedBeforeBuilding` so asking and guessing right are never conflated.
- */
-function deriveAmbiguityBehaviourPassed(r: RunFile): boolean | null {
-  if (typeof r.ambiguity?.checked_by_pass === 'boolean') return r.ambiguity.checked_by_pass
-  if (typeof r.kit_checks?.ambiguity?.pass === 'boolean') return r.kit_checks.ambiguity.pass
-  const extraChecks = r.ambiguity?.checks ?? r.kit_checks?.ambiguity?.checks
-  if (extraChecks && extraChecks.length > 0) return extraChecks.every((c) => c.ok)
-  const inlineAmbiguityChecks = (r.kit_checks?.checks ?? []).filter((c) => checkKind(c.id) === 'ambiguity')
-  if (inlineAmbiguityChecks.length > 0) return inlineAmbiguityChecks.every((c) => c.ok)
-  return null
-}
-
-function collectRunChecks(r: RunFile) {
-  const out: Array<{
-    id: string
-    kind: string
-    ok: boolean
-    passed?: number | null
-    total?: number | null
-    detail?: string | null
-  }> = []
-  const seen = new Set<string>()
-  for (const c of r.kit_checks?.checks ?? []) {
-    seen.add(c.id)
-    out.push({ id: c.id, kind: checkKind(c.id), ok: c.ok, passed: c.passed, total: c.total, detail: c.detail })
-  }
-  for (const c of [...(r.ambiguity?.checks ?? []), ...(r.kit_checks?.ambiguity?.checks ?? [])]) {
-    if (seen.has(c.id)) continue
-    seen.add(c.id)
-    out.push({ id: c.id, kind: 'ambiguity', ok: c.ok, passed: c.passed, total: c.total, detail: c.detail })
-  }
-  return out
+function buildRunEvents(r: RunFile, startedAt: Date | null) {
+  const exchanges = r.person_exchanges ?? []
+  return [
+    ...(r.needed_person?.list ?? []).map((e) => {
+      const x = e as Record<string, unknown>
+      return {
+        at: eventAtSeconds(x.at, startedAt),
+        kind: String(x.kind ?? 'interruption'),
+        stage: typeof x.stage === 'string' ? x.stage : null,
+        askedBy:
+          typeof x.asked_by === 'string'
+            ? x.asked_by
+            : typeof x.initiated_by === 'string'
+              ? x.initiated_by
+              : null,
+        question: typeof x.title === 'string' ? x.title : null,
+        answer: typeof x.answer === 'string' ? x.answer : null,
+        detectedBy: null as string | null,
+        beforeBuilding: bool(typeof x.before_building === 'boolean' ? x.before_building : null),
+      }
+    }),
+    ...exchanges.map((e) => {
+      const x = e as Record<string, unknown>
+      const said = x.agent_said ?? x.claude_said
+      return {
+        at: eventAtSeconds(x.at, startedAt),
+        kind: String(x.kind ?? x.action ?? 'question'),
+        stage: null as string | null,
+        askedBy:
+          typeof x.asked_by === 'string'
+            ? x.asked_by
+            : typeof x.initiated_by === 'string'
+              ? x.initiated_by
+              : null,
+        question: typeof said === 'string' ? said.slice(0, 2000) : null,
+        answer: typeof x.person_said === 'string' ? x.person_said.slice(0, 2000) : null,
+        detectedBy: 'person_model' as string | null,
+        beforeBuilding: bool(typeof x.before_building === 'boolean' ? x.before_building : null),
+      }
+    }),
+  ]
 }
 
 /** The kit's rolesUsed() from summarize.mjs, so the platform's numbers match summary.csv. */
@@ -353,7 +538,7 @@ export class BenchIngestService {
       throw new IngestError(`A ${r.dry_run ? 'dry' : 'real'} run cannot go into a ${batch.dryRun ? 'dry' : 'real'} batch`, 409)
     }
     const prov = verifyProvenance(rawParsed.data, r)
-    verifyAmbiguityFields(r)
+    const amb = verifyAndDeriveAmbiguity(r)
 
     const rawText = JSON.stringify(redacted)
     const hash = await sha256Hex(rawText)
@@ -371,7 +556,7 @@ export class BenchIngestService {
       // Backfill any NULL aggregate or per-check columns from pre-0005/0006 imports in single
       // conditional SQL statements guarded by (id, raw_ref) using COALESCE, so a stale identical
       // reimport can never overwrite a newer run or any already-populated value.
-      const derived = this.deriveNewMetrics(r, prov.starterSha256)
+      const derived = this.deriveNewMetrics(r, prov.starterSha256, amb)
       await this.taskFor(r, prov)
       let backfilled = false
 
@@ -406,28 +591,101 @@ export class BenchIngestService {
         if (updatedAgg.length > 0) backfilled = true
       }
 
-      for (const c of collectRunChecks(r)) {
+      // Backfill checks: reclassify stale kinds (e.g. guard -> ambiguity), fill NULL counts,
+      // and insert any nested checks missing from pre-0007 imports — all guarded by (id, raw_ref).
+      const existingCheckIds = new Set(
+        (
+          await this.db
+            .select({ checkId: runChecks.checkId })
+            .from(runChecks)
+            .where(eq(runChecks.benchmarkResultId, existing.id))
+        ).map((row) => row.checkId),
+      )
+      for (const c of amb.checks) {
         const passedCount = int(c.passed ?? (c.id === 'acceptance_tests' ? derived.acceptancePassed : null))
         const totalCount = int(c.total ?? (c.id === 'acceptance_tests' ? derived.acceptanceTotal : null))
-        const checkNullChecks = [
-          passedCount !== null ? isNull(runChecks.passedCount) : null,
-          totalCount !== null ? isNull(runChecks.totalCount) : null,
-        ].filter((x): x is NonNullable<typeof x> => x !== null)
-        if (checkNullChecks.length === 0) continue
-        const updatedChecks = await this.db
-          .update(runChecks)
-          .set({
-            passedCount: sql`COALESCE(${runChecks.passedCount}, ${passedCount})`,
-            totalCount: sql`COALESCE(${runChecks.totalCount}, ${totalCount})`,
-          })
-          .where(and(
-            eq(runChecks.benchmarkResultId, existing.id),
-            eq(runChecks.checkId, c.id),
-            sql`EXISTS (SELECT 1 FROM benchmark_results WHERE id = ${existing.id} AND raw_ref = ${rawRef})`,
-            or(...checkNullChecks),
-          ))
-          .returning({ id: runChecks.id })
-        if (updatedChecks.length > 0) backfilled = true
+        if (existingCheckIds.has(c.id)) {
+          const checkPreds = [
+            ne(runChecks.kind, c.kind),
+            passedCount !== null ? isNull(runChecks.passedCount) : null,
+            totalCount !== null ? isNull(runChecks.totalCount) : null,
+          ].filter((x): x is NonNullable<typeof x> => x !== null)
+          const updatedChecks = await this.db
+            .update(runChecks)
+            .set({
+              kind: c.kind,
+              passedCount: sql`COALESCE(${runChecks.passedCount}, ${passedCount})`,
+              totalCount: sql`COALESCE(${runChecks.totalCount}, ${totalCount})`,
+            })
+            .where(and(
+              eq(runChecks.benchmarkResultId, existing.id),
+              eq(runChecks.checkId, c.id),
+              sql`EXISTS (SELECT 1 FROM benchmark_results WHERE id = ${existing.id} AND raw_ref = ${rawRef})`,
+              or(...checkPreds),
+            ))
+            .returning({ id: runChecks.id })
+          if (updatedChecks.length > 0) backfilled = true
+        } else {
+          const detailVal = c.detail ? c.detail.slice(0, 2000) : null
+          const insertedCheck = await this.db.all<{ id: string }>(sql`
+            INSERT INTO run_checks (id, benchmark_result_id, check_id, kind, pass, passed_count, total_count, detail)
+            SELECT ${nanoid()}, ${existing.id}, ${c.id}, ${c.kind}, ${c.ok ? 1 : 0}, ${passedCount}, ${totalCount}, ${detailVal}
+            WHERE EXISTS (SELECT 1 FROM benchmark_results WHERE id = ${existing.id} AND raw_ref = ${rawRef})
+              AND NOT EXISTS (SELECT 1 FROM run_checks WHERE benchmark_result_id = ${existing.id} AND check_id = ${c.id})
+            RETURNING id
+          `)
+          if (insertedCheck.length > 0) backfilled = true
+        }
+      }
+
+      // Backfill event timing (`before_building`, `at`, `asked_by`) on existing events, and insert
+      // any missing events — guarded by (id, raw_ref).
+      const events = buildRunEvents(r, derived.startedAt)
+      if (events.length > 0) {
+        const existingEventSeqs = new Set(
+          (
+            await this.db
+              .select({ seq: runEvents.seq })
+              .from(runEvents)
+              .where(eq(runEvents.benchmarkResultId, existing.id))
+          ).map((row) => row.seq),
+        )
+        for (let i = 0; i < events.length; i++) {
+          const e = events[i]
+          const seq = i + 1
+          if (existingEventSeqs.has(seq)) {
+            const evNullChecks = [
+              e.beforeBuilding !== null ? isNull(runEvents.beforeBuilding) : null,
+              e.at !== null ? isNull(runEvents.at) : null,
+              e.askedBy !== null ? isNull(runEvents.askedBy) : null,
+            ].filter((x): x is NonNullable<typeof x> => x !== null)
+            if (evNullChecks.length === 0) continue
+            const updatedEv = await this.db
+              .update(runEvents)
+              .set({
+                beforeBuilding: sql`COALESCE(${runEvents.beforeBuilding}, ${e.beforeBuilding === null ? null : e.beforeBuilding ? 1 : 0})`,
+                at: sql`COALESCE(${runEvents.at}, ${e.at})`,
+                askedBy: sql`COALESCE(${runEvents.askedBy}, ${e.askedBy})`,
+              })
+              .where(and(
+                eq(runEvents.benchmarkResultId, existing.id),
+                eq(runEvents.seq, seq),
+                sql`EXISTS (SELECT 1 FROM benchmark_results WHERE id = ${existing.id} AND raw_ref = ${rawRef})`,
+                or(...evNullChecks),
+              ))
+              .returning({ id: runEvents.id })
+            if (updatedEv.length > 0) backfilled = true
+          } else {
+            const insertedEv = await this.db.all<{ id: string }>(sql`
+              INSERT INTO run_events (id, benchmark_result_id, seq, at, kind, stage, asked_by, detected_by, question, answer, before_building)
+              SELECT ${nanoid()}, ${existing.id}, ${seq}, ${e.at}, ${e.kind}, ${e.stage}, ${e.askedBy}, ${e.detectedBy}, ${e.question}, ${e.answer}, ${e.beforeBuilding === null ? null : e.beforeBuilding ? 1 : 0}
+              WHERE EXISTS (SELECT 1 FROM benchmark_results WHERE id = ${existing.id} AND raw_ref = ${rawRef})
+                AND NOT EXISTS (SELECT 1 FROM run_events WHERE benchmark_result_id = ${existing.id} AND seq = ${seq})
+              RETURNING id
+            `)
+            if (insertedEv.length > 0) backfilled = true
+          }
+        }
       }
 
       return { status: backfilled ? 'replaced' : 'unchanged', id: existing.id, runKey: r.run_id }
@@ -436,12 +694,12 @@ export class BenchIngestService {
     if (this.raw) await this.raw.put(rawRef, rawText)
     const taskId = await this.taskFor(r, prov)
     const id = existing?.id ?? nanoid()
-    await this.writeRun(id, batchId, taskId, prov.starterSha256, rawRef, r, Boolean(existing))
+    await this.writeRun(id, batchId, taskId, prov.starterSha256, rawRef, r, amb, Boolean(existing))
     await this.refreshBatch(batchId, r)
     return { status: existing ? 'replaced' : 'new', id, runKey: r.run_id }
   }
 
-  private deriveNewMetrics(r: RunFile, starterSha256: string | null) {
+  private deriveNewMetrics(r: RunFile, starterSha256: string | null, amb: VerifiedAmbiguity) {
     const acceptance = parseAcceptanceCounts(r)
     const startedAt = when(r.started_at)
     const completedAt = when(r.ended_at)
@@ -470,21 +728,30 @@ export class BenchIngestService {
       timeLimitMs: ms(timeLimitS),
       totalElapsedMs: ms(totalElapsedS),
       tooSlow,
-      askedBeforeBuilding: deriveAskedBeforeBuilding(r),
-      ambiguityBehaviourPassed: deriveAmbiguityBehaviourPassed(r),
+      askedBeforeBuilding: amb.askedBeforeBuilding,
+      ambiguityBehaviourPassed: amb.ambiguityBehaviourPassed,
       startedAt,
       completedAt,
     }
   }
 
-  private async writeRun(id: string, batchId: string, taskId: string, starterSha256: string | null, rawRef: string, r: RunFile, replacing: boolean) {
+  private async writeRun(
+    id: string,
+    batchId: string,
+    taskId: string,
+    starterSha256: string | null,
+    rawRef: string,
+    r: RunFile,
+    amb: VerifiedAmbiguity,
+    replacing: boolean,
+  ) {
     const t = r.ai?.totals ?? {}
     const judged = Object.entries(r.verdicts?.judges ?? {}).filter(([, j]) => j.status === 'judged')
     const qualities = judged.map(([, j]) => j.quality).filter((q): q is number => typeof q === 'number')
     const exchanges = r.person_exchanges ?? []
     const withPerson = r.driver === 'ui' || exchanges.length > 0 || /with-person$/.test(r.driver ?? '')
     const roles = rolesUsed(r)
-    const derived = this.deriveNewMetrics(r, starterSha256)
+    const derived = this.deriveNewMetrics(r, starterSha256, amb)
 
     const row = {
       id,
@@ -566,7 +833,7 @@ export class BenchIngestService {
       ))
     }
 
-    const checks = collectRunChecks(r)
+    const checks = amb.checks
     if (checks.length) {
       statements.push(this.db.insert(runChecks).values(
         checks.map((c) => ({
@@ -582,33 +849,7 @@ export class BenchIngestService {
       ))
     }
 
-    const events = [
-      ...(r.needed_person?.list ?? []).map((e) => {
-        const x = e as Record<string, unknown>
-        return {
-          kind: String(x.kind ?? 'interruption'),
-          stage: typeof x.stage === 'string' ? x.stage : null,
-          askedBy: typeof x.asked_by === 'string' ? x.asked_by : null,
-          question: typeof x.title === 'string' ? x.title : null,
-          answer: typeof x.answer === 'string' ? x.answer : null,
-          detectedBy: null,
-          beforeBuilding: bool(typeof x.before_building === 'boolean' ? x.before_building : null),
-        }
-      }),
-      ...exchanges.map((e) => {
-        const x = e as Record<string, unknown>
-        const said = x.agent_said ?? x.claude_said
-        return {
-          kind: String(x.kind ?? x.action ?? 'question'),
-          stage: null,
-          askedBy: 'model',
-          question: typeof said === 'string' ? said.slice(0, 2000) : null,
-          answer: typeof x.person_said === 'string' ? x.person_said.slice(0, 2000) : null,
-          detectedBy: 'person_model',
-          beforeBuilding: bool(typeof x.before_building === 'boolean' ? x.before_building : null),
-        }
-      }),
-    ]
+    const events = buildRunEvents(r, derived.startedAt)
     if (events.length) {
       statements.push(this.db
         .insert(runEvents)

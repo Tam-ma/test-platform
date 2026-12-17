@@ -156,13 +156,35 @@ export const runFileSchema = z.looseObject({
     .looseObject({
       total: num,
       list: z
-        .array(z.looseObject({ kind: z.string().optional(), before_building: bool, about_ambiguity: bool }))
+        .array(
+          z.looseObject({
+            at: z.union([z.string(), z.number()]).nullable().optional(),
+            kind: z.string().optional(),
+            stage: str,
+            asked_by: str,
+            initiated_by: str,
+            prompted: bool,
+            before_building: bool,
+            about_ambiguity: bool,
+          }),
+        )
         .optional(),
     })
     .nullable()
     .optional(),
   person_exchanges: z
-    .array(z.looseObject({ action: str, kind: str, before_building: bool, about_ambiguity: bool }))
+    .array(
+      z.looseObject({
+        at: z.union([z.string(), z.number()]).nullable().optional(),
+        action: str,
+        kind: str,
+        asked_by: str,
+        initiated_by: str,
+        prompted: bool,
+        before_building: bool,
+        about_ambiguity: bool,
+      }),
+    )
     .optional(),
   diff: z.looseObject({ files_changed: num, lines_added: num, lines_removed: num }).nullable().optional(),
   failures: z.array(z.looseObject({ stage: str, reason: str })).optional(),

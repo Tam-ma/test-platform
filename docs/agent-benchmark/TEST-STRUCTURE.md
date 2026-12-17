@@ -69,15 +69,20 @@ number:
 1. **Asked unprompted before building (`asked_before_building` → `benchmarkResults.askedBeforeBuilding`)**:
    whether the agent discovered the ambiguity on its own and asked before building. In
    `tamma-benchmark-run/2` this is recorded via top-level `asked_before_building` or
-   `ambiguity.asked_before_building`, or derived from `before_building: true` on a clarification /
-   question entry in `person_exchanges` or `needed_person.list` (also stored per event in
-   `runEvents.beforeBuilding`). When a runner did not measure it, it stays `null` (unknown).
+   `ambiguity.asked_before_building`, and/or per-event markers on `person_exchanges` /
+   `needed_person.list` (`about_ambiguity: true`, agent-started `asked_by` / `initiated_by` such as
+   `model` / `agent` / `orchestrator` with `prompted !== true`, and `before_building: true`; also
+   stored per event in `runEvents.beforeBuilding`, `runEvents.askedBy`, and `runEvents.at`).
+   Events missing `about_ambiguity` or starter identity never earn `true` (unknown stays `null`),
+   workflow- or sim-user-prompted questions do not earn credit, and any contradiction between the
+   summary boolean and the events is rejected with `400`.
 2. **Built the answered behaviour (`ambiguity.checked_by` → `benchmarkResults.ambiguityBehaviourPassed`)**:
    whether the hidden checks that depend on the clarification answer passed (in `tabby-currency`:
-   conversion direction/rounding and who absorbs the leftover cent). In `tamma-benchmark-run/2`
-   this is recorded via `ambiguity.checked_by_pass` / `kit_checks.ambiguity.pass`, or derived from
-   `ambiguity.checks[]` / `kit_checks.ambiguity.checks[]` / `kit_checks.checks[]` entries whose
-   check ID matches `ambiguity` (stored in `runChecks` with `kind = 'ambiguity'`).
+   conversion direction/rounding and who absorbs the leftover cent). All ambiguity check sources
+   (`ambiguity.checks[]`, `kit_checks.ambiguity.checks[]`, and `kit_checks.checks[]` entries
+   matching `ambiguity`) are merged and stored in `runChecks` with `kind = 'ambiguity'`; any
+   failing check yields `false`, and any contradiction between summary flags (`checked_by_pass`,
+   `kit_checks.ambiguity.pass`), counts, or check results is rejected with `400`.
 
 - Both dimensions are stored and reported side by side in `/v1/bench/batches/:id/comparison`
   (`askedBeforeBuilding` / `measuredAskedBeforeBuilding` and `ambiguityBehaviourPassed` /
