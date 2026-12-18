@@ -30,7 +30,17 @@ export function createTestDb(): TestDbHandle {
   const raw = new Database(':memory:')
   raw.pragma('foreign_keys = ON')
   const db = drizzle(raw, { schema })
-  Object.assign(db, { batch: (queries: { run(): unknown }[]) => raw.transaction(() => queries.map(query => query.run()))() })
+  // Mirror D1's 100-bind-parameter-per-statement limit, which better-sqlite3 does not enforce.
+  const D1_MAX_PARAMS = 100
+  Object.assign(db, {
+    batch: (queries: { run(): unknown; toSQL?: () => { params: unknown[] } }[]) => {
+      for (const query of queries) {
+        const n = query.toSQL?.().params.length ?? 0
+        if (n > D1_MAX_PARAMS) throw new Error(`D1_ERROR: too many SQL variables (${n})`)
+      }
+      return raw.transaction(() => queries.map(query => query.run()))()
+    },
+  })
   migrate(db, { migrationsFolder: MIGRATIONS_DIR })
   return {
     db: db as unknown as DrizzleD1Database<typeof schema>,

@@ -7,6 +7,8 @@
  * posting a changed file for the same run (a re-score) replaces the old rows.
  */
 import { and, asc, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
+import type { InferInsertModel } from 'drizzle-orm'
+import type { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { nanoid } from 'nanoid'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
@@ -1138,17 +1140,21 @@ export class BenchIngestService {
     // Cloudflare D1 caps bind parameters at 100 per SQL statement; chunk multi-row inserts
     // within the same atomic D1 batch so runs with >=10 events or >=13 checks never hit
     // `D1_ERROR: too many SQL variables`.
-    const chunkRows = <T>(rows: T[], maxPerStmt: number): T[][] => {
-      const out: T[][] = []
-      for (let i = 0; i < rows.length; i += maxPerStmt) out.push(rows.slice(i, i + maxPerStmt))
-      return out
+    // Cloudflare D1 caps bind parameters at 100 per SQL statement. Insert multi-row
+    // values in chunks sized from the real per-row parameter count, all inside the
+    // same atomic batch, so large runs never hit `D1_ERROR: too many SQL variables`.
+    const D1_MAX_PARAMS = 100
+    const pushChunkedInsert = <TTable extends SQLiteTable>(table: TTable, rows: InferInsertModel<TTable>[]) => {
+      if (!rows.length) return
+      const perRow = this.db.insert(table).values([rows[0]] as any).toSQL().params.length
+      const size = Math.max(1, Math.floor(D1_MAX_PARAMS / Math.max(1, perRow)))
+      for (let i = 0; i < rows.length; i += size) {
+        statements.push(this.db.insert(table).values(rows.slice(i, i + size) as any))
+      }
     }
 
     const byRole = r.ai?.by_role ?? []
-    if (byRole.length) {
-      for (const batchRows of chunkRows(byRole, 6)) {
-        statements.push(this.db.insert(runRoleUsage).values(
-          batchRows.map((x) => ({
+    pushChunkedInsert(runRoleUsage, byRole.map((x) => ({
             id: nanoid(),
             benchmarkResultId: id,
             role: x.role,
@@ -1161,16 +1167,10 @@ export class BenchIngestService {
             cacheWriteTokens: int(x.cache_write_tokens),
             seconds: int(x.seconds),
             costUsd: micro(x.cost_usd_est),
-          })),
-        ))
-      }
-    }
+          })))
 
     const checks = amb.checks
-    if (checks.length) {
-      for (const batchRows of chunkRows(checks, 8)) {
-        statements.push(this.db.insert(runChecks).values(
-          batchRows.map((c) => ({
+    pushChunkedInsert(runChecks, checks.map((c) => ({
             id: nanoid(),
             benchmarkResultId: id,
             checkId: c.id,
@@ -1179,24 +1179,13 @@ export class BenchIngestService {
             passedCount: int(c.passed ?? (c.id === 'acceptance_tests' ? derived.acceptancePassed : null)),
             totalCount: int(c.total ?? (c.id === 'acceptance_tests' ? derived.acceptanceTotal : null)),
             detail: c.detail ? c.detail.slice(0, 2000) : null,
-          })),
-        ))
-      }
-    }
+          })))
 
     const events = buildRunEvents(r, derived.startedAt)
-    if (events.length) {
-      const eventRows = events.map((e, i) => ({ id: nanoid(), benchmarkResultId: id, seq: i + 1, ...e }))
-      for (const batchRows of chunkRows(eventRows, 6)) {
-        statements.push(this.db.insert(runEvents).values(batchRows))
-      }
-    }
+    pushChunkedInsert(runEvents, events.map((e, i) => ({ id: nanoid(), benchmarkResultId: id, seq: i + 1, ...e })))
 
     const judgeEntries = Object.entries(r.verdicts?.judges ?? {})
-    if (judged.length || judgeEntries.length) {
-      for (const batchRows of chunkRows(judgeEntries, 4)) {
-        statements.push(this.db.insert(judgeReviews).values(
-          batchRows.map(([name, j]) => ({
+    pushChunkedInsert(judgeReviews, judgeEntries.map(([name, j]) => ({
             id: nanoid(),
             benchmarkResultId: id,
             judgeModel: j.model ?? 'unknown',
@@ -1213,10 +1202,7 @@ export class BenchIngestService {
             rubricVersion: j.rubric_version ?? null,
             seconds: int(j.seconds),
             costUsd: micro(j.cost_usd_est),
-          })),
-        ))
-      }
-    }
+          })))
     await this.db.batch(statements)
   }
 
