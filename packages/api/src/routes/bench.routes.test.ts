@@ -1900,4 +1900,58 @@ describe('/v1/bench ingest (B2)', () => {
     )
     expect(d1TableMissing).toContain('table benchmark_results has no column named ambiguity_behaviour_passed')
   })
+
+  it('classifies ui_quality kit checks under kind "ui_quality" on ingest and backfill', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'ui-quality-batch' })
+    expect(batchRes.status).toBe(201)
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+
+    const runPayload = {
+      schema: 'tamma-benchmark-run/2',
+      run_id: 's1__orch-astra__task-roombook-move__run-uiq',
+      driver: 'ui',
+      setup: { id: 1, label: 'Tamma' },
+      orchestrator: { account: 'codex', model: 'gpt-6.2-astra', provider: 'codex' },
+      task: { id: 'roombook-move', slug: 'roombook-move', kind: 'feature', project: 'roombook', title: 'Move', request: 'Move booking' },
+      outcome: 'done',
+      kit_checks: {
+        pass: false,
+        checks: [
+          { id: 'npm_test_on_main', ok: true, detail: '48/48 pass' },
+          {
+            id: 'ui_quality',
+            ok: false,
+            passed: 0,
+            total: 1,
+            detail: '[jump @ 14:15.25-14:29.25] Vertical oscillation of ~50px across 29 transitions',
+          },
+        ],
+      },
+    }
+
+    const ingestRes = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, runPayload)
+    expect(ingestRes.status).toBe(201)
+    const runId = ((await ingestRes.json()) as { data: { id: string } }).data.id
+
+    const rows = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, runId))
+    const uiq = rows.find((r) => r.checkId === 'ui_quality')
+    expect(uiq).toMatchObject({
+      checkId: 'ui_quality',
+      kind: 'ui_quality',
+      pass: false,
+      passedCount: 0,
+      totalCount: 1,
+    })
+
+    // Simulate a pre-PR row classified as generic 'quality' and verify re-ingest backfills to 'ui_quality'.
+    await h.db
+      .update(runChecks)
+      .set({ kind: 'quality' })
+      .where(eq(runChecks.id, uiq!.id))
+    const reingest = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, runPayload)
+    expect(reingest.status).toBe(200)
+    const after = await h.db.select().from(runChecks).where(eq(runChecks.id, uiq!.id))
+    expect(after[0]?.kind).toBe('ui_quality')
+  })
 })
