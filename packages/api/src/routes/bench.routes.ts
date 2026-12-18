@@ -49,6 +49,21 @@ benchRoutes.get('/batches', requireScope('bench:read'), async (c) => {
   return c.json({ data: await service(c).listBatches(c.get('activeOrgId')!) })
 })
 
+function schemaDriftMessage(e: unknown): string | null {
+  const seen = new Set<unknown>()
+  let cur: unknown = e
+  while (cur && typeof cur === 'object' && !seen.has(cur)) {
+    seen.add(cur)
+    const msg = typeof (cur as { message?: unknown }).message === 'string' ? (cur as { message: string }).message : ''
+    const match = msg.match(/(?:table \S+ has no column named \S+|no such (?:column|table): \S+)/i)
+    if (match) {
+      return `Database schema is behind the API code (${match[0]}). Apply pending D1 migrations with \`wrangler d1 migrations apply\`.`
+    }
+    cur = (cur as { cause?: unknown }).cause
+  }
+  return null
+}
+
 benchRoutes.post('/batches/:id/runs', requireScope('bench:ingest'), async (c) => {
   let body: unknown
   try {
@@ -61,6 +76,8 @@ benchRoutes.post('/batches/:id/runs', requireScope('bench:ingest'), async (c) =>
     return c.json({ data: out }, out.status === 'new' ? 201 : 200)
   } catch (e) {
     if (e instanceof IngestError) return c.json({ error: e.message, issues: e.issues }, e.status)
+    const drift = schemaDriftMessage(e)
+    if (drift) return c.json({ error: drift }, 503)
     throw e
   }
 })
@@ -70,6 +87,8 @@ benchRoutes.get('/batches/:id/runs', requireScope('bench:read'), async (c) => {
     return c.json({ data: await service(c).listRuns(c.get('activeOrgId')!, c.req.param('id')) })
   } catch (e) {
     if (e instanceof IngestError) return c.json({ error: e.message }, e.status)
+    const drift = schemaDriftMessage(e)
+    if (drift) return c.json({ error: drift }, 503)
     throw e
   }
 })

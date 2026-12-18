@@ -212,7 +212,13 @@ async function main() {
       continue
     }
     const res = await fetch(`${base}/v1/bench/batches/${batchId}/runs`, { method: 'POST', headers, body: JSON.stringify(body) })
-    const out = (await res.json().catch(() => ({}))) as { data?: { id: string; status: string }; error?: string }
+    const rawResp = await res.text()
+    let out: { data?: { id: string; status: string }; error?: string } = {}
+    try {
+      out = rawResp ? (JSON.parse(rawResp) as typeof out) : {}
+    } catch {
+      out = {}
+    }
     const status = res.ok ? out.data!.status : 'refused'
     counts[status] = (counts[status] ?? 0) + 1
     if (res.ok && out.data) {
@@ -222,7 +228,8 @@ async function main() {
         sha256: createHash('sha256').update(raw).digest('hex'),
       }
     }
-    console.log(`${status.padEnd(9)} ${f}${res.ok ? '' : ` (${res.status}: ${out.error ?? ''})`}`)
+    const errText = out.error ?? rawResp.trim().slice(0, 300)
+    console.log(`${status.padEnd(9)} ${f}${res.ok ? '' : ` (${res.status}: ${errText})`}`)
   }
   console.log(Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ') || 'no results files found')
   if (counts.refused || counts.bad) process.exit(1)

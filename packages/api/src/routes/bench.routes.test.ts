@@ -1821,4 +1821,25 @@ describe('/v1/bench ingest (B2)', () => {
     const dry = await send(other.plainKey, 'POST', `/v1/bench/batches/${ownId}/runs`, { ...runFiles[0], dry_run: true })
     expect(dry.status).toBe(409)
   })
+
+  it('returns an actionable JSON 503 when D1 is missing a migrated column', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const created = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'schema-drift' })
+    expect(created.status).toBe(201)
+    const batchId = ((await created.json()) as any).data.id as string
+
+    // Simulate a persisted local D1 database behind migration 0007.
+    h.raw.exec('ALTER TABLE benchmark_results DROP COLUMN ambiguity_behaviour_passed')
+
+    const res = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, runFiles[0])
+    expect(res.status).toBe(503)
+    const body = (await res.json()) as { error?: string }
+    expect(body.error).toContain('ambiguity_behaviour_passed')
+    expect(body.error).toContain('wrangler d1 migrations apply')
+
+    const listRes = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/runs`)
+    expect(listRes.status).toBe(503)
+    const listBody = (await listRes.json()) as { error?: string }
+    expect(listBody.error).toContain('ambiguity_behaviour_passed')
+  })
 })
