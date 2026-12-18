@@ -392,7 +392,7 @@ export const runChecks = sqliteTable('run_checks', {
   id: text('id').primaryKey(),
   benchmarkResultId: text('benchmark_result_id').notNull().references(() => benchmarkResults.id, { onDelete: 'cascade' }),
   checkId: text('check_id').notNull(),
-  kind: text('kind').notNull(), // 'acceptance' | 'ambiguity' | 'regression' | 'test' | 'lint' | 'guard' | 'quality'
+  kind: text('kind').notNull(), // 'acceptance' | 'ambiguity' | 'regression' | 'test' | 'lint' | 'guard' | 'quality' | 'ui_quality'
   pass: integer('pass', { mode: 'boolean' }).notNull(),
   passedCount: integer('passed_count'),
   totalCount: integer('total_count'),
