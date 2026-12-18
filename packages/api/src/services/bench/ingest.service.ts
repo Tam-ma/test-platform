@@ -155,8 +155,8 @@ const when = (iso: string | null | undefined) => {
   return Number.isNaN(d.getTime()) ? null : d
 }
 
-function checkKind(id: string): string {
-  if (/^ui[_-]?quality\b/i.test(id)) return 'ui_quality'
+export function checkKind(id: string): string {
+  if (id === 'ui_quality') return 'ui_quality'
   if (/ambigu/i.test(id)) return 'ambiguity'
   if (/accept/i.test(id)) return 'acceptance'
   if (/regress/i.test(id)) return 'regression'

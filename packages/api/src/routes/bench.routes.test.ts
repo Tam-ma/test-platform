@@ -24,6 +24,7 @@ import { APIKeyService } from '../services/api-key.service'
 import { DECLARED_SUCCESSORS, FROZEN_TASKS, RETIRED_FROZEN_TASKS, findCrossTaskReferenceLeaks, unzipEntries } from '../services/bench/tasks'
 import { v1Routes } from './v1.routes'
 import { schemaDriftMessage } from './bench.routes'
+import { checkKind } from '../services/bench/ingest.service'
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../services/bench/fixtures')
 const runFiles = fs
@@ -1899,6 +1900,15 @@ describe('/v1/bench ingest (B2)', () => {
       new Error('D1_ERROR: table benchmark_results has no column named ambiguity_behaviour_passed: SQLITE_ERROR'),
     )
     expect(d1TableMissing).toContain('table benchmark_results has no column named ambiguity_behaviour_passed')
+  })
+
+  it('classifies only the exact ui_quality id as ui_quality', () => {
+    expect(checkKind('ui_quality')).toBe('ui_quality')
+    expect(checkKind('ui_quality-v2')).toBe('quality')
+    expect(checkKind('ui_quality:lint')).toBe('lint')
+    expect(checkKind('ui_quality-regression')).toBe('regression')
+    expect(checkKind('ui_quality-ambiguity')).toBe('ambiguity')
+    expect(checkKind('code_quality')).toBe('quality')
   })
 
   it('classifies ui_quality kit checks under kind "ui_quality" on ingest and backfill', async () => {
