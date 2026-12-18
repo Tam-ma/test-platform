@@ -939,6 +939,24 @@ describe('/v1/bench ingest (B2)', () => {
     expect(ev[0].question).toContain('[email]')
   })
 
+  it('stores a large run whose rows exceed one D1 statement, keeping event order', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const res = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'large' })
+    const batchId = ((await res.json()) as any).data.id as string
+    const big = structuredClone(runFiles.find((f) => (f.person_exchanges ?? []).length > 0)!)
+    const base = big.person_exchanges[0]
+    big.person_exchanges = Array.from({ length: 25 }, (_, i) => ({ ...base, agent_said: `question ${i + 1}` }))
+    const r = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, big)
+    expect(r.status).toBe(201)
+    const [row] = await h.db.select().from(benchmarkResults)
+    const ev = await h.db.select().from(runEvents).where(eq(runEvents.benchmarkResultId, row.id))
+    const sorted = ev.sort((a, b) => a.seq - b.seq)
+    expect(sorted.map((e) => e.seq)).toEqual(sorted.map((_, i) => i + 1))
+    expect(sorted.filter((e) => e.question?.startsWith('question ')).map((e) => e.question)).toEqual(
+      Array.from({ length: 25 }, (_, i) => `question ${i + 1}`),
+    )
+  })
+
   it('blocks pulling retired pre-bump task versions while allowing historical ingest with verified provenance', async () => {
     const puller = await key(['bench:pull'])
     const { plainKey } = await key(['bench:ingest', 'bench:read'])

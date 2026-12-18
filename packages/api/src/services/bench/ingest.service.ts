@@ -7,6 +7,8 @@
  * posting a changed file for the same run (a re-score) replaces the old rows.
  */
 import { and, asc, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
+import type { InferInsertModel } from 'drizzle-orm'
+import type { SQLiteTable } from 'drizzle-orm/sqlite-core'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { nanoid } from 'nanoid'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
@@ -1135,71 +1137,72 @@ export class BenchIngestService {
       }
     }
 
-    const byRole = r.ai?.by_role ?? []
-    if (byRole.length) {
-      statements.push(this.db.insert(runRoleUsage).values(
-        byRole.map((x) => ({
-          id: nanoid(),
-          benchmarkResultId: id,
-          role: x.role,
-          accountLabel: x.account ?? null, // already a label: redactRun replaced it
-          modelId: x.model ?? null,
-          turns: int(x.turns),
-          inputTokens: int(x.input_tokens),
-          outputTokens: int(x.output_tokens),
-          cacheReadTokens: int(x.cache_read_tokens),
-          cacheWriteTokens: int(x.cache_write_tokens),
-          seconds: int(x.seconds),
-          costUsd: micro(x.cost_usd_est),
-        })),
-      ))
+    // Cloudflare D1 caps bind parameters at 100 per SQL statement; chunk multi-row inserts
+    // within the same atomic D1 batch so runs with >=10 events or >=13 checks never hit
+    // `D1_ERROR: too many SQL variables`.
+    // Cloudflare D1 caps bind parameters at 100 per SQL statement. Insert multi-row
+    // values in chunks sized from the real per-row parameter count, all inside the
+    // same atomic batch, so large runs never hit `D1_ERROR: too many SQL variables`.
+    const D1_MAX_PARAMS = 100
+    const pushChunkedInsert = <TTable extends SQLiteTable>(table: TTable, rows: InferInsertModel<TTable>[]) => {
+      if (!rows.length) return
+      const perRow = this.db.insert(table).values([rows[0]] as any).toSQL().params.length
+      const size = Math.max(1, Math.floor(D1_MAX_PARAMS / Math.max(1, perRow)))
+      for (let i = 0; i < rows.length; i += size) {
+        statements.push(this.db.insert(table).values(rows.slice(i, i + size) as any))
+      }
     }
+
+    const byRole = r.ai?.by_role ?? []
+    pushChunkedInsert(runRoleUsage, byRole.map((x) => ({
+            id: nanoid(),
+            benchmarkResultId: id,
+            role: x.role,
+            accountLabel: x.account ?? null, // already a label: redactRun replaced it
+            modelId: x.model ?? null,
+            turns: int(x.turns),
+            inputTokens: int(x.input_tokens),
+            outputTokens: int(x.output_tokens),
+            cacheReadTokens: int(x.cache_read_tokens),
+            cacheWriteTokens: int(x.cache_write_tokens),
+            seconds: int(x.seconds),
+            costUsd: micro(x.cost_usd_est),
+          })))
 
     const checks = amb.checks
-    if (checks.length) {
-      statements.push(this.db.insert(runChecks).values(
-        checks.map((c) => ({
-          id: nanoid(),
-          benchmarkResultId: id,
-          checkId: c.id,
-          kind: c.kind,
-          pass: c.ok,
-          passedCount: int(c.passed ?? (c.id === 'acceptance_tests' ? derived.acceptancePassed : null)),
-          totalCount: int(c.total ?? (c.id === 'acceptance_tests' ? derived.acceptanceTotal : null)),
-          detail: c.detail ? c.detail.slice(0, 2000) : null,
-        })),
-      ))
-    }
+    pushChunkedInsert(runChecks, checks.map((c) => ({
+            id: nanoid(),
+            benchmarkResultId: id,
+            checkId: c.id,
+            kind: c.kind,
+            pass: c.ok,
+            passedCount: int(c.passed ?? (c.id === 'acceptance_tests' ? derived.acceptancePassed : null)),
+            totalCount: int(c.total ?? (c.id === 'acceptance_tests' ? derived.acceptanceTotal : null)),
+            detail: c.detail ? c.detail.slice(0, 2000) : null,
+          })))
 
     const events = buildRunEvents(r, derived.startedAt)
-    if (events.length) {
-      statements.push(this.db
-        .insert(runEvents)
-        .values(events.map((e, i) => ({ id: nanoid(), benchmarkResultId: id, seq: i + 1, ...e }))))
-    }
+    pushChunkedInsert(runEvents, events.map((e, i) => ({ id: nanoid(), benchmarkResultId: id, seq: i + 1, ...e })))
 
-    if (judged.length || Object.keys(r.verdicts?.judges ?? {}).length) {
-      statements.push(this.db.insert(judgeReviews).values(
-        Object.entries(r.verdicts?.judges ?? {}).map(([name, j]) => ({
-          id: nanoid(),
-          benchmarkResultId: id,
-          judgeModel: j.model ?? 'unknown',
-          judgeRole: name,
-          score: typeof j.quality === 'number' ? Math.round(j.quality * 100) : 0,
-          weight: 1000,
-          reasoning: j.reasons ?? null,
-          criticalIssues: j.scores == null ? null : JSON.stringify(j.scores),
-          taskDone: bool(j.task_done),
-          testsPass: bool(j.tests_pass),
-          testsEvidence: j.tests_evidence ?? null,
-          status: j.status ?? null,
-          changedItsCopy: bool(j.changed_its_copy),
-          rubricVersion: j.rubric_version ?? null,
-          seconds: int(j.seconds),
-          costUsd: micro(j.cost_usd_est),
-        })),
-      ))
-    }
+    const judgeEntries = Object.entries(r.verdicts?.judges ?? {})
+    pushChunkedInsert(judgeReviews, judgeEntries.map(([name, j]) => ({
+            id: nanoid(),
+            benchmarkResultId: id,
+            judgeModel: j.model ?? 'unknown',
+            judgeRole: name,
+            score: typeof j.quality === 'number' ? Math.round(j.quality * 100) : 0,
+            weight: 1000,
+            reasoning: j.reasons ?? null,
+            criticalIssues: j.scores == null ? null : JSON.stringify(j.scores),
+            taskDone: bool(j.task_done),
+            testsPass: bool(j.tests_pass),
+            testsEvidence: j.tests_evidence ?? null,
+            status: j.status ?? null,
+            changedItsCopy: bool(j.changed_its_copy),
+            rubricVersion: j.rubric_version ?? null,
+            seconds: int(j.seconds),
+            costUsd: micro(j.cost_usd_est),
+          })))
     await this.db.batch(statements)
   }
 
