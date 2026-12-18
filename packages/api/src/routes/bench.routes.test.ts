@@ -23,6 +23,7 @@ import {
 import { APIKeyService } from '../services/api-key.service'
 import { DECLARED_SUCCESSORS, FROZEN_TASKS, RETIRED_FROZEN_TASKS, findCrossTaskReferenceLeaks, unzipEntries } from '../services/bench/tasks'
 import { v1Routes } from './v1.routes'
+import { schemaDriftMessage } from './bench.routes'
 
 const FIXTURES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../services/bench/fixtures')
 const runFiles = fs
@@ -1820,5 +1821,65 @@ describe('/v1/bench ingest (B2)', () => {
     expect(bad.status).toBe(400)
     const dry = await send(other.plainKey, 'POST', `/v1/bench/batches/${ownId}/runs`, { ...runFiles[0], dry_run: true })
     expect(dry.status).toBe(409)
+  })
+
+  it('returns an actionable JSON 503 when D1 is missing a migrated column', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const created = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'schema-drift' })
+    expect(created.status).toBe(201)
+    const batchId = ((await created.json()) as any).data.id as string
+
+    // Simulate a persisted local D1 database behind migration 0007.
+    h.raw.exec('ALTER TABLE benchmark_results DROP COLUMN ambiguity_behaviour_passed')
+
+    const res = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, runFiles[0])
+    expect(res.status).toBe(503)
+    const body = (await res.json()) as { error?: string }
+    expect(body.error).toContain('ambiguity_behaviour_passed')
+    expect(body.error).toContain('wrangler d1 migrations apply')
+
+    const listRes = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/runs`)
+    expect(listRes.status).toBe(503)
+    const listBody = (await listRes.json()) as { error?: string }
+    expect(listBody.error).toContain('ambiguity_behaviour_passed')
+  })
+
+  it('matches only underlying D1/SQLite schema diagnostics with valid SQL identifiers', () => {
+    // DrizzleQueryError with a SQLITE_BUSY cause whose bound parameter contains matching text
+    // must NOT be reported as schema drift and must never echo the parameter.
+    const busyCause = new Error('SQLITE_BUSY: database is locked')
+    const drizzleBusy = Object.assign(
+      new Error('Failed query: insert into "benchmark_results" values (?)\nparams: no such table: secret_param'),
+      { name: 'DrizzleQueryError', query: 'insert into "benchmark_results" values (?)', params: ['no such table: secret_param'], cause: busyCause },
+    )
+    expect(schemaDriftMessage(drizzleBusy)).toBeNull()
+
+    // Even without a DrizzleQueryError name, a "Failed query:" wrapper or unanchored text must not match.
+    expect(schemaDriftMessage(new Error('Failed query: select 1\nparams: table foo has no column named bar'))).toBeNull()
+    expect(schemaDriftMessage(new Error('unexpected failure near no such table: leaked_text'))).toBeNull()
+
+    // Invalid SQL identifiers in a diagnostic must be rejected.
+    expect(schemaDriftMessage(new Error('no such table: foo;DROP'))).toBeNull()
+    expect(schemaDriftMessage(new Error('no such column: 123bad'))).toBeNull()
+    expect(schemaDriftMessage(new Error('table foo/bar has no column named baz'))).toBeNull()
+
+    // Valid underlying SQLite / D1 diagnostics (wrapped in DrizzleQueryError) match cleanly.
+    const d1Wrap = Object.assign(
+      new Error('Failed query: select "ambiguity_behaviour_passed" from "benchmark_results"\nparams: '),
+      {
+        name: 'DrizzleQueryError',
+        query: 'select "ambiguity_behaviour_passed" from "benchmark_results"',
+        params: [],
+        cause: new Error('D1_ERROR: no such column: benchmark_results.ambiguity_behaviour_passed at offset 7: SQLITE_ERROR'),
+      },
+    )
+    const matched = schemaDriftMessage(d1Wrap)
+    expect(matched).toContain('no such column: benchmark_results.ambiguity_behaviour_passed')
+    expect(matched).toContain('wrangler d1 migrations apply')
+
+    const d1TableMissing = schemaDriftMessage(
+      new Error('D1_ERROR: table benchmark_results has no column named ambiguity_behaviour_passed: SQLITE_ERROR'),
+    )
+    expect(d1TableMissing).toContain('table benchmark_results has no column named ambiguity_behaviour_passed')
   })
 })

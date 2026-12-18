@@ -49,6 +49,43 @@ benchRoutes.get('/batches', requireScope('bench:read'), async (c) => {
   return c.json({ data: await service(c).listBatches(c.get('activeOrgId')!) })
 })
 
+const SQL_IDENT = '[A-Za-z_][A-Za-z0-9_]*'
+const IDENT_TOKEN = `(?:${SQL_IDENT}|"${SQL_IDENT}")`
+const QUALIFIED_IDENT = `(?:${IDENT_TOKEN}\\.)?${IDENT_TOKEN}`
+const SCHEMA_DRIFT_RE = new RegExp(
+  `^(?:D1_ERROR:\\s*)?(table ${IDENT_TOKEN} has no column named ${IDENT_TOKEN}|no such (?:column|table): ${QUALIFIED_IDENT})(?:\\s+-\\s+should this be a string literal in single-quotes\\?)?(?:\\s+at offset \\d+)?(?::\\s*SQLITE_ERROR)?$`,
+  'i',
+)
+
+export function schemaDriftMessage(e: unknown): string | null {
+  // Inspect only underlying D1/SQLite diagnostics (innermost cause outward), never Drizzle's
+  // outer "Failed query: ... params: [...]" wrapper message which can echo bound parameters.
+  const chain: unknown[] = []
+  const seen = new Set<unknown>()
+  let cur: unknown = e
+  while (cur && typeof cur === 'object' && !seen.has(cur)) {
+    seen.add(cur)
+    chain.push(cur)
+    cur = (cur as { cause?: unknown }).cause
+  }
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const node = chain[i] as { name?: unknown; message?: unknown; query?: unknown; params?: unknown }
+    if (
+      node.name === 'DrizzleQueryError' ||
+      (typeof node.query === 'string' && Array.isArray(node.params))
+    ) {
+      continue
+    }
+    const msg = typeof node.message === 'string' ? node.message.trim() : ''
+    if (!msg || msg.startsWith('Failed query:')) continue
+    const match = msg.match(SCHEMA_DRIFT_RE)
+    if (match) {
+      return `Database schema is behind the API code (${match[1]}). Apply pending D1 migrations with \`wrangler d1 migrations apply\`.`
+    }
+  }
+  return null
+}
+
 benchRoutes.post('/batches/:id/runs', requireScope('bench:ingest'), async (c) => {
   let body: unknown
   try {
@@ -61,6 +98,8 @@ benchRoutes.post('/batches/:id/runs', requireScope('bench:ingest'), async (c) =>
     return c.json({ data: out }, out.status === 'new' ? 201 : 200)
   } catch (e) {
     if (e instanceof IngestError) return c.json({ error: e.message, issues: e.issues }, e.status)
+    const drift = schemaDriftMessage(e)
+    if (drift) return c.json({ error: drift }, 503)
     throw e
   }
 })
@@ -70,6 +109,8 @@ benchRoutes.get('/batches/:id/runs', requireScope('bench:read'), async (c) => {
     return c.json({ data: await service(c).listRuns(c.get('activeOrgId')!, c.req.param('id')) })
   } catch (e) {
     if (e instanceof IngestError) return c.json({ error: e.message }, e.status)
+    const drift = schemaDriftMessage(e)
+    if (drift) return c.json({ error: drift }, 503)
     throw e
   }
 })

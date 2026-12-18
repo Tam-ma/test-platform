@@ -211,18 +211,59 @@ async function main() {
       }
       continue
     }
-    const res = await fetch(`${base}/v1/bench/batches/${batchId}/runs`, { method: 'POST', headers, body: JSON.stringify(body) })
-    const out = (await res.json().catch(() => ({}))) as { data?: { id: string; status: string }; error?: string }
-    const status = res.ok ? out.data!.status : 'refused'
+    let res: Response
+    try {
+      res = await fetch(`${base}/v1/bench/batches/${batchId}/runs`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      })
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      counts.refused = (counts.refused ?? 0) + 1
+      console.log(`${'refused'.padEnd(9)} ${f} (request failed: ${msg})`)
+      continue
+    }
+
+    let rawResp = ''
+    let bodyReadErr: string | null = null
+    try {
+      rawResp = await res.text()
+    } catch (e) {
+      bodyReadErr = e instanceof Error ? e.message : String(e)
+    }
+
+    let out: { data?: { id?: string; status?: string }; error?: string } = {}
+    if (!bodyReadErr && rawResp) {
+      try {
+        const parsed: unknown = JSON.parse(rawResp)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          out = parsed as typeof out
+        }
+      } catch {
+        out = {}
+      }
+    }
+
+    const validOk =
+      res.ok &&
+      !bodyReadErr &&
+      typeof out.data?.id === 'string' &&
+      typeof out.data?.status === 'string'
+    const status = validOk ? out.data!.status! : 'refused'
     counts[status] = (counts[status] ?? 0) + 1
-    if (res.ok && out.data) {
+    if (validOk) {
       importedRuns[f] = {
-        id: out.data.id,
-        status: out.data.status,
+        id: out.data!.id!,
+        status: out.data!.status!,
         sha256: createHash('sha256').update(raw).digest('hex'),
       }
     }
-    console.log(`${status.padEnd(9)} ${f}${res.ok ? '' : ` (${res.status}: ${out.error ?? ''})`}`)
+    const errText = bodyReadErr
+      ? `response body read failed: ${bodyReadErr}`
+      : (typeof out.error === 'string' ? out.error : undefined) ??
+        (rawResp.trim().slice(0, 300) || (res.ok ? 'invalid response JSON' : ''))
+    console.log(`${status.padEnd(9)} ${f}${validOk ? '' : ` (${res.status}: ${errText})`}`)
   }
   console.log(Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ') || 'no results files found')
   if (counts.refused || counts.bad) process.exit(1)

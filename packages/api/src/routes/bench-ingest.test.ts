@@ -211,3 +211,91 @@ it('persists .tp-batch-id, serializes concurrent first imports into one batch, a
     await rm(badDir, { recursive: true, force: true })
   }
 }, 30000)
+
+it('reports an interrupted 502 response body or JSON null per file and continues importing remaining files', async () => {
+  const { h, server, port, plainKey } = await startFixtureServer()
+  let postCount = 0
+  // Proxy server that truncates the 502 response body on the 1st run POST, returns JSON `null`
+  // on the 2nd run POST, and forwards the 3rd normally.
+  const flakyServer = createServer(async (req, res) => {
+    const chunks: Buffer[] = []
+    for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c))
+    if (req.method === 'POST' && req.url?.includes('/runs')) {
+      postCount += 1
+      if (postCount === 1) {
+        res.writeHead(502, { 'Content-Type': 'text/plain', 'Content-Length': '500' })
+        res.write('partial gateway error')
+        res.flushHeaders()
+        setTimeout(() => req.socket.destroy(), 10)
+        return
+      }
+      if (postCount === 2) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end('null')
+        return
+      }
+    }
+    const upstream = await fetch(`http://127.0.0.1:${port}${req.url}`, {
+      method: req.method,
+      headers: {
+        'X-API-Key': String(req.headers['x-api-key'] ?? ''),
+        'Content-Type': String(req.headers['content-type'] ?? 'application/json'),
+      },
+      body: chunks.length ? Buffer.concat(chunks) : undefined,
+    })
+    res.writeHead(upstream.status, Object.fromEntries(upstream.headers.entries()))
+    res.end(Buffer.from(await upstream.arrayBuffer()))
+  })
+  flakyServer.listen(0, '127.0.0.1')
+  await once(flakyServer, 'listening')
+  const flakyAddr = flakyServer.address()
+  if (!flakyAddr || typeof flakyAddr === 'string') throw new Error('Missing flaky port')
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'bench-ingest-flaky-502-'))
+  const apiDir = fileURLToPath(new URL('../..', import.meta.url))
+  const tsxBin = path.join(apiDir, 'node_modules', '.bin', 'tsx')
+  const script = path.join(apiDir, 'src', 'cli', 'bench-ingest.ts')
+
+  try {
+    await writeFile(
+      path.join(dir, 's1__orch-a__task-tabby-currency__run-1.json'),
+      JSON.stringify(makeRunFile('s1__orch-a__task-tabby-currency__run-1')),
+    )
+    await writeFile(
+      path.join(dir, 's1__orch-b__task-tabby-currency__run-2.json'),
+      JSON.stringify(makeRunFile('s1__orch-b__task-tabby-currency__run-2')),
+    )
+    await writeFile(
+      path.join(dir, 's1__orch-c__task-tabby-currency__run-3.json'),
+      JSON.stringify(makeRunFile('s1__orch-c__task-tabby-currency__run-3')),
+    )
+
+    let failed: { stdout?: string; stderr?: string; code?: number } | null = null
+    try {
+      await promisify(execFile)(
+        tsxBin,
+        [script, '--dir', dir, '--batch', 'flaky-502', '--url', `http://127.0.0.1:${flakyAddr.port}`, '--require-runs'],
+        { cwd: apiDir, env: { ...process.env, BENCH_API_KEY: plainKey } },
+      )
+    } catch (e) {
+      failed = e as { stdout?: string; stderr?: string; code?: number }
+    }
+
+    expect(failed).not.toBeNull()
+    const stdout = failed?.stdout ?? ''
+    expect(stdout).toContain('refused   s1__orch-a__task-tabby-currency__run-1.json (502: response body read failed:')
+    expect(stdout).toContain('refused   s1__orch-b__task-tabby-currency__run-2.json (200: null)')
+    expect(stdout).toContain('new       s1__orch-c__task-tabby-currency__run-3.json')
+    expect(stdout).toContain('2 refused')
+    expect(stdout).toContain('1 new')
+    expect(fs.existsSync(path.join(dir, '.tp-imported.json'))).toBe(false)
+
+    const storedRows = await h.db.select().from(benchmarkResults)
+    expect(storedRows.map((r) => r.runKey)).toEqual(['s1__orch-c__task-tabby-currency__run-3'])
+  } finally {
+    flakyServer.close()
+    server.close()
+    h.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+}, 30000)
