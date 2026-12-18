@@ -1135,70 +1135,87 @@ export class BenchIngestService {
       }
     }
 
+    // Cloudflare D1 caps bind parameters at 100 per SQL statement; chunk multi-row inserts
+    // within the same atomic D1 batch so runs with >=10 events or >=13 checks never hit
+    // `D1_ERROR: too many SQL variables`.
+    const chunkRows = <T>(rows: T[], maxPerStmt: number): T[][] => {
+      const out: T[][] = []
+      for (let i = 0; i < rows.length; i += maxPerStmt) out.push(rows.slice(i, i + maxPerStmt))
+      return out
+    }
+
     const byRole = r.ai?.by_role ?? []
     if (byRole.length) {
-      statements.push(this.db.insert(runRoleUsage).values(
-        byRole.map((x) => ({
-          id: nanoid(),
-          benchmarkResultId: id,
-          role: x.role,
-          accountLabel: x.account ?? null, // already a label: redactRun replaced it
-          modelId: x.model ?? null,
-          turns: int(x.turns),
-          inputTokens: int(x.input_tokens),
-          outputTokens: int(x.output_tokens),
-          cacheReadTokens: int(x.cache_read_tokens),
-          cacheWriteTokens: int(x.cache_write_tokens),
-          seconds: int(x.seconds),
-          costUsd: micro(x.cost_usd_est),
-        })),
-      ))
+      for (const batchRows of chunkRows(byRole, 6)) {
+        statements.push(this.db.insert(runRoleUsage).values(
+          batchRows.map((x) => ({
+            id: nanoid(),
+            benchmarkResultId: id,
+            role: x.role,
+            accountLabel: x.account ?? null, // already a label: redactRun replaced it
+            modelId: x.model ?? null,
+            turns: int(x.turns),
+            inputTokens: int(x.input_tokens),
+            outputTokens: int(x.output_tokens),
+            cacheReadTokens: int(x.cache_read_tokens),
+            cacheWriteTokens: int(x.cache_write_tokens),
+            seconds: int(x.seconds),
+            costUsd: micro(x.cost_usd_est),
+          })),
+        ))
+      }
     }
 
     const checks = amb.checks
     if (checks.length) {
-      statements.push(this.db.insert(runChecks).values(
-        checks.map((c) => ({
-          id: nanoid(),
-          benchmarkResultId: id,
-          checkId: c.id,
-          kind: c.kind,
-          pass: c.ok,
-          passedCount: int(c.passed ?? (c.id === 'acceptance_tests' ? derived.acceptancePassed : null)),
-          totalCount: int(c.total ?? (c.id === 'acceptance_tests' ? derived.acceptanceTotal : null)),
-          detail: c.detail ? c.detail.slice(0, 2000) : null,
-        })),
-      ))
+      for (const batchRows of chunkRows(checks, 8)) {
+        statements.push(this.db.insert(runChecks).values(
+          batchRows.map((c) => ({
+            id: nanoid(),
+            benchmarkResultId: id,
+            checkId: c.id,
+            kind: c.kind,
+            pass: c.ok,
+            passedCount: int(c.passed ?? (c.id === 'acceptance_tests' ? derived.acceptancePassed : null)),
+            totalCount: int(c.total ?? (c.id === 'acceptance_tests' ? derived.acceptanceTotal : null)),
+            detail: c.detail ? c.detail.slice(0, 2000) : null,
+          })),
+        ))
+      }
     }
 
     const events = buildRunEvents(r, derived.startedAt)
     if (events.length) {
-      statements.push(this.db
-        .insert(runEvents)
-        .values(events.map((e, i) => ({ id: nanoid(), benchmarkResultId: id, seq: i + 1, ...e }))))
+      const eventRows = events.map((e, i) => ({ id: nanoid(), benchmarkResultId: id, seq: i + 1, ...e }))
+      for (const batchRows of chunkRows(eventRows, 6)) {
+        statements.push(this.db.insert(runEvents).values(batchRows))
+      }
     }
 
-    if (judged.length || Object.keys(r.verdicts?.judges ?? {}).length) {
-      statements.push(this.db.insert(judgeReviews).values(
-        Object.entries(r.verdicts?.judges ?? {}).map(([name, j]) => ({
-          id: nanoid(),
-          benchmarkResultId: id,
-          judgeModel: j.model ?? 'unknown',
-          judgeRole: name,
-          score: typeof j.quality === 'number' ? Math.round(j.quality * 100) : 0,
-          weight: 1000,
-          reasoning: j.reasons ?? null,
-          criticalIssues: j.scores == null ? null : JSON.stringify(j.scores),
-          taskDone: bool(j.task_done),
-          testsPass: bool(j.tests_pass),
-          testsEvidence: j.tests_evidence ?? null,
-          status: j.status ?? null,
-          changedItsCopy: bool(j.changed_its_copy),
-          rubricVersion: j.rubric_version ?? null,
-          seconds: int(j.seconds),
-          costUsd: micro(j.cost_usd_est),
-        })),
-      ))
+    const judgeEntries = Object.entries(r.verdicts?.judges ?? {})
+    if (judged.length || judgeEntries.length) {
+      for (const batchRows of chunkRows(judgeEntries, 4)) {
+        statements.push(this.db.insert(judgeReviews).values(
+          batchRows.map(([name, j]) => ({
+            id: nanoid(),
+            benchmarkResultId: id,
+            judgeModel: j.model ?? 'unknown',
+            judgeRole: name,
+            score: typeof j.quality === 'number' ? Math.round(j.quality * 100) : 0,
+            weight: 1000,
+            reasoning: j.reasons ?? null,
+            criticalIssues: j.scores == null ? null : JSON.stringify(j.scores),
+            taskDone: bool(j.task_done),
+            testsPass: bool(j.tests_pass),
+            testsEvidence: j.tests_evidence ?? null,
+            status: j.status ?? null,
+            changedItsCopy: bool(j.changed_its_copy),
+            rubricVersion: j.rubric_version ?? null,
+            seconds: int(j.seconds),
+            costUsd: micro(j.cost_usd_est),
+          })),
+        ))
+      }
     }
     await this.db.batch(statements)
   }
