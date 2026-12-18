@@ -212,10 +212,11 @@ it('persists .tp-batch-id, serializes concurrent first imports into one batch, a
   }
 }, 30000)
 
-it('reports an interrupted 502 response body per file and continues importing remaining files', async () => {
+it('reports an interrupted 502 response body or JSON null per file and continues importing remaining files', async () => {
   const { h, server, port, plainKey } = await startFixtureServer()
   let postCount = 0
-  // Proxy server that truncates the 502 response body on the first run POST, then forwards normally.
+  // Proxy server that truncates the 502 response body on the 1st run POST, returns JSON `null`
+  // on the 2nd run POST, and forwards the 3rd normally.
   const flakyServer = createServer(async (req, res) => {
     const chunks: Buffer[] = []
     for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c))
@@ -226,6 +227,11 @@ it('reports an interrupted 502 response body per file and continues importing re
         res.write('partial gateway error')
         res.flushHeaders()
         setTimeout(() => req.socket.destroy(), 10)
+        return
+      }
+      if (postCount === 2) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end('null')
         return
       }
     }
@@ -259,6 +265,10 @@ it('reports an interrupted 502 response body per file and continues importing re
       path.join(dir, 's1__orch-b__task-tabby-currency__run-2.json'),
       JSON.stringify(makeRunFile('s1__orch-b__task-tabby-currency__run-2')),
     )
+    await writeFile(
+      path.join(dir, 's1__orch-c__task-tabby-currency__run-3.json'),
+      JSON.stringify(makeRunFile('s1__orch-c__task-tabby-currency__run-3')),
+    )
 
     let failed: { stdout?: string; stderr?: string; code?: number } | null = null
     try {
@@ -274,13 +284,14 @@ it('reports an interrupted 502 response body per file and continues importing re
     expect(failed).not.toBeNull()
     const stdout = failed?.stdout ?? ''
     expect(stdout).toContain('refused   s1__orch-a__task-tabby-currency__run-1.json (502: response body read failed:')
-    expect(stdout).toContain('new       s1__orch-b__task-tabby-currency__run-2.json')
-    expect(stdout).toContain('1 refused')
+    expect(stdout).toContain('refused   s1__orch-b__task-tabby-currency__run-2.json (200: null)')
+    expect(stdout).toContain('new       s1__orch-c__task-tabby-currency__run-3.json')
+    expect(stdout).toContain('2 refused')
     expect(stdout).toContain('1 new')
     expect(fs.existsSync(path.join(dir, '.tp-imported.json'))).toBe(false)
 
     const storedRows = await h.db.select().from(benchmarkResults)
-    expect(storedRows.map((r) => r.runKey)).toEqual(['s1__orch-b__task-tabby-currency__run-2'])
+    expect(storedRows.map((r) => r.runKey)).toEqual(['s1__orch-c__task-tabby-currency__run-3'])
   } finally {
     flakyServer.close()
     server.close()

@@ -236,7 +236,10 @@ async function main() {
     let out: { data?: { id?: string; status?: string }; error?: string } = {}
     if (!bodyReadErr && rawResp) {
       try {
-        out = JSON.parse(rawResp) as typeof out
+        const parsed: unknown = JSON.parse(rawResp)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          out = parsed as typeof out
+        }
       } catch {
         out = {}
       }
@@ -258,7 +261,8 @@ async function main() {
     }
     const errText = bodyReadErr
       ? `response body read failed: ${bodyReadErr}`
-      : out.error ?? (rawResp.trim().slice(0, 300) || (res.ok ? 'invalid response JSON' : ''))
+      : (typeof out.error === 'string' ? out.error : undefined) ??
+        (rawResp.trim().slice(0, 300) || (res.ok ? 'invalid response JSON' : ''))
     console.log(`${status.padEnd(9)} ${f}${validOk ? '' : ` (${res.status}: ${errText})`}`)
   }
   console.log(Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ') || 'no results files found')
