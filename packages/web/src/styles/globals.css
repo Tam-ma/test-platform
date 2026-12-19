@@ -1,4 +1,5 @@
-@import 'tailwindcss';
+/* Only src holds templates: not e2e/, docs or the Markdown reports. */
+@import 'tailwindcss' source('..');
 
 @theme {
   --color-primary-50: #f0f9ff;
@@ -32,6 +33,17 @@
   ::backdrop,
   ::file-selector-button {
     border-color: var(--color-gray-200, currentcolor);
+  }
+
+  /* Tailwind CSS v4 dropped two more v3 defaults this app relies on: buttons get the pointer
+     cursor, and placeholders are gray-400 rather than the text colour at half opacity. */
+  button:not(:disabled),
+  [role='button']:not(:disabled) {
+    cursor: pointer;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
   }
 }
 

@@ -102,7 +102,7 @@ export const AuthIndicator: React.FC = () => {
         {/* Dropdown menu */}
         {showDropdown && (
           <div
-            className="absolute right-0 mt-2 w-48 rounded-md shadow-lg py-1 bg-white ring-1 ring-black ring-opacity-5 z-50"
+            className="absolute right-0 mt-2 w-48 rounded-md shadow-lg py-1 bg-white ring-1 ring-black/5 z-50"
             role="menu"
             aria-orientation="vertical"
           >
