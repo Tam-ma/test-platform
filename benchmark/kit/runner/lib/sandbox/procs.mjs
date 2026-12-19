@@ -75,6 +75,20 @@ export const listProcessesAsync = async () => parsePs(await shAsync(...PS));
 
 export const identity = (r) => `${r.pid}@${r.start}`;
 
+/**
+ * How far ps start times are ahead of the wall clock, in ms (Linux derives them from the boot time,
+ * which drifts). Measured on this process, whose real start is performance.timeOrigin. 0 when ps
+ * cannot be read.
+ */
+export function psClockSkew(table = null) {
+  try {
+    const self = (table ?? listProcesses()).find((r) => r.pid === process.pid);
+    return self ? self.start - Math.floor(performance.timeOrigin / 1000) * 1000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
 const CWD = () => [LSOF, ['-a', '-d', 'cwd', ...(UID === null ? [] : ['-u', String(UID)]), '-Fpn'], { okCodes: [0, 1] }];
 function parseCwd(out) {
   const map = new Map();
@@ -154,6 +168,7 @@ function selfAndAncestors(table) {
  * The run's processes now, from a process table.
  * tracked: Map pid -> start (identity); a tracked pid whose start changed is a reused pid: ignored.
  * runStart: ms; nothing that started before it is taken in by cwd, command line or group.
+ * skewMs: how far ps start times are ahead of the wall clock (psClockSkew).
  * adoptParent(row): a parent that started after the run and matches is the run's too (the app,
  * which LaunchServices starts outside the runner's tree, found through its daemon in the roots).
  * runnerChildren: the runner's own children that started after the run began are the run's (a
@@ -162,7 +177,7 @@ function selfAndAncestors(table) {
  * Returns { procs, bystanders, adopted } (bystanders: in the roots by cwd or command line, but not
  * the run's; adopted: parents taken in through adoptParent).
  */
-export function runProcesses({ roots = [], tracked = new Map(), runStart = 0, adoptParent = null, runnerChildren = false, knownBystanders = new Set(), table = listProcesses(), cwds = null } = {}) {
+export function runProcesses({ roots = [], tracked = new Map(), runStart = 0, skewMs = 0, adoptParent = null, runnerChildren = false, knownBystanders = new Set(), table = listProcesses(), cwds = null } = {}) {
   const exclude = selfAndAncestors(table);
   const byPid = new Map(table.map((r) => [r.pid, r]));
   const children = new Map();
@@ -171,7 +186,9 @@ export function runProcesses({ roots = [], tracked = new Map(), runStart = 0, ad
     children.get(r.ppid).push(r.pid);
   }
   const isBystander = (r) => knownBystanders.has(identity(r));
-  const afterStart = (r) => r.start >= runStart - 1000;
+  // ps start times have 1 s resolution and, on Linux, drift from the wall clock: skewMs corrects
+  // the drift (psClockSkew), the 2 s margin covers the rounding.
+  const afterStart = (r) => r.start - skewMs >= runStart - 2000;
   const set = new Set();
   const addTree = (pid) => {
     const stack = [pid];
@@ -231,6 +248,7 @@ export class Tracker {
     this.written = new Set();
     this.intervalMs = intervalMs;
     this.runStart = runStart;
+    this.skewMs = psClockSkew();
     this.onSample = onSample;
     this.tracked = new Map(); // pid -> start
     this.seen = new Map(); // identity -> { pid, start, command }
@@ -244,7 +262,7 @@ export class Tracker {
   }
 
   opts(table, cwds) {
-    return { roots: this.roots, tracked: this.tracked, runStart: this.runStart, adoptParent: this.adoptParent, runnerChildren: this.runnerChildren, knownBystanders: new Set(this.bystanders.keys()), table, cwds };
+    return { roots: this.roots, tracked: this.tracked, runStart: this.runStart, skewMs: this.skewMs, adoptParent: this.adoptParent, runnerChildren: this.runnerChildren, knownBystanders: new Set(this.bystanders.keys()), table, cwds };
   }
 
   record({ procs, bystanders, adopted }) {
