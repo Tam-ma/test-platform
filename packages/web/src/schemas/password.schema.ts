@@ -81,8 +81,8 @@ export function getPasswordRequirements(password: string = ''): PasswordRequirem
   return [
     {
       label: `At least ${PASSWORD_REQUIREMENTS.minLength} characters`,
-      validator: (p) => p.length >= PASSWORD_REQUIREMENTS.minLength,
-      met: password.length >= PASSWORD_REQUIREMENTS.minLength,
+      validator: (p) => [...p].length >= PASSWORD_REQUIREMENTS.minLength,
+      met: [...password].length >= PASSWORD_REQUIREMENTS.minLength,
     },
     {
       label: 'Uppercase letter (A-Z)',
