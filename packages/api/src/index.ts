@@ -13,6 +13,8 @@ export interface Env {
   JWT_SECRET: string
   RESEND_API_KEY?: string
   ENVIRONMENT: string
+  /** Private bucket for redacted benchmark results files. Optional: without it only the rows are kept. */
+  BENCH_RAW?: R2Bucket
 }
 
 /**
@@ -45,7 +47,7 @@ app.use('/*', cors({
   },
   credentials: true, // Enable cookies for JWT refresh tokens
   allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowHeaders: ['Content-Type', 'Authorization'],
+  allowHeaders: ['Content-Type', 'Authorization', 'X-API-Key'],
   exposeHeaders: ['Set-Cookie'],
 }))
 
@@ -76,10 +78,14 @@ import { authRoutes } from './routes/auth.routes'
 import { apiKeyRoutes } from './routes/api-key.routes'
 import modelsRoutes from './routes/models.routes'
 import { orgRoutes } from './routes/organizations.routes'
+import { v1Routes } from './routes/v1.routes'
+import { testBankRoutes } from './routes/test-bank.routes'
 
 app.route('/auth', authRoutes)
 app.route('/api-keys', apiKeyRoutes)
 app.route('/models', modelsRoutes)
 app.route('/organizations', orgRoutes)
+app.route('/v1', v1Routes)
+app.route('/test-bank', testBankRoutes)
 
 export default app

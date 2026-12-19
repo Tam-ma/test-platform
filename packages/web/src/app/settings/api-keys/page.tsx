@@ -1,4 +1,4 @@
-import { APIKeysPage } from '@/pages/settings/APIKeysPage';
+import { APIKeysPage } from '@/components/settings/APIKeysPage';
 
 export const metadata = {
   title: 'API Keys | Tamma',

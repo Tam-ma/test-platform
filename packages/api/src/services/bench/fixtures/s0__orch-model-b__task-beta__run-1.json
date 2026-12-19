@@ -1,0 +1,216 @@
+{
+  "schema": "tamma-benchmark-run/2",
+  "run_id": "s0__orch-model-b__task-beta__run-1",
+  "dry_run": false,
+  "setup": {
+    "id": 0,
+    "label": "Claude Code with the same person",
+    "tamma_ai": "off",
+    "jev": false
+  },
+  "orchestrator": {
+    "account": "claude-owner-main",
+    "model": "model-b",
+    "provider": "claude-code"
+  },
+  "ranking": {
+    "id": "rk1",
+    "file": "config/ranking.json",
+    "accounts": [
+      "claude-owner-main",
+      "codex-owner"
+    ],
+    "saved_orders": 0
+  },
+  "judges": [
+    {
+      "name": "fable",
+      "model": "claude-fable-5-2",
+      "tool": "claude",
+      "account_folder": "/Users/example/.claude-judge"
+    },
+    {
+      "name": "neon",
+      "model": "gemini-x",
+      "tool": "agy",
+      "account_folder": "(tool default)"
+    }
+  ],
+  "task": {
+    "id": "beta",
+    "slug": "beta",
+    "kind": "feature and bug fixes in an existing app",
+    "project": "made-up-app",
+    "title": "Made-up task beta",
+    "request": "Add the thing and fix the bug."
+  },
+  "run_index": 1,
+  "app": {
+    "version": "0.1.22",
+    "build": "release",
+    "path": "/Applications/Example.app"
+  },
+  "started_at": "2026-12-01T10:00:00.000Z",
+  "ended_at": "2026-12-01T10:20:00.000Z",
+  "outcome": "done",
+  "orchestrator_done": {
+    "said_done": true
+  },
+  "verdicts": {
+    "judges": {
+      "fable": {
+        "model": "claude-fable-5-2",
+        "tool": "claude",
+        "account_folder": "/Users/example/.claude-judge",
+        "status": "judged",
+        "task_done": true,
+        "reasons": "Works. Seen in /Users/example/work/run-1/project",
+        "tests_pass": true,
+        "tests_evidence": "npm test: 12 pass",
+        "quality": 4,
+        "scores": null,
+        "seconds": 95,
+        "changed_its_copy": false
+      },
+      "neon": {
+        "model": "gemini-x",
+        "tool": "agy",
+        "account_folder": "(tool default)",
+        "status": "judged",
+        "task_done": true,
+        "reasons": "Done.",
+        "tests_pass": true,
+        "tests_evidence": "ran npm test",
+        "quality": 3,
+        "scores": null,
+        "seconds": 80,
+        "changed_its_copy": false
+      }
+    },
+    "judges_answered": 2,
+    "agreed_on_task_done": true,
+    "agreed_on_tests": true,
+    "false_done": false,
+    "kit_tests_pass": true,
+    "kit_checks_pass": true,
+    "false_done_according_to": []
+  },
+  "kit_checks": {
+    "pass": true,
+    "checks": [
+      {
+        "id": "merged_to_main",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "id": "npm_test_on_main",
+        "ok": true,
+        "detail": "12 pass"
+      },
+      {
+        "id": "lint_on_main",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "id": "hidden_acceptance",
+        "ok": true,
+        "detail": "8/8"
+      }
+    ]
+  },
+  "wall_time_s": 1200,
+  "ai": {
+    "totals": {
+      "turns": 6,
+      "failed_turns": 0,
+      "input_tokens": 100000,
+      "output_tokens": 8000,
+      "cache_read_tokens": 50000,
+      "cache_write_tokens": 4000,
+      "cost_usd_est": 0.9,
+      "cost_is_partial": false,
+      "unpriced": []
+    },
+    "by_role": [
+      {
+        "role": "claude-code",
+        "account": "claude-owner-main",
+        "model": "model-b",
+        "turns": 6,
+        "input_tokens": 100000,
+        "output_tokens": 8000,
+        "seconds": 700,
+        "cost_usd_est": 0.9
+      }
+    ]
+  },
+  "needed_person": {
+    "total": 0,
+    "by_kind": {},
+    "list": []
+  },
+  "failures": [],
+  "confounds": [],
+  "diff": {
+    "files": [
+      {
+        "file": "src/app.js",
+        "added": 30,
+        "removed": 4
+      }
+    ],
+    "files_changed": 1,
+    "lines_added": 30,
+    "lines_removed": 4,
+    "new_files": []
+  },
+  "artifacts": {
+    "work_dir": "/Users/example/bench/work/s0__orch-model-b__task-beta__run-1",
+    "transcripts": [
+      "/Users/example/bench/work/b/t1.jsonl"
+    ],
+    "person_log": "/Users/example/bench/work/b/person.log"
+  },
+  "driver": "claude-code-with-person",
+  "end_reason": "said_done",
+  "claude_code": {
+    "command": "claude -p ...",
+    "account_folder": "/Users/example/.claude",
+    "session_id": "abc",
+    "calls": []
+  },
+  "claude_code_version": "2.1.0",
+  "person_agent": {
+    "model": "person-model",
+    "account": "claude-person",
+    "account_folder": "/Users/example/.claude-person",
+    "cost_usd": 0.02
+  },
+  "person_exchanges": [
+    {
+      "at": "2026-12-01T10:02:00.000Z",
+      "after_call": 1,
+      "claude_said": "Should totals round half up? Contact me at someone@example.com",
+      "action": "answer",
+      "kind": "clarification",
+      "person_said": "Yes, half up.",
+      "reason": "asked"
+    },
+    {
+      "at": "2026-12-01T10:15:00.000Z",
+      "after_call": 2,
+      "claude_said": "Done.",
+      "action": "end",
+      "says_done": true,
+      "reason": "done"
+    }
+  ],
+  "roles_used": {
+    "roles": [
+      "claude-code"
+    ],
+    "distinct": 1
+  }
+}

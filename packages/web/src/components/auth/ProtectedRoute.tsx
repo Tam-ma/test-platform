@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect } from 'react';
+import type { Route } from 'next';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
 
@@ -21,7 +22,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
       // Preserve return URL
       const currentPath = window.location.pathname;
       const returnUrl = encodeURIComponent(currentPath);
-      router.push(`${redirectTo}?returnUrl=${returnUrl}`);
+      router.push(`${redirectTo}?returnUrl=${returnUrl}` as Route);
     }
   }, [isAuthenticated, loading, router, redirectTo]);
 
