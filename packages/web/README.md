@@ -40,7 +40,7 @@ Complete password management implementation including:
 - **Framework**: Next.js 16 (App Router)
 - **React**: React 19
 - **TypeScript**: 5.3+
-- **Styling**: Tailwind CSS 3.4
+- **Styling**: Tailwind CSS 4 (theme in `src/styles/globals.css`)
 - **State Management**: TanStack Query (React Query) v5
 - **Form Management**: React Hook Form 7.53
 - **Validation**: Zod 3.23
@@ -83,13 +83,12 @@ packages/web/
 │   ├── lib/
 │   │   └── api-client.ts        # Axios API client
 │   └── styles/
-│       └── globals.css          # Global styles and Tailwind
+│       └── globals.css          # Global styles and the Tailwind theme
 ├── __tests__/                   # Test files
 │   └── components/
 │       └── APIKeysPage.test.tsx
 ├── package.json
 ├── tsconfig.json
-├── tailwind.config.js
 ├── next.config.js
 ├── jest.config.js
 └── README.md
