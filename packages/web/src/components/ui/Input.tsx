@@ -34,8 +34,8 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             id={inputId}
             type={inputType}
             className={cn(
-              'block w-full px-3 py-2 border rounded-lg shadow-sm transition-colors',
-              'focus:outline-none focus:ring-2 focus:ring-offset-0',
+              'block w-full px-3 py-2 border rounded-lg shadow-xs transition-colors',
+              'focus:outline-hidden focus:ring-2 focus:ring-offset-0',
               'disabled:bg-gray-50 disabled:text-gray-500 disabled:cursor-not-allowed',
               error
                 ? 'border-red-300 focus:border-red-500 focus:ring-red-500'
@@ -53,7 +53,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
             <button
               type="button"
               onClick={() => setShowPassword(!showPassword)}
-              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-gray-500 hover:text-gray-700 focus:outline-none focus:ring-2 focus:ring-primary-500 rounded"
+              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-gray-500 hover:text-gray-700 focus:outline-hidden focus:ring-2 focus:ring-primary-500 rounded-sm"
               aria-label={showPassword ? 'Hide password' : 'Show password'}
             >
               {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}

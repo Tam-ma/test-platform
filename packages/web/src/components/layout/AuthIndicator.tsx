@@ -30,7 +30,7 @@ export const AuthIndicator: React.FC = () => {
     return (
       <div className="flex items-center space-x-2">
         <div className="h-8 w-8 bg-gray-200 rounded-full animate-pulse" />
-        <div className="h-4 w-24 bg-gray-200 rounded animate-pulse" />
+        <div className="h-4 w-24 bg-gray-200 rounded-sm animate-pulse" />
       </div>
     );
   }
@@ -40,7 +40,7 @@ export const AuthIndicator: React.FC = () => {
     return (
       <button
         onClick={() => router.push('/login')}
-        className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500"
+        className="px-4 py-2 text-sm font-medium text-white bg-primary-600 rounded-md hover:bg-primary-700 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-primary-500"
         type="button"
       >
         Sign In
@@ -64,7 +64,7 @@ export const AuthIndicator: React.FC = () => {
         <button
           onClick={() => setShowDropdown(!showDropdown)}
           onBlur={() => setTimeout(() => setShowDropdown(false), 200)}
-          className="flex items-center space-x-2 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 rounded-md"
+          className="flex items-center space-x-2 focus:outline-hidden focus:ring-2 focus:ring-offset-2 focus:ring-primary-500 rounded-md"
           aria-expanded={showDropdown}
           aria-haspopup="true"
           type="button"
@@ -102,7 +102,7 @@ export const AuthIndicator: React.FC = () => {
         {/* Dropdown menu */}
         {showDropdown && (
           <div
-            className="absolute right-0 mt-2 w-48 rounded-md shadow-lg py-1 bg-white ring-1 ring-black ring-opacity-5 z-50"
+            className="absolute right-0 mt-2 w-48 rounded-md shadow-lg py-1 bg-white ring-1 ring-black/5 z-50"
             role="menu"
             aria-orientation="vertical"
           >
