@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertTriangle } from 'lucide-react';
+import { TriangleAlert } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import type { APIKey } from '@/types/api-key.types';
 
@@ -27,7 +27,7 @@ export const RevokeKeyModal: React.FC<RevokeKeyModalProps> = ({
       <div className="space-y-6">
         {/* Warning Icon */}
         <div className="flex items-center justify-center w-12 h-12 mx-auto bg-red-100 rounded-full">
-          <AlertTriangle className="w-6 h-6 text-red-600" />
+          <TriangleAlert className="w-6 h-6 text-red-600" />
         </div>
 
         {/* Title */}
