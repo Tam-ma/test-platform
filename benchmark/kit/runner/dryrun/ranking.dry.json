@@ -1,0 +1,12 @@
+{
+  "_about": "Ranking used ONLY by dry runs. The stand-in provider plays two Claude Code accounts with separate account folders (the app's review rule needs a second account folder, not a second vendor). Since v0.1.22 a Codex account would seal the unattended data folder when it is added, before the ranking can be saved (see configure.mjs), so the stand-in no longer plays Codex. A dry run checks the runner, not the ranking.",
+  "ranking_id": "dry-claude-claude-b",
+  "taken_from": "runner/dryrun/ranking.dry.json",
+  "saved_orders": 0,
+  "accounts": [
+    { "account": "claude", "driver": "claude", "account_home": "system", "enabled": true, "billing": "subscription", "models": [] },
+    { "account": "claude-b", "driver": "claude", "account_home": { "custom": "{BENCH_ROOT}/dry-accounts/claude-b" }, "enabled": true, "billing": "subscription", "models": [] }
+  ],
+  "chains": [],
+  "tiers": {}
+}

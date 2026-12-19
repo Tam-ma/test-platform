@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import type { Route } from 'next';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -46,8 +47,13 @@ export default function LoginPage() {
       if (user && !user.emailVerified) {
         router.push(`/verify-email?email=${encodeURIComponent(user.email)}`);
       } else {
-        const returnUrl = searchParams.get('returnUrl') || '/dashboard';
-        router.push(returnUrl);
+        // Only follow same-site paths, so a crafted link can't send users to another site.
+        const requested = searchParams?.get('returnUrl');
+        const returnUrl =
+          requested && requested.startsWith('/') && !requested.startsWith('//')
+            ? requested
+            : '/dashboard';
+        router.push(returnUrl as Route);
       }
     }
   }, [isAuthenticated, user, router, searchParams]);

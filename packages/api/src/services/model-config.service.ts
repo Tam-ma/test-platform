@@ -8,10 +8,10 @@ import { nanoid } from 'nanoid'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import { llmModels, userModelConfigs, modelUsage, systemConfig } from '../db/schema'
 import type {
-  SelectLLMModel,
-  SelectUserModelConfig,
+  LLMModel as SelectLLMModel,
+  UserModelConfig as SelectUserModelConfig,
   InsertModelUsage,
-  SelectSystemConfig,
+  SystemConfig as SelectSystemConfig,
 } from '../db/schema'
 
 export class ModelConfigService {
@@ -213,10 +213,12 @@ export class ModelConfigService {
       throw new Error(`Model not found: ${data.modelId}`)
     }
 
-    // Calculate costs in micro-dollars
-    const inputCostUsd = Math.round((data.inputTokens / 1_000_000) * model.inputPricePer1M)
-    const outputCostUsd = Math.round((data.outputTokens / 1_000_000) * model.outputPricePer1M)
-    const totalCostUsd = inputCostUsd + outputCostUsd
+    // Calculate costs in micro-dollars (null when the model's price is unknown)
+    const { inputCostUsd, outputCostUsd, totalCostUsd } = calculateCost(
+      model,
+      data.inputTokens,
+      data.outputTokens
+    )
 
     const usageRecord: InsertModelUsage = {
       id: nanoid(),
@@ -273,17 +275,13 @@ export class ModelConfigService {
     if (options?.startDate) conditions.push(sql`${modelUsage.timestamp} >= ${options.startDate}`)
     if (options?.endDate) conditions.push(sql`${modelUsage.timestamp} <= ${options.endDate}`)
 
-    let query = this.db.select().from(modelUsage).where(and(...conditions)) as any
-    if (options?.limit) {
-      query = query.limit(options.limit) as any
-    }
-
-    const usage = await query
+    const query = this.db.select().from(modelUsage).where(and(...conditions))
+    const usage = options?.limit ? await query.limit(options.limit) : await query
 
     const totalRequests = usage.length
     const successfulRequests = usage.filter((u) => u.success).length
     const totalTokens = usage.reduce((sum, u) => sum + u.totalTokens, 0)
-    const totalCostUsd = usage.reduce((sum, u) => sum + u.totalCostUsd, 0)
+    const totalCostUsd = usage.reduce((sum, u) => sum + (u.totalCostUsd ?? 0), 0)
     const averageLatencyMs =
       usage.filter((u) => u.latencyMs).reduce((sum, u) => sum + (u.latencyMs || 0), 0) /
       usage.filter((u) => u.latencyMs).length
@@ -305,7 +303,7 @@ export class ModelConfigService {
       if (existing) {
         existing.requests++
         existing.tokens += record.totalTokens
-        existing.costUsd += record.totalCostUsd
+        existing.costUsd += record.totalCostUsd ?? 0
       } else {
         const model = await this.getModelById(record.modelId)
         byModelMap.set(record.modelId, {
@@ -313,7 +311,7 @@ export class ModelConfigService {
           modelName: model?.displayName || record.modelId,
           requests: 1,
           tokens: record.totalTokens,
-          costUsd: record.totalCostUsd,
+          costUsd: record.totalCostUsd ?? 0,
         })
       }
     }
@@ -379,7 +377,8 @@ export class ModelConfigService {
       .from(modelUsage)
       .where(and(eq(modelUsage.userModelConfigId, configId), sql`${modelUsage.timestamp} >= ${startOfMonth}`))
 
-    const currentMonthCostUsd = monthUsage.reduce((sum, u) => sum + u.totalCostUsd, 0)
+    // Usage of a model with no known price has no cost and is not counted against the budget.
+    const currentMonthCostUsd = monthUsage.reduce((sum, u) => sum + (u.totalCostUsd ?? 0), 0)
 
     // Calculate today's usage
     const startOfDay = new Date()
@@ -414,10 +413,14 @@ export function calculateCost(
   inputTokens: number,
   outputTokens: number
 ): {
-  inputCostUsd: number
-  outputCostUsd: number
-  totalCostUsd: number
+  inputCostUsd: number | null
+  outputCostUsd: number | null
+  totalCostUsd: number | null
 } {
+  // An unknown price gives an unknown cost, never zero.
+  if (model.inputPricePer1M == null || model.outputPricePer1M == null) {
+    return { inputCostUsd: null, outputCostUsd: null, totalCostUsd: null }
+  }
   const inputCostUsd = Math.round((inputTokens / 1_000_000) * model.inputPricePer1M)
   const outputCostUsd = Math.round((outputTokens / 1_000_000) * model.outputPricePer1M)
   const totalCostUsd = inputCostUsd + outputCostUsd
@@ -428,7 +431,8 @@ export function calculateCost(
 /**
  * Format micro-dollars to USD string
  */
-export function formatCost(microDollars: number): string {
+export function formatCost(microDollars: number | null): string {
+  if (microDollars == null) return 'unknown'
   const dollars = microDollars / 1_000_000
   return `$${dollars.toFixed(6)}`
 }

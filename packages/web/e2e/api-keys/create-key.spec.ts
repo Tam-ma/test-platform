@@ -262,7 +262,7 @@ test.describe('API Key Creation', () => {
 
     // Try invalid rate limit
     await page.fill('[name="rateLimit"], #rateLimit', '-1');
-    await page.blur('[name="rateLimit"], #rateLimit');
+    await page.locator('[name="rateLimit"], #rateLimit').blur();
 
     // Verify validation error
     const rateLimitError = page.locator('[id*="rateLimit"][role="alert"]');
@@ -278,7 +278,7 @@ test.describe('API Key Creation', () => {
 
     // Try invalid expiration
     await page.fill('[name="expiresInDays"], #expiresInDays', '0');
-    await page.blur('[name="expiresInDays"], #expiresInDays');
+    await page.locator('[name="expiresInDays"], #expiresInDays').blur();
 
     // Verify validation error or minimum value
     const expirationError = page.locator('[id*="expires"][role="alert"]');
