@@ -131,7 +131,10 @@ test('tree kill: stops the tracked child, its grandchild and a detached child wh
     const child = spawn(process.execPath, ['-e', script], { stdio: 'ignore', cwd: '/' });
     sb.track(child.pid);
     const pids = await waitFor(() => fs.existsSync(pidsFile) && JSON.parse(fs.readFileSync(pidsFile, 'utf8')));
-    sb.tracker.sample();
+    // A sample may be running already (then this one is skipped): sample until the tracker has seen both.
+    const seen = () => [pids.g, pids.d].every((p) => [...sb.tracker.seen.values()].some((r) => r.pid === p));
+    for (let i = 0; i < 50 && !seen(); i++) { await sb.tracker.sample(); if (!seen()) await sleep(100); }
+    assert.ok(seen(), 'the tracker saw the grandchild and the detached child');
     // The parent goes away: the detached child is now an orphan with its own session and no tie
     // to the run except the tracker having seen it.
     process.kill(child.pid, 'SIGKILL');
