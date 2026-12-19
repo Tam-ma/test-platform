@@ -1,5 +1,6 @@
 'use client';
 
+import { Suspense } from 'react';
 import { AuthProvider } from '@/contexts/AuthContext';
 
 export default function LoginLayout({
@@ -7,5 +8,9 @@ export default function LoginLayout({
 }: {
   children: React.ReactNode;
 }) {
-  return <AuthProvider>{children}</AuthProvider>;
+  return (
+    <AuthProvider>
+      <Suspense>{children}</Suspense>
+    </AuthProvider>
+  );
 }
