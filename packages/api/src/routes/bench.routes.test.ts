@@ -1964,4 +1964,52 @@ describe('/v1/bench ingest (B2)', () => {
     const after = await h.db.select().from(runChecks).where(eq(runChecks.id, uiq!.id))
     expect(after[0]?.kind).toBe('ui_quality')
   })
+
+  it('stores the kit leak audit as a machine_leak check and counts leaked runs in the comparison', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'leak-batch' })
+    expect(batchRes.status).toBe(201)
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const base = {
+      schema: 'tamma-benchmark-run/2',
+      driver: 'ui',
+      setup: { id: 1, label: 'Tamma' },
+      orchestrator: { account: 'codex', model: 'gpt-6.2-astra', provider: 'codex' },
+      task: { id: 'roombook-move', slug: 'roombook-move', kind: 'feature', project: 'roombook', title: 'Move', request: 'Move booking' },
+      kit_checks: { pass: true, checks: [{ id: 'npm_test_on_main', ok: true, detail: '48/48 pass' }] },
+    }
+    const leaky = {
+      ...structuredClone(base),
+      run_id: 's1__orch-astra__task-roombook-move__run-leak',
+      outcome: 'setup_problem',
+      outcome_before_leak_check: 'done',
+      kit_checks: { ...base.kit_checks, pass: false, pass_before_leak_check: true },
+      machine_leaks: {
+        clean: false,
+        leaks: [
+          { kind: 'listener', where: 'tcp 127.0.0.1:5173', detail: 'pid 123 node /Users/someone/TammaBench/x/vite', cleaned: true },
+          { kind: 'file', where: 'home/.stray-config', detail: 'created by the run', cleaned: true },
+        ],
+        unattributed: [],
+      },
+    }
+    const tidy = { ...structuredClone(base), run_id: 's1__orch-astra__task-roombook-move__run-tidy', outcome: 'done', machine_leaks: { clean: true, leaks: [], unattributed: [] } }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, leaky)).status).toBe(201)
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, tidy)).status).toBe(201)
+
+    const [stored] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.runKey, leaky.run_id))
+    const checks = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, stored!.id))
+    const leak = checks.find((c) => c.checkId === 'machine_leaks')
+    expect(leak).toMatchObject({ kind: 'machine_leak', pass: false, totalCount: 2 })
+    expect(leak?.detail).toContain('listener tcp 127.0.0.1:5173')
+    expect(leak?.detail).toContain('file home/.stray-config')
+    expect(leak?.detail).not.toContain('/Users/someone')
+    expect(stored?.outcome).toBe('setup_problem')
+
+    const cmp = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/comparison`)
+    expect(cmp.status).toBe(200)
+    expect(((await cmp.json()) as { data: unknown[] }).data).toEqual([
+      expect.objectContaining({ runs: 2, setupProblems: 1, machineLeaks: 1, passed: 1 }),
+    ])
+  })
 })

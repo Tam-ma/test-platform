@@ -46,6 +46,9 @@ import { CLEANUP_BUDGET_MS, createScoringBudget, evaluateBounded, remainingBudge
 import { runUiQualityCheck, UI_QUALITY_MAX_MS } from './lib/ui-quality.mjs';
 import { ensureBuilt, prepareXctestrun, startToolServer, stopToolServer } from './lib/ui/xcui-server.mjs';
 import { AX_VIDEO_METHOD, ensureAxBuilt, startAxToolServer } from './lib/ui/ax-server.mjs';
+import { appEnvFor, finishRunSandbox, sandboxSettings, startRunSandbox, tempEnvFor, writeAgentShims } from './lib/run-sandbox.mjs';
+import { endOnSignals } from './lib/sandbox/index.mjs';
+import { probeLogins } from './lib/login-probe.mjs';
 import { ToolClient } from './lib/ui/tool-client.mjs';
 import { VIDEO_METHOD, WindowRecorder } from './lib/ui/recorder.mjs';
 import { ensurePlacer, placeAndCheck, placementAllowed } from './lib/ui/placement.mjs';
@@ -175,6 +178,23 @@ if (setup.jev) {
   }
 }
 const pricing = loadPricing();
+// One sandbox root per run (runner/lib/run-sandbox.mjs; benchmark/README.md "Sandbox").
+const SANDBOX = sandboxSettings(ui);
+let currentSb = null;
+/** The app's and its daemon's environment: cleanEnv, with temp files and caches in the run's sandbox. */
+const appEnv = (h) => appEnvFor(currentSb, cleanEnv(h));
+/** The person agent as the run uses it (BENCH_PERSON_* override config/ui-driver.json). */
+const personBase = () => ({
+  ...ui.person,
+  ...(process.env.BENCH_PERSON_CLI
+    ? {
+        cli: process.env.BENCH_PERSON_CLI,
+        model: process.env.BENCH_PERSON_MODEL || ui.person.model,
+        account: process.env.BENCH_PERSON_ACCOUNT || process.env.BENCH_PERSON_CLI,
+        env: process.env.BENCH_PERSON_CLI === 'claude' ? ui.person.env : {},
+      }
+    : {}),
+});
 
 /** Problems that stop a run before anything starts (no AI usage). */
 function preflight() {
@@ -198,7 +218,35 @@ function preflight() {
   return { problems, permissions, recording: { method: WANT_VIDEO } };
 }
 
-async function oneRun({ taskId, n }) {
+/**
+ * One run, inside its sandbox: when the run ends (any way), its processes are stopped, the machine is
+ * audited, and a leak turns the result into a setup_problem (runner/lib/run-sandbox.mjs).
+ */
+async function oneRun(opts) {
+  const ctx = { sb: null, resultFile: null };
+  let out = null;
+  let offSignals = () => {};
+  try {
+    out = await oneRunInner(opts, ctx, (sb) => { offSignals = endOnSignals(sb); });
+  } finally {
+    offSignals();
+    if (ctx.sb) {
+      const started = Boolean(out?.result && !out.setupProblem && !out.skipped);
+      try {
+        const rec = await finishRunSandbox(ctx.sb, { result: started ? out.result : null, resultFile: started ? ctx.resultFile : null, log });
+        if (out) out.machineLeaks = rec;
+        if (!started && rec.clean) ctx.sb.discard();
+        else if (!started) log(`  sandbox kept for inspection: ${ctx.sb.rr.root}`);
+      } catch (e) {
+        log(`  ! sandbox end failed: ${e.message}`);
+      }
+      currentSb = null;
+    }
+  }
+  return out;
+}
+
+async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
   const localTask = loadTask(taskId, { allowVersioned: true });
   const limits = resolveLimits({ policy: { limits: POLICY_LIMITS }, task: localTask, override: args['timeout-minutes'] });
   // The kit stops waiting at the ceiling; the rest of the kit reads it from policy.limits.run_timeout_minutes.
@@ -248,12 +296,34 @@ async function oneRun({ taskId, n }) {
     log(`  written: ${file}`);
     return { id, setupProblem: [msg], permissions: [], checked: CHECK, result: null };
   }
-  const workDir = path.join(workRoot, `${id}__${stamp}`);
-  const runFolder = path.join(localRoot, 'h', `u${setup.id}${localTask.id}${n}-${Date.now().toString(36)}`);
+  // The app's data folder name is short: the daemon socket lives in it (104 bytes on macOS).
+  const shortId = `u${setup.id}${localTask.id}${n}-${Date.now().toString(36)}`;
+  let sb = null;
+  if (SANDBOX.enabled) {
+    try {
+      sb = await startRunSandbox({ runId: `${id}__${stamp}`, localId: shortId, appPath: app.path, seatHome: seatKind ? seatHome(seatKind) : null, settings: SANDBOX });
+    } catch (e) {
+      const msg = `sandbox: ${e instanceof Error ? e.message : String(e)}`;
+      const file = path.join(BENCH_ROOT, 'logs', `${CHECK ? 'check-ui' : 'setup-problem-ui'}__${id}__${stamp}.json`);
+      writeJson(file, { schema: 'tamma-benchmark-run/2', driver: 'ui', run_id: id, outcome: 'setup_problem', task: { id: localTask.id, slug: localTask.slug }, setup_problems: [msg] });
+      log('  The run was NOT started (no AI usage was spent). Fix these first:');
+      log(`    - ${msg}`);
+      log(`  written: ${file}`);
+      return { id, setupProblem: [msg], permissions: [], checked: CHECK, result: null };
+    }
+    ctx.sb = sb;
+    currentSb = sb;
+    onSandbox(sb);
+    log(`  sandbox: ${sb.rr.root} (app data ${sb.rr.local}, project ${sb.rr.projects}; write sandbox ${sb.sandboxed ? 'on' : 'OFF'})`);
+  }
+  ctx.resultFile = resultFile;
+  const workDir = sb ? sb.rr.dirs.work : path.join(workRoot, `${id}__${stamp}`);
+  // A test seat run moves the seat folder here when it ends (finishTestSeat).
+  const runFolder = sb ? (seatKind ? path.join(sb.rr.local, 'seat-run') : sb.rr.dirs.appHome) : path.join(localRoot, 'h', shortId);
   // A Tamma AI run uses the test seat's own folder (its sign-in is in the keychain, scoped to that
   // path); finishTestSeat() moves it to runFolder when the run ends, so runFolder is the record.
   const home = seatKind ? seatHome(seatKind) : runFolder;
-  const projectDir = path.join(projectsRoot, `${id}__${stamp}`, localTask.project);
+  const projectDir = path.join(sb ? sb.rr.projects : path.join(projectsRoot, `${id}__${stamp}`), localTask.project);
   const frozenTaskDirs = [localTask?.dir ? path.dirname(localTask.dir) : null].filter(Boolean);
   const isolation = checkRunIsolation({
     projectDir,
@@ -396,6 +466,19 @@ async function oneRun({ taskId, n }) {
   const pre = preflight();
   result.video = { method: pre.recording.method };
   if (pre.problems.length || pre.permissions.length) return stopBeforeStart(pre.problems, pre.permissions);
+  // The person agent's and the judges' logins answer one turn each before the app starts: a login
+  // that cannot run (signed out, payment due, out of quota) is a setup problem now, not a run that
+  // ends not_started or unjudged later.
+  if (!CHECK) {
+    const lp = probeLogins({ person: personBase(), judges: JUDGE ? roles.judges || [] : [] }, { cwd: sb ? sb.rr.dirs.tmp : undefined });
+    result.login_probe = lp.probes;
+    log(`  login probe: ${lp.probes.map((p) => `${p.role} ${p.ok ? 'ok' : 'FAILED'}${p.cached ? ' (cached)' : ''}`).join(', ')}`);
+    if (!lp.ok) {
+      result.outcome = 'setup_problem';
+      result.end_reason = 'login_probe_failed';
+      return stopBeforeStart(lp.problems);
+    }
+  }
   fs.mkdirSync(workDir, { recursive: true });
   let built;
   let placer;
@@ -435,7 +518,7 @@ async function oneRun({ taskId, n }) {
     // driver: `tamma unattended init`, a plain daemon, the unattended setup commands, then
     // configure(). The runner's daemon is stopped before Desktop opens the folder; Desktop then
     // takes it over as the person's app.
-    const daemonEnv = cleanEnv(home);
+    const daemonEnv = appEnv(home);
     // Tamma AI setups: the benchmark's own test seat (paid or free). The run gets the seat folder,
     // fresh from its pristine copy; finishTestSeat() moves it to runFolder when the run ends.
     if (seatKind) {
@@ -504,11 +587,11 @@ async function oneRun({ taskId, n }) {
     // ---- 2. the tool server (AX by default; XCUITest when tool_server.kind is "xcuitest") -------
     try {
       if (KIND === 'ax') {
-        server = await startAxToolServer({ bin: built.bin, port: ui.tool_server.port, appPath: app.path, launchEnv: cleanEnv(home), logFile: result.artifacts.tool_server_log });
+        server = await startAxToolServer({ bin: built.bin, port: ui.tool_server.port, appPath: app.path, launchEnv: SANDBOX.wrapAgents && sb ? writeAgentShims(sb, SANDBOX, appEnv(home)) : appEnv(home), logFile: result.artifacts.tool_server_log });
       } else {
         // A per-run copy of the .xctestrun with Xcode's own screen capture turned off.
         runXctestrun = prepareXctestrun(built.xctestrun, `run-${id}-${stamp}`);
-        server = await startToolServer({ xctestrun: runXctestrun, port: ui.tool_server.port, appPath: app.path, launchEnv: cleanEnv(home), logFile: result.artifacts.tool_server_log, readyTimeoutMs: ui.tool_server.ready_timeout_s * 1000 });
+        server = await startToolServer({ xctestrun: runXctestrun, port: ui.tool_server.port, appPath: app.path, launchEnv: SANDBOX.wrapAgents && sb ? writeAgentShims(sb, SANDBOX, appEnv(home)) : appEnv(home), logFile: result.artifacts.tool_server_log, readyTimeoutMs: ui.tool_server.ready_timeout_s * 1000 });
       }
     } catch (e) {
       if (e.permission) return stopBeforeStart([], [{ what: e.permission.what, app: KIND === 'ax' ? (allowed.app ?? 'the app that runs the runner') : 'Xcode (xcodebuild UI test runner)', pane: e.permission.what === 'automation_mode' ? 'an admin password prompt / automationmodetool (Automation Mode)' : 'System Settings > Privacy & Security > Accessibility', message: e.permission.message }]);
@@ -644,17 +727,12 @@ async function oneRun({ taskId, n }) {
       return Date.now() - endedSeen > ui.limits.stop_after_work_ended_minutes * 60000 ? `work ended (${ended.how}) ${ui.limits.stop_after_work_ended_minutes} min before and the person had not finished` : null;
     };
     // A long run may need more resumes of the person's session (task.json limits.ui_person_max_resumes).
+    const pb = personBase();
     const personCfg = {
-      ...ui.person,
+      ...pb,
       max_resumes: task.limits?.ui_person_max_resumes ?? ui.person.max_resumes,
-      ...(process.env.BENCH_PERSON_CLI
-        ? {
-            cli: process.env.BENCH_PERSON_CLI,
-            model: process.env.BENCH_PERSON_MODEL || ui.person.model,
-            account: process.env.BENCH_PERSON_ACCOUNT || process.env.BENCH_PERSON_CLI,
-            env: process.env.BENCH_PERSON_CLI === 'claude' ? ui.person.env : {},
-          }
-        : {}),
+      // Its temp files and caches go into the run's sandbox; its sign-in stays where it is.
+      env: { ...(pb.env || {}), ...tempEnvFor(sb) },
     };
     person = await runPerson({ personCfg, mcpCfg, answerServer, prompt, workDir, deadlineMs, stopCheck, log });
     stoppedWaitingMs = Date.now();
@@ -896,7 +974,7 @@ async function oneRun({ taskId, n }) {
       try {
         const evalTimeoutMs = scoring.evalTimeoutMs();
         log(`  post-run: running kit checks (scoring budget ${Math.round(scoring.budgetMs / 1000)}s total, eval cap ${Math.round(evalTimeoutMs / 1000)}s)`);
-        const ev = await evaluateBounded({ task, projectDir, baseline, workDir, timeoutMs: evalTimeoutMs, skipQuality: false });
+        const ev = await evaluateBounded({ task, projectDir, baseline, workDir, timeoutMs: evalTimeoutMs, skipQuality: false, ...(sb ? { env: sb.env({ keepHome: true }), wrap: SANDBOX.wrapChecks ? sb.wrap : null } : {}) });
         if (!ev.ok || !ev.evaluation) {
           fail(ev.timedOut ? 'post_run_timeout' : 'judge', ev.timedOut ? 'kit checks timed out in scoring budget' : 'checking the outcome failed', ev.error || 'unknown error');
           result.kit_checks = {
@@ -971,7 +1049,7 @@ async function oneRun({ taskId, n }) {
             task,
             projectDir,
             baseline,
-            judges: roles.judges,
+            judges: (roles.judges || []).map((j) => ({ ...j, env: { ...(j.env || {}), ...tempEnvFor(sb) } })),
             workDir,
             enabled: JUDGE && Boolean(workflowId),
             orchestratorSaidDone: result.orchestrator_done.said_done,
@@ -1064,7 +1142,7 @@ async function waitFolderFree(home) {
 /** Start the daemon on the finished data folder once more (no app, no AI): the full log and plan usage. */
 async function reopenAndRead(home, appInfo, setupObj, conf, logFile, { deadlineMs = Infinity } = {}) {
   await waitFolderFree(home);
-  const d = await startDaemon({ tammadBin: appInfo.tammad, home, logFile, env: cleanEnv(home), extraArgs: daemonArgs(setupObj), allowExisting: true });
+  const d = await startDaemon({ tammadBin: appInfo.tammad, home, logFile, env: appEnv(home), extraArgs: daemonArgs(setupObj), allowExisting: true });
   const c = await DaemonClient.connect(home);
   try {
     const events = await replayAll(c);

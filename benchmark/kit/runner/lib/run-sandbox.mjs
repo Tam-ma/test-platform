@@ -1,0 +1,112 @@
+// The UI driver's use of the sandbox library (lib/sandbox): one sandbox per run, its environment for
+// the app and the programs the kit starts, and what a leak does to the result.
+//
+// Settings (config/ui-driver.json `sandbox`, all optional):
+//   enabled       true    one sandbox root per run (BENCH_SANDBOX=0 turns it off for a run)
+//   wrap_checks   true    the kit's own checks (evaluation worker: npm test, hidden checks, dev
+//                         servers) run under the write sandbox
+//   wrap_agents   false   the coding agents the app starts run under the write sandbox, through PATH
+//                         shims (needs `agent_writable` for their sign-in folders; see the README)
+//   agent_writable []     folders the agents may write besides the run roots (their sign-ins)
+//   ignore        []      audit entries never counted, as "<label>/<glob>" (e.g. "home/Library/Caches/<bundle id>")
+import fs from 'node:fs';
+import path from 'node:path';
+import { beginRun } from './sandbox/index.mjs';
+import { profileText, writeShims } from './sandbox/seatbelt.mjs';
+import { expandHome } from './app.mjs';
+import { mask } from './util.mjs';
+
+export const sandboxSettings = (ui) => {
+  const s = ui?.sandbox ?? {};
+  return {
+    enabled: process.env.BENCH_SANDBOX !== '0' && s.enabled !== false,
+    wrapChecks: s.wrap_checks !== false,
+    wrapAgents: s.wrap_agents === true,
+    agentWritable: (s.agent_writable ?? []).map(expandHome),
+    ignore: s.ignore ?? [],
+  };
+};
+
+/** Env vars that move a program's temp files and caches into the run root (HOME stays). */
+const TEMP_KEYS = ['TMPDIR', 'TMP', 'TEMP', 'XDG_CACHE_HOME', 'npm_config_cache', 'NPM_CONFIG_CACHE', 'npm_config_store_dir', 'BUN_INSTALL_CACHE_DIR', 'YARN_CACHE_FOLDER', 'PIP_CACHE_DIR', 'CARGO_TARGET_DIR', 'CARGO_BUILD_BUILD_DIR', 'BENCH_RUN_ID', 'BENCH_RUN_ROOT'];
+
+/**
+ * Start the run's sandbox. `appPath` is the benchmark app bundle: the process the app runs as is
+ * adopted when its daemon shows up in the run's data folder.
+ */
+export async function startRunSandbox({ runId, localId, appPath, seatHome = null, settings }) {
+  const appExe = path.join(appPath, 'Contents', 'MacOS') + path.sep;
+  const sb = await beginRun({
+    runId,
+    localId,
+    extraRoots: seatHome ? [seatHome] : [],
+    ignore: settings.ignore,
+    runnerChildren: true,
+    adoptParent: (row) => row.command.startsWith(appExe),
+  });
+  // `tamma unattended init` makes the data folder itself, as before the sandbox.
+  try { fs.rmdirSync(sb.rr.dirs.appHome); } catch {}
+  return sb;
+}
+
+const AGENT_TOOLS = ['claude', 'codex', 'opencode', 'agy', 'gemini'];
+
+/**
+ * wrap_agents: PATH shims that run each coding agent the app starts under a write sandbox that
+ * also allows its sign-in folders (agent_writable). Returns the app env with the shims first on PATH.
+ */
+export function writeAgentShims(sb, settings, env) {
+  const profile = path.join(sb.rr.dirs.sandbox, 'agents.sb');
+  const protect = [sb.rr.dirs.sandbox, ...['.bench-run.json', '.alive', '.retained', 'machine-leaks.json'].map((n) => path.join(sb.rr.root, n))];
+  fs.writeFileSync(profile, profileText({ writable: [...sb.rr.roots, ...settings.agentWritable], protect }));
+  const dirs = String(env.PATH || '').split(':').filter((d) => d && d !== sb.rr.dirs.shims);
+  const tools = {};
+  for (const t of AGENT_TOOLS) {
+    const hit = dirs.map((d) => path.join(d, t)).find((p) => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } });
+    if (hit) tools[t] = fs.realpathSync(hit);
+  }
+  writeShims(sb.rr, profile, tools);
+  return { ...env, PATH: [sb.rr.dirs.shims, ...dirs].join(':') };
+}
+
+/** The app's (and its daemon's) environment: temp files and caches in the run root, sign-ins where they are. */
+export function appEnvFor(sb, base) {
+  return sb ? sb.env({ keepHome: true }, base) : base;
+}
+
+/** Extra env entries for a program the kit starts with its own clean env (person agent, judges). */
+export function tempEnvFor(sb) {
+  if (!sb) return {};
+  const e = sb.env({ keepHome: true }, {});
+  return Object.fromEntries(TEMP_KEYS.filter((k) => e[k] !== undefined).map((k) => [k, e[k]]));
+}
+
+/**
+ * The end of a run: stop and audit, then put the audit into the result. A leak makes the run a
+ * `setup_problem` (never a pass); the outcome and kit pass it had are kept next to it.
+ * Returns the leak record.
+ */
+export async function finishRunSandbox(sb, { result = null, resultFile = null, log = () => {} } = {}) {
+  const end = await sb.end();
+  const rec = end.machine_leaks;
+  const shown = { ...rec, leaks: rec.leaks.map((l) => ({ ...l, detail: mask(String(l.detail)) })), unattributed: rec.unattributed.map((l) => ({ ...l, detail: mask(String(l.detail)) })), containment: { ...rec.containment, survivors: rec.containment.survivors.map((s) => ({ ...s, command: mask(s.command) })), bystanders: rec.containment.bystanders.map((s) => ({ ...s, command: mask(s.command) })) } };
+  log(`  sandbox: ${rec.clean ? 'clean' : `LEAKS (${rec.leaks.length})`} — stopped ${rec.containment.stopped}, force-killed ${rec.containment.force_killed}, unattributed ${rec.unattributed.length}${rec.containment.bystanders.length ? `, bystanders ${rec.containment.bystanders.length}` : ''}`);
+  for (const l of rec.leaks) log(`    leak ${l.kind} ${l.where}: ${mask(String(l.detail)).slice(0, 200)}${l.cleaned ? ' (cleaned)' : ''}`);
+  if (result && resultFile && fs.existsSync(resultFile)) {
+    let r;
+    try { r = JSON.parse(fs.readFileSync(resultFile, 'utf8')); } catch { r = null; }
+    if (r && r.run_id === result.run_id) {
+      r.machine_leaks = shown;
+      r.sandbox = { run_root: mask(sb.rr.root), write_sandbox: rec.write_sandbox };
+      if (!rec.clean) {
+        r.outcome_before_leak_check = r.outcome;
+        r.outcome = 'setup_problem';
+        r.setup_problems = [...(r.setup_problems ?? []), `machine leaks: ${rec.leaks.map((l) => `${l.kind} ${l.where}`).join('; ').slice(0, 600)}`];
+        if (r.kit_checks) { r.kit_checks.pass_before_leak_check = r.kit_checks.pass; r.kit_checks.pass = false; }
+        r.failures = [...(r.failures ?? []), { stage: 'machine_leaks', reason: 'the run left something on the machine outside its sandbox', detail: rec.leaks.map((l) => `${l.kind} ${l.where}: ${mask(String(l.detail))}`).join(' | ').slice(0, 2000), at: new Date().toISOString() }];
+      }
+      fs.writeFileSync(resultFile, JSON.stringify(r, null, 2) + '\n');
+    }
+  }
+  return rec;
+}

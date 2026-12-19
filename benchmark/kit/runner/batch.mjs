@@ -55,6 +55,7 @@ import { dropOwnerJevKey, readOwnerJevKeyOnce } from './lib/setups.mjs';
 import { queryStore } from './lib/store-read.mjs';
 import { isTooSlow } from './lib/limits.mjs';
 import { checkPlatformReachable, matchesExpectedTaskVersion, parseTaskRef } from './lib/platform.mjs';
+import { sweepOld } from './lib/sandbox/index.mjs';
 
 
 const args = parseArgs(process.argv.slice(2));
@@ -378,6 +379,17 @@ function pauseIfLoop(id, file, r) {
 
 async function main() {
   fs.mkdirSync(path.dirname(LOG), { recursive: true });
+  // Startup sweep: run sandboxes older than 24 h that were never retained, whose runner stopped and
+  // that nothing uses (crashed or abandoned runs). benchmark/README.md "Sandbox".
+  if (DRIVER === 'ui' && process.env.BENCH_SANDBOX !== '0') {
+    try {
+      const gone = sweepOld();
+      if (gone.length) log(`sandbox sweep: removed ${gone.length} old run folder(s): ${gone.join(', ')}`);
+      for (const s of gone.skipped ?? []) log(`sandbox sweep: kept ${s.root} (${s.why})`);
+    } catch (e) {
+      log(`sandbox sweep skipped: ${e.message}`);
+    }
+  }
   if (!PLATFORM_DRIVERS.has(DRIVER)) {
     const versioned = TASKS.filter((t) => String(t).includes('@'));
     if (versioned.length) {

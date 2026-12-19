@@ -92,6 +92,14 @@ export const runFileSchema = z.looseObject({
     })
     .nullable()
     .optional(),
+  // The kit's leak audit (benchmark/README.md "Sandbox"): what the run left on the machine.
+  machine_leaks: z
+    .looseObject({
+      clean: bool,
+      leaks: z.array(z.looseObject({ kind: str, where: str, detail: str, cleaned: bool })).optional(),
+    })
+    .nullable()
+    .optional(),
   asked_before_building: bool,
   ambiguity: z
     .looseObject({
