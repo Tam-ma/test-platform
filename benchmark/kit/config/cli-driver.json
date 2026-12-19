@@ -1,0 +1,13 @@
+{
+ "_about": "Settings for --driver cli: the same AI person as the UI driver (config/ui-driver.json person, limits), who may use only the `tamma` command-line tool of the same release, never the Tamma Desktop window. The person's model, sign-in folder, resumes and wait limits are read from config/ui-driver.json so the two drivers stay the same; only the settings below are CLI-specific.",
+ "local_root": "{BENCH_ROOT}/hc",
+ "_local_root_about": "Where each CLI run's data folder (--home) lives. Short, because the daemon's socket lives inside it (macOS allows 104 bytes). Always an unattended folder made by `tamma unattended init`; never ~/.tamma.",
+ "projects_root": "{BENCH_ROOT}/projects-cli",
+ "work_root": "{BENCH_ROOT}/work-cli",
+ "results_dir": "{BENCH_ROOT}/results-cli",
+ "output_max_chars": 24000,
+ "_output_about": "A command's output is shown to the person up to this many characters; the full output is saved under <work>/cli-out/.",
+ "command_timeout_s": 300,
+ "threads_wait_extra_s": 30,
+ "max_command_timeout_s": 900
+}
