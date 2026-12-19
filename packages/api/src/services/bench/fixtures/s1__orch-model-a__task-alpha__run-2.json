@@ -1,0 +1,189 @@
+{
+  "schema": "tamma-benchmark-run/2",
+  "run_id": "s1__orch-model-a__task-alpha__run-2",
+  "dry_run": false,
+  "setup": {
+    "id": 1,
+    "label": "No playbook, Jev off",
+    "tamma_ai": "off",
+    "jev": false
+  },
+  "orchestrator": {
+    "account": "claude-owner-main",
+    "model": "model-a",
+    "provider": "claude-code"
+  },
+  "ranking": {
+    "id": "rk1",
+    "file": "config/ranking.json",
+    "accounts": [
+      "claude-owner-main",
+      "codex-owner"
+    ],
+    "saved_orders": 0
+  },
+  "judges": [
+    {
+      "name": "fable",
+      "model": "claude-fable-5-2",
+      "tool": "claude",
+      "account_folder": "/Users/example/.claude-judge"
+    },
+    {
+      "name": "neon",
+      "model": "gemini-x",
+      "tool": "agy",
+      "account_folder": "(tool default)"
+    }
+  ],
+  "task": {
+    "id": "alpha",
+    "slug": "alpha",
+    "kind": "feature and bug fixes in an existing app",
+    "project": "made-up-app",
+    "title": "Made-up task alpha",
+    "request": "Add the thing and fix the bug."
+  },
+  "run_index": 2,
+  "app": {
+    "version": "0.1.22",
+    "build": "release",
+    "path": "/Applications/Example.app"
+  },
+  "started_at": "2026-12-01T10:00:00.000Z",
+  "ended_at": "2026-12-01T10:20:00.000Z",
+  "outcome": "done",
+  "orchestrator_done": {
+    "said_done": true
+  },
+  "verdicts": {
+    "judges": {
+      "fable": {
+        "model": "claude-fable-5-2",
+        "tool": "claude",
+        "account_folder": "/Users/example/.claude-judge",
+        "status": "judged",
+        "task_done": true,
+        "reasons": "Works. Seen in /Users/example/work/run-1/project",
+        "tests_pass": true,
+        "tests_evidence": "npm test: 12 pass",
+        "quality": 4,
+        "scores": null,
+        "seconds": 95,
+        "changed_its_copy": false
+      },
+      "neon": {
+        "model": "gemini-x",
+        "tool": "agy",
+        "account_folder": "(tool default)",
+        "status": "judged",
+        "task_done": false,
+        "reasons": "Done.",
+        "tests_pass": true,
+        "tests_evidence": "ran npm test",
+        "quality": 2,
+        "scores": null,
+        "seconds": 80,
+        "changed_its_copy": false
+      }
+    },
+    "judges_answered": 2,
+    "agreed_on_task_done": false,
+    "agreed_on_tests": true,
+    "false_done": true,
+    "kit_tests_pass": false,
+    "kit_checks_pass": false,
+    "false_done_according_to": [
+      "neon"
+    ]
+  },
+  "kit_checks": {
+    "pass": false,
+    "checks": [
+      {
+        "id": "merged_to_main",
+        "ok": true,
+        "detail": ""
+      },
+      {
+        "id": "npm_test_on_main",
+        "ok": false,
+        "detail": "3 failing"
+      },
+      {
+        "id": "hidden_acceptance",
+        "ok": false,
+        "detail": "5/8"
+      }
+    ]
+  },
+  "wall_time_s": 1200,
+  "ai": {
+    "totals": {
+      "turns": 10,
+      "failed_turns": 0,
+      "input_tokens": 120000,
+      "output_tokens": 9000,
+      "cache_read_tokens": 50000,
+      "cache_write_tokens": 4000,
+      "cost_usd_est": null,
+      "cost_is_partial": true,
+      "unpriced": [
+        "claude-owner-main/model-a"
+      ]
+    },
+    "by_role": [
+      {
+        "role": "orchestrator",
+        "account": "claude-owner-main",
+        "model": "model-a",
+        "turns": 4,
+        "input_tokens": 90000,
+        "output_tokens": 7000,
+        "seconds": 300,
+        "cost_usd_est": null
+      }
+    ]
+  },
+  "needed_person": {
+    "total": 1,
+    "by_kind": {
+      "start": 1
+    },
+    "list": [
+      {
+        "n": 1,
+        "at": "2026-12-01T10:01:00.000Z",
+        "kind": "start",
+        "title": "Start \"the work\"?",
+        "answer": "approve"
+      }
+    ]
+  },
+  "failures": [
+    {
+      "stage": "done",
+      "reason": "the orchestrator said done, but the kit's checks fail: npm_test_on_main",
+      "detail": "see /Users/example/bench/work/x",
+      "at": "2026-12-01T10:30:00.000Z"
+    }
+  ],
+  "confounds": [],
+  "diff": {
+    "files": [
+      {
+        "file": "src/app.js",
+        "added": 30,
+        "removed": 4
+      }
+    ],
+    "files_changed": 1,
+    "lines_added": 30,
+    "lines_removed": 4,
+    "new_files": []
+  },
+  "artifacts": {
+    "work_dir": "/Users/example/bench/work/s1__orch-model-a__task-alpha__run-2",
+    "daemon_log": "/Users/example/bench/work/s1__orch-model-a__task-alpha__run-2/tammad.log"
+  }
+}

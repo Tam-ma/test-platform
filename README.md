@@ -4,6 +4,9 @@
 **Last Updated**: November 2, 2024
 **Next Phase**: Implementation (Test Bank Creation)
 
+> **2026-12-03:** a review of these plans against Tamma's agent benchmark, and a proposed new
+> shape for this repository, are in [docs/agent-benchmark/](docs/agent-benchmark/README.md).
+
 ---
 
 ## 📋 Documentation Overview

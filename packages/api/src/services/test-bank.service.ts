@@ -30,7 +30,7 @@ export interface CreateTaskInput {
   description: string
   prompt: string
   solution: string
-  testSuite: string | Record<string, unknown> | unknown[]
+  testSuite: string | object
   starterCode?: string
   primaryRole?: string
   tags?: string[]
@@ -69,35 +69,39 @@ function serializeTestSuite(ts: CreateTaskInput['testSuite']): string {
   return JSON.stringify(ts)
 }
 
+export function buildTaskRow(id: string, input: CreateTaskInput) {
+  for (const field of REQUIRED) {
+    if (!input[field] || String(input[field]).trim() === '') {
+      throw new Error(`${field} is required`)
+    }
+  }
+  const errors = validateEnums(input)
+  if (errors.length) throw new Error(errors.join('; '))
+
+  return {
+    id,
+    language: input.language,
+    scenario: input.scenario,
+    difficulty: input.difficulty,
+    title: input.title,
+    description: input.description,
+    prompt: input.prompt,
+    solution: input.solution,
+    testSuite: serializeTestSuite(input.testSuite),
+    starterCode: input.starterCode ?? null,
+    primaryRole: input.primaryRole ?? 'developer',
+    tags: input.tags ? JSON.stringify(input.tags) : null,
+    source: input.source ?? null,
+    createdBy: input.createdBy ?? null,
+  }
+}
+
 export class TestBankService {
   constructor(private readonly db: DrizzleD1Database<Schema>) {}
 
   async createTask(input: CreateTaskInput): Promise<TestBankTask> {
-    for (const field of REQUIRED) {
-      if (!input[field] || String(input[field]).trim() === '') {
-        throw new Error(`${field} is required`)
-      }
-    }
-    const errors = validateEnums(input)
-    if (errors.length) throw new Error(errors.join('; '))
-
     const id = generateId()
-    const row: InsertTestBankTask = {
-      id,
-      language: input.language,
-      scenario: input.scenario,
-      difficulty: input.difficulty,
-      title: input.title,
-      description: input.description,
-      prompt: input.prompt,
-      solution: input.solution,
-      testSuite: serializeTestSuite(input.testSuite),
-      starterCode: input.starterCode ?? null,
-      primaryRole: input.primaryRole ?? 'developer',
-      tags: input.tags ? JSON.stringify(input.tags) : null,
-      source: input.source ?? null,
-      createdBy: input.createdBy ?? null,
-    }
+    const row = buildTaskRow(id, input)
     await this.db.insert(testBank).values(row)
     const created = await this.db.select().from(testBank).where(eq(testBank.id, id)).get()
     if (!created) throw new Error('Failed to create task')
