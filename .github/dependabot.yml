@@ -13,7 +13,7 @@ updates:
       api-minor-patch:
         update-types: ["minor", "patch"]
 
-  # Active frontend — Next.js 15 / React 19
+  # Active frontend — Next.js 16 / React 19
   - package-ecosystem: "npm"
     directory: "/packages/web"
     schedule:
