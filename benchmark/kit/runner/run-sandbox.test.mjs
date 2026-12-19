@@ -5,6 +5,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { profileText } from './lib/sandbox/seatbelt.mjs';
 import { agentWriteSandbox, kitAgentWrap, OPENCODE_STANDALONE, pointRunnerAtRun, SELF_SANDBOXED, signinPaths, startedFrom, writeAgentShims } from './lib/run-sandbox.mjs';
 import { createRunRoot } from './lib/sandbox/run-root.mjs';
 
@@ -124,4 +125,9 @@ test('kit agents: one profile each, with only its own sign-in folder', () => {
     assert.ok(!fs.existsSync(path.join(t, 'signin-a')), 'a sign-in folder is never created by the kit');
     assert.equal(kitAgentWrap(sb, { ...settings, wrapKitAgents: false }, 'person'), null);
   } finally { fs.rmSync(t, { recursive: true, force: true }); }
+});
+
+test('writable patterns: kept as written; a double quote is refused', () => {
+  assert.match(profileText({ writablePatterns: ['^/h/\\.claude\\.json(\\.[^/]*)?$'] }), /\(regex #"\^\/h\/\\\.claude\\\.json\(\\\.\[\^\/\]\*\)\?\$"\)/);
+  assert.throws(() => profileText({ writablePatterns: ['^/h/a"b'] }), /double quote/);
 });

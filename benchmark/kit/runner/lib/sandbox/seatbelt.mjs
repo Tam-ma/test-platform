@@ -30,7 +30,12 @@ export function profileText({ writable = [], writablePatterns = [], protect = []
   const res = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
   const dirs = [...new Set(writable.filter(Boolean).map(res))];
   // Regexes for files that sit next to others (e.g. ~/.claude.json and its lock and temp files).
-  const patterns = [...new Set(writablePatterns.filter(Boolean))].map((re) => `(regex #"${String(re).replace(/"/g, '\\"')}")`);
+  // Written as Seatbelt #"..." literals, backslashes as they are (they are the regex's own escapes).
+  // A pattern with a double quote is refused, not escaped: the profile would mean something else.
+  const patterns = [...new Set(writablePatterns.filter(Boolean).map(String))].map((re) => {
+    if (re.includes('"')) throw new Error(`write sandbox: a writable pattern cannot contain a double quote: ${re}`);
+    return `(regex #"${re}")`;
+  });
   // Protected paths both as given and resolved: a link (e.g. a program on PATH) and its target.
   const guarded = [...new Set(protect.filter(Boolean).flatMap((p) => [path.join(res(path.dirname(path.resolve(p))), path.basename(p)), res(p)]))];
   return [
