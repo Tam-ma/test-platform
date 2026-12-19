@@ -1,0 +1,402 @@
+{
+  "_about": "Snapshot of the accounts and per-role model ranking that every benchmark run starts from. Identical for all six setups. Made by runner/snapshot-ranking.mjs; re-run it (or edit this file) to change the ranking, then re-run every setup that should be compared.",
+  "ranking_id": "5e7d6d6c844d",
+  "taken_at": "2026-12-18T18:39:46.770Z",
+  "taken_from": "~/.tamma",
+  "saved_orders": 8,
+  "note": "Explicit per-role orders with explicit model IDs (no blank defaults): coding/testing -> antigravity/gemini-4-neon-medium; UI/review/architect -> codex/gpt-6.3-astra (fallback claude-2/claude-opus-5-5); research/docs -> opencode/opencode-go/glm-5.3.",
+  "accounts": [
+    {
+      "account": "antigravity",
+      "driver": "antigravity",
+      "account_home": "system",
+      "enabled": true,
+      "billing": "subscription",
+      "models": [
+        "gemini-4-neon-high",
+        "gemini-4-neon-xhigh",
+        "gemini-4-neon-medium",
+        "gemini-4-neon-low",
+        "gemini-4-carbon-medium",
+        "gemini-4-carbon-high",
+        "gemini-4-carbon-low",
+        "gemini-4-hydrogen-high",
+        "gemini-4-hydrogen-xhigh",
+        "gemini-4-hydrogen-medium",
+        "gemini-4-hydrogen-low",
+        "gemini-pro-orchestrator-neon",
+        "gemini-pro-orchestrator",
+        "gemini-pro-orchestrator-argon",
+        "claude-opus-5-5-low",
+        "claude-opus-5-5-medium",
+        "claude-opus-5-5-high",
+        "claude-sonnet-5-5-low",
+        "claude-sonnet-5-5-medium",
+        "claude-sonnet-5-5-high"
+      ]
+    },
+    {
+      "account": "claude",
+      "driver": "claudeAgent",
+      "account_home": "system",
+      "enabled": true,
+      "billing": "subscription",
+      "models": [
+        "sonnet",
+        "opus",
+        "haiku",
+        "claude-fable-5-2",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5"
+      ],
+      "_enabled_about": "2026-12-12: re-enabled. Owner login (default ~/.claude keychain, CLAUDE_CONFIG_DIR unset) works as of 2026-12-12. Note: setting CLAUDE_CONFIG_DIR=~/.claude explicitly reads a different login and reports Not logged in; leave it unset."
+    },
+    {
+      "account": "claude-2",
+      "driver": "claudeAgent",
+      "account_home": {
+        "custom": "~/.claude-<person-login>"
+      },
+      "enabled": true,
+      "billing": "subscription",
+      "models": [
+        "sonnet",
+        "opus",
+        "haiku",
+        "claude-fable-5-2",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5"
+      ]
+    },
+    {
+      "account": "claude-3",
+      "driver": "claudeAgent",
+      "account_home": {
+        "custom": "~/.claude-<judge-login>"
+      },
+      "enabled": false,
+      "billing": "subscription",
+      "models": [
+        "sonnet",
+        "opus",
+        "haiku",
+        "claude-fable-5-2",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-haiku-5-5"
+      ],
+      "_disabled_about": "Owner, 2026-12-08: off until 2026-12-13T05:00Z; the <owner> sign-in (default ~/.claude and ~/.claude-<judge-login>) is out of weekly usage. Claude work runs on claude-2."
+    },
+    {
+      "account": "codex",
+      "driver": "codex",
+      "account_home": "system",
+      "enabled": true,
+      "billing": "subscription",
+      "models": [
+        "gpt-6.3-astra",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.1-terra",
+        "gpt-6.1-sol",
+        "gpt-6-astra",
+        "gpt-6-sol",
+        "gpt-6-luna",
+        "gpt-5.6-luna"
+      ]
+    },
+    {
+      "account": "kimi-code",
+      "driver": "acpRegistry:kimi-code",
+      "account_home": "system",
+      "enabled": true,
+      "billing": "subscription",
+      "models": []
+    },
+    {
+      "account": "opencode",
+      "driver": "opencode",
+      "account_home": "system",
+      "enabled": true,
+      "billing": "subscription",
+      "models": [
+        "ollama/qwen2.5:7b",
+        "opencode-go/beam-contributor",
+        "opencode-go/claude-haiku-5-5",
+        "opencode-go/deepseek-v4-pro",
+        "opencode-go/deepseek-v4.1-flash",
+        "opencode-go/gemini-4-argon",
+        "opencode-go/glm-5.3",
+        "opencode-go/glm-5.3-flash",
+        "opencode-go/gpt-5.6-luna",
+        "opencode-go/gpt-6-luna",
+        "opencode-go/grok-4.7",
+        "opencode-go/hy3",
+        "opencode-go/hy4",
+        "opencode-go/hy4-flash",
+        "opencode-go/hy4-preview",
+        "opencode-go/iceman-contributor-free",
+        "opencode-go/kimi-k3",
+        "opencode-go/kimi-k3.1-pro",
+        "opencode-go/longcat-2.5",
+        "opencode-go/mimo-v2.6-flash",
+        "opencode-go/mimo-v2.6-pro",
+        "opencode-go/minimax-m3",
+        "opencode-go/minimax-m3.1-flash",
+        "opencode-go/muse-spark-1.2-contributor",
+        "opencode-go/muse-spark-1.3-contributor",
+        "opencode-go/qwen3.7-plus",
+        "opencode-go/qwen3.8-flash",
+        "opencode-go/qwen3.8-max",
+        "opencode-go/qwen4-max",
+        "opencode-go/step-5",
+        "opencode/big-pickle",
+        "opencode/claude-fable-5-2",
+        "opencode/claude-haiku-5-5",
+        "opencode/claude-opus-5-5",
+        "opencode/claude-sonnet-5-5",
+        "opencode/deepseek-v4-pro",
+        "opencode/deepseek-v4.1-flash",
+        "opencode/deepseek-v4.1-flash-free",
+        "opencode/flint-40b-free",
+        "opencode/gemini-3.5-flash-lite",
+        "opencode/gemini-3.8-flash",
+        "opencode/gemini-4-hydrogen",
+        "opencode/gemini-4-neon",
+        "opencode/glm-5.3",
+        "opencode/glm-5.3-flash",
+        "opencode/gpt-5.3-codex",
+        "opencode/gpt-5.3-codex-spark",
+        "opencode/gpt-5.4-mini",
+        "opencode/gpt-5.4-nano",
+        "opencode/gpt-5.5",
+        "opencode/gpt-5.5-pro",
+        "opencode/gpt-5.6-terra",
+        "opencode/gpt-6-luna",
+        "opencode/gpt-6.2-astra",
+        "opencode/gpt-6.2-sol",
+        "opencode/grok-4.7",
+        "opencode/grok-build-0.1",
+        "opencode/hy4-flash-free",
+        "opencode/iceman-free",
+        "opencode/kimi-k3",
+        "opencode/kimi-k3.1-pro",
+        "opencode/mimo-v2.6-flash-free",
+        "opencode/minimax-m3",
+        "opencode/mistral-large-4",
+        "opencode/muse-ember-1.0",
+        "opencode/nemotron-3.5-lightning-free",
+        "opencode/nemotron-3.5-super-vl-free",
+        "opencode/qwen3.8-flash",
+        "opencode/seaglass-alpha-free",
+        "opencode/tidepool-alpha-free"
+      ]
+    }
+  ],
+  "chains": [
+    {
+      "id": "desktop-architect",
+      "scope": {
+        "role": "architect"
+      },
+      "entries": [
+        {
+          "instance_id": "codex",
+          "model": "gpt-6.3-astra"
+        },
+        {
+          "instance_id": "claude-2",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "claude",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "antigravity",
+          "model": "gemini-4-neon-medium"
+        },
+        {
+          "instance_id": "opencode",
+          "model": "opencode-go/glm-5.3"
+        }
+      ]
+    },
+    {
+      "id": "desktop-chat",
+      "scope": {
+        "role": "chat"
+      },
+      "entries": [
+        {
+          "instance_id": "claude-2",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "claude",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "codex",
+          "model": "gpt-6.3-astra"
+        },
+        {
+          "instance_id": "antigravity",
+          "model": "gemini-4-neon-medium"
+        }
+      ]
+    },
+    {
+      "id": "desktop-developer",
+      "scope": {
+        "role": "developer"
+      },
+      "entries": [
+        {
+          "instance_id": "antigravity",
+          "model": "gemini-4-neon-medium"
+        },
+        {
+          "instance_id": "claude-2",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "claude",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "opencode",
+          "model": "opencode-go/glm-5.3"
+        }
+      ]
+    },
+    {
+      "id": "desktop-lead",
+      "scope": {
+        "role": "lead"
+      },
+      "entries": [
+        {
+          "instance_id": "opencode",
+          "model": "opencode-go/glm-5.3"
+        },
+        {
+          "instance_id": "claude-2",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "claude",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "antigravity",
+          "model": "gemini-4-neon-low"
+        }
+      ]
+    },
+    {
+      "id": "desktop-reviewer",
+      "scope": {
+        "role": "reviewer"
+      },
+      "entries": [
+        {
+          "instance_id": "codex",
+          "model": "gpt-6.3-astra"
+        },
+        {
+          "instance_id": "claude-2",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "claude",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "opencode",
+          "model": "opencode-go/glm-5.3"
+        },
+        {
+          "instance_id": "antigravity",
+          "model": "gemini-4-neon-medium"
+        }
+      ]
+    },
+    {
+      "id": "desktop-tester",
+      "scope": {
+        "role": "tester"
+      },
+      "entries": [
+        {
+          "instance_id": "antigravity",
+          "model": "gemini-4-neon-medium"
+        },
+        {
+          "instance_id": "claude-2",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "claude",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "opencode",
+          "model": "opencode-go/glm-5.3"
+        }
+      ]
+    },
+    {
+      "id": "desktop-ux_designer",
+      "scope": {
+        "role": "ux_designer"
+      },
+      "entries": [
+        {
+          "instance_id": "codex",
+          "model": "gpt-6.3-astra"
+        },
+        {
+          "instance_id": "claude-2",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "claude",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "antigravity",
+          "model": "gemini-4-neon-medium"
+        }
+      ]
+    },
+    {
+      "id": "desktop-writer",
+      "scope": {
+        "role": "writer"
+      },
+      "entries": [
+        {
+          "instance_id": "opencode",
+          "model": "opencode-go/glm-5.3"
+        },
+        {
+          "instance_id": "claude-2",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "claude",
+          "model": "claude-opus-5-5"
+        },
+        {
+          "instance_id": "antigravity",
+          "model": "gemini-4-neon-low"
+        }
+      ]
+    }
+  ],
+  "tiers": {},
+  "not_copied": []
+}

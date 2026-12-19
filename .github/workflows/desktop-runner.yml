@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/desktop-runner.yml
-      - benchmark/ui-driver/ax/**
+      - benchmark/kit/ui-driver/ax/**
 permissions:
   contents: read
 jobs:
@@ -23,7 +23,7 @@ jobs:
           test "$(uname -m)" = arm64
           node --version
           swift --version
-          swiftc benchmark/ui-driver/ax/AXToolServer.swift -o "$RUNNER_TEMP/ax-driver"
+          swiftc benchmark/kit/ui-driver/ax/AXToolServer.swift -o "$RUNNER_TEMP/ax-driver"
       - name: Probe the runner login session and privacy permissions
         run: |
           caffeinate -di "$RUNNER_TEMP/ax-driver" --probe-permissions
