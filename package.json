@@ -11,7 +11,8 @@
     "test": "cd packages/api && npm test",
     "test:web": "cd packages/web && npm test",
     "test:e2e": "cd packages/web && npm run test:e2e",
-    "lint": "cd packages/web && npm run lint"
+    "lint": "cd packages/web && npm run lint",
+    "bench": "node benchmark/bin/bench.mjs"
   },
   "keywords": [
     "tamma",
@@ -21,9 +22,12 @@
   "author": "Tamma Team",
   "license": "MIT",
   "devDependencies": {
-    "concurrently": "^9.2.1"
+    "concurrently": "^10.0.5"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.13.0"
+  },
+  "bin": {
+    "bench": "benchmark/bin/bench.mjs"
   }
 }

@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ChevronLeft, ChevronRight, CheckCircle2, Info } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CircleCheck, Info } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import { Badge } from '@/components/ui/Badge';
 import { SCOPE_DESCRIPTIONS, EXPIRATION_OPTIONS, type APIKeyScope, type CreateAPIKeyRequest } from '@/types/api-key.types';
@@ -111,7 +111,7 @@ export const GenerateKeyModal: React.FC<GenerateKeyModalProps> = ({
                       : 'border-gray-300 bg-white text-gray-400'
                   }`}
                 >
-                  {s < step ? <CheckCircle2 className="w-5 h-5" /> : s}
+                  {s < step ? <CircleCheck className="w-5 h-5" /> : s}
                 </div>
                 {s < 4 && (
                   <div
@@ -186,11 +186,11 @@ export const GenerateKeyModal: React.FC<GenerateKeyModalProps> = ({
                       type="checkbox"
                       checked={selectedScopes?.includes(scope as APIKeyScope)}
                       onChange={() => toggleScope(scope as APIKeyScope)}
-                      className="mt-1 mr-3 h-4 w-4 text-primary-600 focus:ring-primary-500 border-gray-300 rounded"
+                      className="mt-1 mr-3 h-4 w-4 text-primary-600 focus:ring-primary-500 border-gray-300 rounded-sm"
                     />
                     <div className="flex-1">
                       <div className="text-sm font-medium text-gray-900">
-                        <code className="text-xs bg-gray-100 px-2 py-1 rounded">{scope}</code>
+                        <code className="text-xs bg-gray-100 px-2 py-1 rounded-sm">{scope}</code>
                       </div>
                       <div className="text-xs text-gray-500 mt-1">{description}</div>
                     </div>
@@ -258,7 +258,7 @@ export const GenerateKeyModal: React.FC<GenerateKeyModalProps> = ({
                 placeholder="Enter one IP address or CIDR range per line"
               />
               <div className="mt-2 flex items-start text-xs text-gray-500">
-                <Info className="w-4 h-4 mr-1 flex-shrink-0 mt-0.5" />
+                <Info className="w-4 h-4 mr-1 shrink-0 mt-0.5" />
                 <span>
                   Enter one IP address or CIDR range per line. Leave empty to allow all IPs.
                 </span>
@@ -271,7 +271,7 @@ export const GenerateKeyModal: React.FC<GenerateKeyModalProps> = ({
           <div className="space-y-6">
             <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-4">
               <div className="flex items-start">
-                <Info className="w-5 h-5 text-yellow-600 mr-3 flex-shrink-0 mt-0.5" />
+                <Info className="w-5 h-5 text-yellow-600 mr-3 shrink-0 mt-0.5" />
                 <div className="text-sm text-yellow-800">
                   <p className="font-semibold mb-1">Security Notice</p>
                   <p>

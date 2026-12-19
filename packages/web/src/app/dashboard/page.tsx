@@ -11,7 +11,7 @@ export default function DashboardPage() {
       {user && !user.emailVerified && (
         <div className="mb-6 rounded-md bg-yellow-50 p-4 border border-yellow-200">
           <div className="flex">
-            <div className="flex-shrink-0">
+            <div className="shrink-0">
               <svg
                 className="h-5 w-5 text-yellow-400"
                 viewBox="0 0 20 20"
@@ -48,11 +48,13 @@ export default function DashboardPage() {
         </p>
       </div>
 
+      <a className="mb-4 inline-block text-blue-700 underline" href="/dashboard/benchmarks">Compare agent benchmark runs</a>
+
       <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-        <div className="bg-white overflow-hidden shadow rounded-lg">
+        <div className="bg-white overflow-hidden shadow-sm rounded-lg">
           <div className="p-5">
             <div className="flex items-center">
-              <div className="flex-shrink-0">
+              <div className="shrink-0">
                 <svg
                   className="h-6 w-6 text-gray-400"
                   fill="none"
@@ -79,10 +81,10 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        <div className="bg-white overflow-hidden shadow rounded-lg">
+        <div className="bg-white overflow-hidden shadow-sm rounded-lg">
           <div className="p-5">
             <div className="flex items-center">
-              <div className="flex-shrink-0">
+              <div className="shrink-0">
                 <svg
                   className="h-6 w-6 text-green-400"
                   fill="none"
@@ -109,10 +111,10 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        <div className="bg-white overflow-hidden shadow rounded-lg">
+        <div className="bg-white overflow-hidden shadow-sm rounded-lg">
           <div className="p-5">
             <div className="flex items-center">
-              <div className="flex-shrink-0">
+              <div className="shrink-0">
                 <svg
                   className="h-6 w-6 text-red-400"
                   fill="none"
@@ -140,7 +142,7 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      <div className="mt-8 bg-white shadow rounded-lg">
+      <div className="mt-8 bg-white shadow-sm rounded-lg">
         <div className="px-4 py-5 sm:p-6">
           <h3 className="text-lg leading-6 font-medium text-gray-900">
             Recent Activity

@@ -6,6 +6,7 @@
  */
 
 import { Page } from '@playwright/test';
+import type { RunOptions } from 'axe-core';
 import { injectAxe, checkA11y, getViolations, reportViolations } from 'axe-playwright';
 import { A11Y_CONFIG } from '../fixtures/test-data';
 
@@ -32,10 +33,7 @@ export async function checkPageAccessibility(
     detailedReportOptions?: {
       html?: boolean;
     };
-    axeOptions?: {
-      rules?: Record<string, { enabled: boolean }>;
-      runOnly?: string[] | { type: string; values: string[] };
-    };
+    axeOptions?: RunOptions;
   }
 ): Promise<void> {
   await checkA11y(

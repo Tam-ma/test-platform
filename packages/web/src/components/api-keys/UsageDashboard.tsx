@@ -14,7 +14,7 @@ import {
   ResponsiveContainer,
 } from 'recharts';
 import { format, parseISO } from 'date-fns';
-import { TrendingUp, TrendingDown, Activity, AlertCircle } from 'lucide-react';
+import { TrendingUp, TrendingDown, Activity, CircleAlert } from 'lucide-react';
 import type { APIKeyUsageDetails } from '@/types/api-key.types';
 
 interface UsageDashboardProps {
@@ -110,7 +110,7 @@ export const UsageDashboard: React.FC<UsageDashboardProps> = ({ usage, isLoading
               <div className="text-xs font-medium text-gray-600 mb-1">Total Errors</div>
               <div className="text-2xl font-bold text-red-600">{totalErrors.toLocaleString()}</div>
             </div>
-            <AlertCircle className="w-8 h-8 text-red-600" />
+            <CircleAlert className="w-8 h-8 text-red-600" />
           </div>
         </div>
       </div>
