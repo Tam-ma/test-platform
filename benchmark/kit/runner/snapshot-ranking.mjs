@@ -26,7 +26,15 @@ if (!fs.existsSync(stateFile)) {
 const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
 const instances = Object.values(state.registry?.instances || {});
 const home = os.homedir();
-const tilde = (p) => (typeof p === 'string' && p.startsWith(home) ? `~${p.slice(home.length)}` : p);
+// A sign-in folder named by a BENCH_*HOME* variable in local.env is written as `${NAME}`: the
+// tracked config never holds a personal path.
+const homeVars = Object.entries(process.env).filter(([k, v]) => /^BENCH_\w*HOME\w*$/.test(k) && v).map(([k, v]) => [k, v.replace(/^~(?=\/)/, home)]);
+const tilde = (p) => {
+  if (typeof p !== 'string') return p;
+  const named = homeVars.find(([, v]) => path.resolve(v) === path.resolve(p));
+  if (named) return `\${${named[0]}}`;
+  return p.startsWith(home) ? `~${p.slice(home.length)}` : p;
+};
 
 const accounts = [];
 const skipped = [];

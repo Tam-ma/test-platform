@@ -80,7 +80,20 @@ export function cleanEnv(home, extra = {}) {
   return scrubBenchSecrets({ ...env, ...extra });
 }
 
-export const expandHome = (p) => (typeof p === 'string' && p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p);
+/**
+ * `${NAME}` in a configured path is read from the environment (benchmark/kit/local.env): the
+ * tracked config names sign-in folders only through such variables. An unset one is an error,
+ * never an empty path.
+ */
+export const expandEnv = (p) => (typeof p === 'string' ? p.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, k) => {
+  const v = process.env[k];
+  if (!v) throw new Error(`${k} is not set: add it to benchmark/kit/local.env (see local.env.example)`);
+  return v;
+}) : p);
+export const expandHome = (p) => {
+  const e = expandEnv(p);
+  return typeof e === 'string' && e.startsWith('~/') ? path.join(os.homedir(), e.slice(2)) : e;
+};
 
 /** Is another Tamma Desktop / tammad using this data folder? */
 export function folderInUse(home) {

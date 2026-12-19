@@ -2,8 +2,9 @@
 # Link the kit's private files into benchmark/kit. They never go in this public repository.
 # usage: kit-link.sh [<private kit dir>]   (default: $BENCH_PRIVATE_KIT from benchmark/kit/local.env)
 # Links (never copies, never writes into the private dir):
-#   config/{roles,ranking,ui-driver,setups}.json, tasks/, state/, data/,
-#   runner/ambiguity-scoring.test.mjs, runner/check-live-judgment.mjs
+#   tasks/, state/, data/, runner/ambiguity-scoring.test.mjs, runner/check-live-judgment.mjs
+# The config (config/*.json) is in the repository; a config link left from before is removed and the
+# tracked file restored.
 # The seats in state/seats stay at their own path: their sign-in is in the keychain, scoped to it.
 set -eu
 KIT=${0:A:h:h}/kit
@@ -18,8 +19,11 @@ if [ "$SRC" = "${KIT:A}" ]; then
   echo "kit-link: source and target are the same directory ($SRC)" >&2
   exit 2
 fi
-for rel in config/roles.json config/ranking.json config/ui-driver.json config/setups.json tasks state data \
-           runner/ambiguity-scoring.test.mjs runner/check-live-judgment.mjs; do
+for rel in config/roles.json config/ranking.json config/ui-driver.json config/setups.json; do
+  dst="$KIT/$rel"
+  if [ -L "$dst" ]; then rm "$dst" && git -C "$KIT" checkout -- "$rel" && echo "restored tracked $rel (was a link)"; fi
+done
+for rel in tasks state data runner/ambiguity-scoring.test.mjs runner/check-live-judgment.mjs; do
   if [ ! -e "$SRC/$rel" ]; then echo "kit-link: missing $rel (skipped)"; continue; fi
   dst="$KIT/$rel"
   if [ -L "$dst" ]; then rm "$dst"

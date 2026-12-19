@@ -4,9 +4,8 @@
     "cli": "claude",
     "model": "claude-sonnet-5-5",
     "env": {
-      "CLAUDE_CONFIG_DIR": "~/.claude-<person-login>"
+      "CLAUDE_CONFIG_DIR": "${BENCH_KIT_CLAUDE_HOME}"
     },
-    "_env_about": "2026-12-16: the default Claude login is out of weekly usage; the claude-2 login (the one this Claude Code session uses) works. Switch back to {} once the default login resets.",
     "max_resumes": 2,
     "grace_after_deadline_s": 180,
     "extra_args": [],

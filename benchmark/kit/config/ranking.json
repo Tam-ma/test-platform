@@ -1,6 +1,6 @@
 {
   "_about": "Snapshot of the accounts and per-role model ranking that every benchmark run starts from. Identical for all six setups. Made by runner/snapshot-ranking.mjs; re-run it (or edit this file) to change the ranking, then re-run every setup that should be compared.",
-  "ranking_id": "5e7d6d6c844d",
+  "ranking_id": "54c04fa51ff2",
   "taken_at": "2026-12-18T18:39:46.770Z",
   "taken_from": "~/.tamma",
   "saved_orders": 8,
@@ -49,14 +49,13 @@
         "claude-opus-5-5",
         "claude-sonnet-5-5",
         "claude-haiku-5-5"
-      ],
-      "_enabled_about": "2026-12-12: re-enabled. Owner login (default ~/.claude keychain, CLAUDE_CONFIG_DIR unset) works as of 2026-12-12. Note: setting CLAUDE_CONFIG_DIR=~/.claude explicitly reads a different login and reports Not logged in; leave it unset."
+      ]
     },
     {
       "account": "claude-2",
       "driver": "claudeAgent",
       "account_home": {
-        "custom": "~/.claude-<person-login>"
+        "custom": "${BENCH_CLAUDE_HOME_2}"
       },
       "enabled": true,
       "billing": "subscription",
@@ -74,9 +73,9 @@
       "account": "claude-3",
       "driver": "claudeAgent",
       "account_home": {
-        "custom": "~/.claude-<judge-login>"
+        "custom": "${BENCH_CLAUDE_HOME_3}"
       },
-      "enabled": false,
+      "enabled": true,
       "billing": "subscription",
       "models": [
         "sonnet",
@@ -87,7 +86,7 @@
         "claude-sonnet-5-5",
         "claude-haiku-5-5"
       ],
-      "_disabled_about": "Owner, 2026-12-08: off until 2026-12-13T05:00Z; the <owner> sign-in (default ~/.claude and ~/.claude-<judge-login>) is out of weekly usage. Claude work runs on claude-2."
+      "_enabled_about": "Enabled: it is the orchestrator account in config/roles.json."
     },
     {
       "account": "codex",

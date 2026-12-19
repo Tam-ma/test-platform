@@ -1,13 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { configure, rankingId } from './lib/configure.mjs';
 import { KIT_DIR } from './lib/util.mjs';
 
-// ranking.json and roles.json are private (linked in by benchmark/bin/kit-link.sh). Without them, skip.
-const PRIVATE = ['ranking.json', 'roles.json'].every((f) => fs.existsSync(path.join(KIT_DIR, 'config', f)));
-const skip = PRIVATE ? false : 'private config not linked (benchmark/bin/kit-link.sh)';
+// The config is tracked. Its sign-in folders are ${BENCH_...} variables (local.env): here they point
+// at a throwaway folder, so nothing touches a real sign-in.
+const skip = false;
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'cfg-homes-'));
+for (const k of ['BENCH_KIT_CLAUDE_HOME', 'BENCH_CLAUDE_HOME_2', 'BENCH_CLAUDE_HOME_3']) process.env[k] = path.join(scratch, k);
+test.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+
+test('the tracked config names no person, home folder or sign-in folder', () => {
+  for (const f of fs.readdirSync(path.join(KIT_DIR, 'config')).filter((n) => n.endsWith('.json'))) {
+    const text = fs.readFileSync(path.join(KIT_DIR, 'config', f), 'utf8');
+    assert.doesNotMatch(text, /\/Users\/|\/home\/[a-z]/, `${f}: an absolute home path`);
+    assert.doesNotMatch(text, /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}/, `${f}: an e-mail address`);
+    // A sign-in folder only through a variable: "~/.claude-<x>" or "~/.codex-<x>" style paths are personal.
+    assert.doesNotMatch(text, /"(CLAUDE_CONFIG_DIR|CODEX_HOME|custom)": "~/, `${f}: a sign-in folder not named by a variable`);
+  }
+});
 
 test('config/ranking.json has explicit non-empty model ids for every role chain', { skip }, () => {
   const ranking = JSON.parse(fs.readFileSync(path.join(KIT_DIR, 'config', 'ranking.json'), 'utf8'));
