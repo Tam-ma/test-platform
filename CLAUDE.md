@@ -35,6 +35,7 @@ npm run db:generate  # drizzle-kit generate (schema -> drizzle/migrations)
 npm run db:migrate   # wrangler d1 migrations apply aibaas --local
 npm run deploy       # wrangler deploy --minify
 npm run cf-typegen   # regenerate Cloudflare binding types
+BENCH_API_KEY=ak_... npm run bench:ingest -- --dir <kit results folder> --batch <label> [--url <api>] [--dry]   # push kit results
 
 # Web — cd packages/web
 npm run dev          # next dev on port 3100
@@ -49,9 +50,12 @@ npm test             # jest + RTL  (single: npx jest -t "renders")
 ## Architecture
 
 ### API (`packages/api`)
-- Entry `src/index.ts`: one root Hono `app`. A global middleware builds the Drizzle client per request (`drizzle(c.env.DB, { schema })`) onto `c.get('db')`. Routes mounted: `/auth`, `/api-keys`, `/models`, `/organizations`.
+- Entry `src/index.ts`: one root Hono `app`. A global middleware builds the Drizzle client per request (`drizzle(c.env.DB, { schema })`) onto `c.get('db')`. Routes mounted: `/auth`, `/api-keys`, `/models`, `/organizations`, `/v1` (API-key access) and `/test-bank` (super admin).
 - `Env` bindings: `DB` (D1), `KV`, `JWT_SECRET`, `RESEND_API_KEY?`, `ENVIRONMENT` (`wrangler.jsonc`).
-- Layers are `routes/ → services/ → db/schema.ts` (no controllers layer). Auth is JWT via `@tsndr/cloudflare-worker-jwt` (`utils/jwt.ts`); passwords are SHA-256 in `utils/crypto.ts`. Email via Resend (`email.service.ts`; needs `RESEND_API_KEY` — a missing key disables sending, it is never hardcoded).
+- Layers are `routes/ → services/ → db/schema.ts` (no controllers layer). Auth is JWT via `@tsndr/cloudflare-worker-jwt` (`utils/jwt.ts`); passwords are PBKDF2-HMAC-SHA-256 (with legacy SHA-256 upgrade on login) in `utils/crypto.ts`. Email via Resend (`email.service.ts`; needs `RESEND_API_KEY` — a missing key disables sending, it is never hardcoded).
+
+### Agent benchmark ingest (`/v1/bench`)
+`routes/bench.routes.ts` → `services/bench/`. The kit's per-run files (`tamma-benchmark-run/2`) are **redacted first** (`run-file.ts#redactRun`: local paths, account folders, e-mails dropped; account names become `claude-3f9a1c`-style labels), then mapped onto `benchmarkRuns`/`benchmarkResults` and the run detail tables. API-key scopes `bench:ingest` / `bench:read`. Same file twice = stored once; a changed file for the same `run_id` replaces the run. The redacted raw file goes to the optional R2 binding `BENCH_RAW` (not in `wrangler.jsonc` yet). `routes/bench.routes.test.ts` checks the rows against the kit's own `summary.csv` for the made-up files in `services/bench/fixtures/` — regenerate that CSV with the kit's `runner/summarize.mjs --dir` if the fixtures change.
 
 ### Multi-tenancy + RBAC (the model everything hangs off)
 - **Every user belongs to ≥1 organization.** Registration auto-creates a personal org (owner membership). The access token carries `activeOrgId`; `POST /organizations/switch` re-mints it.
@@ -61,7 +65,7 @@ npm test             # jest + RTL  (single: npx jest -t "renders")
 
 ### Data model (`src/db/schema.ts`, Drizzle/SQLite)
 Tenancy/auth: `users` (incl. `systemRole`), `organizations`, `userOrganizations`, `verificationTokens`, `passwordResetTokens`, `apiKeys`, `apiKeyUsage`.
-Benchmarking: `testBank` → `benchmarkRuns` → `benchmarkResults`, scored across `staffReviews`/`userReviews`/`judgeReviews`. Models: `llmModels`, `userModelConfigs`, `modelUsage`. Plus `systemConfig`. Final score weights: **40% automated / 25% staff / 20% user / 7.5% self / 7.5% judge** (`docs/BENCHMARKING-METHODOLOGY.md`).
+Benchmarking: `testBank` → `benchmarkRuns` → `benchmarkResults`, scored across `staffReviews`/`userReviews`/`judgeReviews`. Reshaped to also hold the agent benchmark kit's runs (`testBank.format` = `prompt` | `agent-ticket`; a `benchmarkRuns` row is a batch, a `benchmarkResults` row one run), with run detail in `runRoleUsage`, `runChecks`, `runEvents`, `runMedia`, and the judge panel in `judges` (see `docs/agent-benchmark/ADAPTATION.md` once merged). Models: `llmModels`, `userModelConfigs`, `modelUsage`. Plus `systemConfig`. Final score weights: **40% automated / 25% staff / 20% user / 7.5% self / 7.5% judge** (`docs/BENCHMARKING-METHODOLOGY.md`).
 
 ### Benchmark engine (`src/services/benchmark/`)
 The core product domain, but still **scaffold**: real multi-provider model calls, yet Node/CLI-only (shells out, uses `fs`/`child_process`), not mounted as an HTTP route, and parts of scoring are stubbed. Don't assume it runs inside the Worker.
@@ -83,3 +87,9 @@ Work is planned as numbered epics/stories. Before building a feature, check whet
 - **Multi-tenant scoping:** org-owned queries scope by the **active org** (`c.get('activeOrgId')`), not `userId` — `userId` is just the creator. To act on a different org, switch to it.
 - **Model-config endpoints** are authenticated + org-aware but their queries are still user-scoped (org-scoping them is a noted follow-up).
 - **Zod v4** and **TypeScript 6** — APIs differ from older majors; verify against installed versions.
+
+## Agent trail and benchmark rules
+
+This repository keeps an agent trail (see `AGENTS.md` and `.trail.toml`): run
+`trail recall "<topic>"` at the start of a session. Before any benchmark work, read
+`docs/trail/events/d20261216-benchmark-rules.md`.

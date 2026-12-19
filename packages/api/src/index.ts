@@ -13,6 +13,8 @@ export interface Env {
   JWT_SECRET: string
   RESEND_API_KEY?: string
   ENVIRONMENT: string
+  /** Private bucket for redacted benchmark results files. Optional: without it only the rows are kept. */
+  BENCH_RAW?: R2Bucket
 }
 
 /**
@@ -45,7 +47,7 @@ app.use('/*', cors({
   },
   credentials: true, // Enable cookies for JWT refresh tokens
   allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowHeaders: ['Content-Type', 'Authorization'],
+  allowHeaders: ['Content-Type', 'Authorization', 'X-API-Key'],
   exposeHeaders: ['Set-Cookie'],
 }))
 

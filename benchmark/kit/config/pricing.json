@@ -1,0 +1,67 @@
+{
+ "_about": "List prices in US dollars per million tokens, used only to ESTIMATE cost from token counts when the app does not report a cost itself. Subscription accounts are not billed per token, so this is 'what the same tokens would cost at API list price', not money spent.",
+ "_source": "Anthropic model table cached 2026-11-03 (Claude Code claude-api reference). Check before quoting: prices change.",
+ "_cache_write_note": "Cache writes are estimated at 1.25x the input price (5-minute cache) and 2x (1-hour cache). cache_read prices marked assumed are 0.1x input, not a published number.",
+ "models": {
+  "claude-fable-5-2": {
+   "input": 8.0,
+   "output": 40.0,
+   "cache_read": 0.2,
+   "cache_write_5m": 10.0,
+   "cache_write_1h": 16.0
+  },
+  "claude-opus-5-5": {
+   "input": 4.0,
+   "output": 20.0,
+   "cache_read": 0.2,
+   "cache_write_5m": 5.0,
+   "cache_write_1h": 8.0
+  },
+  "claude-sonnet-5-5": {
+   "input": 2.0,
+   "output": 10.0,
+   "cache_read": 0.1,
+   "cache_write_5m": 2.5,
+   "cache_write_1h": 4.0
+  },
+  "claude-haiku-5-5": {
+   "input": 0.1,
+   "output": 0.5,
+   "cache_read": 0.01,
+   "cache_write_5m": 0.125,
+   "cache_write_1h": 0.2,
+   "assumed": [
+    "cache_read"
+   ],
+   "note": "Prices for prompts up to 100K tokens; $0.50 / $2.50 beyond that."
+  },
+  "gpt-6-luna": {
+   "input": 0.1,
+   "output": 0.5,
+   "cache_read": 0.01,
+   "cache_write_5m": 0.1,
+   "source": "OpenAI help center Codex rate table (help.openai.com/articles/20001106), 2026-12-03. developers.openai.com showed half these numbers in a search excerpt; the higher numbers are used.",
+   "note": "cache_write_5m set to the input price (Codex reports no cache writes)."
+  },
+  "gpt-6.1-terra": {
+   "input": 1.0,
+   "output": 5.0,
+   "cache_read": 0.05,
+   "cache_write_5m": 1.0,
+   "source": "OpenAI help center Codex rate table (help.openai.com/articles/20001106), 2026-12-03, prompts up to 272K tokens ($2 / $7.50 above). developers.openai.com showed half these numbers in a search excerpt; the higher numbers are used.",
+   "note": "cache_write_5m set to the input price (Codex reports no cache writes)."
+  }
+ },
+ "aliases": {
+  "fable": "claude-fable-5-2",
+  "opus": "claude-opus-5-5",
+  "sonnet": "claude-sonnet-5-5",
+  "haiku": "claude-haiku-5-5"
+ },
+ "unpriced": {
+  "_note": "Models listed here have no price in this file. Their token counts are still recorded; their cost shows as unknown and is left out of totals, and the results file says so.",
+  "models": [
+   "gemini-4-neon"
+  ]
+ }
+}

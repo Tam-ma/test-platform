@@ -1,4 +1,3 @@
-import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { PasswordRequirementsChecklist } from '@/components/auth/PasswordRequirementsChecklist';
 
@@ -34,51 +33,51 @@ describe('PasswordRequirementsChecklist', () => {
 
   it('should validate minimum length requirement', () => {
     const { rerender } = render(<PasswordRequirementsChecklist password="short" />);
-    let requirement = screen.getByText(/At least 12 characters/);
+    let requirement = screen.getByText(/At least 12 characters/).closest('li');
     expect(requirement).toHaveClass('text-gray-500');
 
     rerender(<PasswordRequirementsChecklist password="verylongpassword" />);
-    requirement = screen.getByText(/At least 12 characters/);
+    requirement = screen.getByText(/At least 12 characters/).closest('li');
     expect(requirement).toHaveClass('text-green-600');
   });
 
   it('should validate uppercase letter requirement', () => {
     const { rerender } = render(<PasswordRequirementsChecklist password="lowercase" />);
-    let requirement = screen.getByText(/Uppercase letter/);
+    let requirement = screen.getByText(/Uppercase letter/).closest('li');
     expect(requirement).toHaveClass('text-gray-500');
 
     rerender(<PasswordRequirementsChecklist password="Uppercase" />);
-    requirement = screen.getByText(/Uppercase letter/);
+    requirement = screen.getByText(/Uppercase letter/).closest('li');
     expect(requirement).toHaveClass('text-green-600');
   });
 
   it('should validate lowercase letter requirement', () => {
     const { rerender } = render(<PasswordRequirementsChecklist password="UPPERCASE" />);
-    let requirement = screen.getByText(/Lowercase letter/);
+    let requirement = screen.getByText(/Lowercase letter/).closest('li');
     expect(requirement).toHaveClass('text-gray-500');
 
     rerender(<PasswordRequirementsChecklist password="lowercase" />);
-    requirement = screen.getByText(/Lowercase letter/);
+    requirement = screen.getByText(/Lowercase letter/).closest('li');
     expect(requirement).toHaveClass('text-green-600');
   });
 
   it('should validate number requirement', () => {
     const { rerender } = render(<PasswordRequirementsChecklist password="noNumber" />);
-    let requirement = screen.getByText(/Number/);
+    let requirement = screen.getByText(/Number/).closest('li');
     expect(requirement).toHaveClass('text-gray-500');
 
     rerender(<PasswordRequirementsChecklist password="hasNumber123" />);
-    requirement = screen.getByText(/Number/);
+    requirement = screen.getByText(/Number/).closest('li');
     expect(requirement).toHaveClass('text-green-600');
   });
 
   it('should validate special character requirement', () => {
     const { rerender } = render(<PasswordRequirementsChecklist password="noSpecial" />);
-    let requirement = screen.getByText(/Special character/);
+    let requirement = screen.getByText(/Special character/).closest('li');
     expect(requirement).toHaveClass('text-gray-500');
 
     rerender(<PasswordRequirementsChecklist password="hasSpecial!" />);
-    requirement = screen.getByText(/Special character/);
+    requirement = screen.getByText(/Special character/).closest('li');
     expect(requirement).toHaveClass('text-green-600');
   });
 

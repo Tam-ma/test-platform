@@ -10,6 +10,7 @@ import { requireAPIKey } from '../middleware/auth.middleware'
 import { ModelConfigService } from '../services/model-config.service'
 import { OrganizationService } from '../services/organization.service'
 import type { HonoContext } from '../index'
+import { benchRoutes } from './bench.routes'
 
 const v1Routes = new Hono<HonoContext>()
 
@@ -63,5 +64,8 @@ v1Routes.get('/usage', async (c) => {
   const stats = await new ModelConfigService(c.get('db')).getUserUsageStats(c.get('activeOrgId')!)
   return c.json({ data: stats })
 })
+
+/** /v1/bench — the agent benchmark kit's results (docs/agent-benchmark). */
+v1Routes.route('/bench', benchRoutes)
 
 export { v1Routes }

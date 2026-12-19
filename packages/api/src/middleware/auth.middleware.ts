@@ -8,6 +8,10 @@ import { extractTokenFromHeader, verifyToken, type DecodedToken } from '../utils
 import { APIKeyService } from '../services/api-key.service'
 import type { HonoContext } from '../index'
 
+// `c` must accept every route's Context<HonoContext, P, I>. Using `string`
+// (not `any`) for P keeps c.req.param() typed when used inline on a route.
+type Ctx = Context<HonoContext, string, {}>
+
 // Extend context with user information
 declare module 'hono' {
   interface ContextVariableMap {
@@ -20,7 +24,7 @@ declare module 'hono' {
  * Require authentication via JWT token
  * Verifies the access token and attaches user to context
  */
-export async function requireAuth(c: HonoContext, next: Next) {
+export async function requireAuth(c: Ctx, next: Next) {
   try {
     const authHeader = c.req.header('Authorization')
     const token = extractTokenFromHeader(authHeader)
@@ -54,7 +58,7 @@ export async function requireAuth(c: HonoContext, next: Next) {
  * Optional authentication
  * Tries to authenticate but allows access even if no token is provided
  */
-export async function optionalAuth(c: HonoContext, next: Next) {
+export async function optionalAuth(c: Ctx, next: Next) {
   try {
     const authHeader = c.req.header('Authorization')
     const token = extractTokenFromHeader(authHeader)
@@ -80,7 +84,7 @@ export async function optionalAuth(c: HonoContext, next: Next) {
  * API Key authentication middleware
  * Validates API key from X-API-Key header
  */
-export async function requireAPIKey(c: HonoContext, next: Next) {
+export async function requireAPIKey(c: Ctx, next: Next) {
   try {
     const apiKey = c.req.header('X-API-Key')
 
@@ -159,7 +163,7 @@ export async function requireAPIKey(c: HonoContext, next: Next) {
  * Combined authentication middleware
  * Accepts either JWT token or API key
  */
-export async function requireAuthOrAPIKey(c: HonoContext, next: Next) {
+export async function requireAuthOrAPIKey(c: Ctx, next: Next) {
   const authHeader = c.req.header('Authorization')
   const apiKey = c.req.header('X-API-Key')
 
@@ -179,7 +183,7 @@ export async function requireAuthOrAPIKey(c: HonoContext, next: Next) {
  * Must be used after requireAuth or requireAPIKey
  */
 export function requireScope(scope: string) {
-  return async (c: HonoContext, next: Next) => {
+  return async (c: Ctx, next: Next) => {
     const user = c.get('user')
     const apiKey = c.get('apiKey')
 
