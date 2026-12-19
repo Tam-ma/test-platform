@@ -26,3 +26,10 @@ test('--app-version / BENCH_APP_VERSION pins: the app must be exactly that versi
   assert.equal(r.from, 'pin');
   assert.match(r.error, /get-app\.sh v0\.1\.63/);
 });
+
+test('a release older than the kit supports is refused, pinned or not', () => {
+  assert.match(appVersionCheck(app('0.1.21')).error, /0\.1\.22 or newer/);
+  assert.equal(appVersionCheck(app('0.1.21'), { pin: '0.1.21' }).ok, false);
+  assert.equal(appVersionCheck(app('0.1.22')).ok, true);
+  assert.equal(appVersionCheck(app('0.2.0')).ok, true);
+});

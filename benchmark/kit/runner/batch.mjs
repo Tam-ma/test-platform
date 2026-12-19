@@ -56,6 +56,7 @@ import { queryStore } from './lib/store-read.mjs';
 import { isTooSlow } from './lib/limits.mjs';
 import { checkPlatformReachable, matchesExpectedTaskVersion, parseTaskRef } from './lib/platform.mjs';
 import { sweepOld } from './lib/sandbox/index.mjs';
+import { resolveApp } from './lib/app.mjs';
 
 
 const args = parseArgs(process.argv.slice(2));
@@ -125,6 +126,17 @@ function addRealMoney(r) {
 
 const state = fs.existsSync(STATE) ? JSON.parse(fs.readFileSync(STATE, 'utf8')) : { name: NAME, spent_usd: 0, runs: [], skipped_models: {} };
 const save = () => fs.writeFileSync(STATE, JSON.stringify(state, null, 2));
+// One app version for the whole batch, resumes included: the first start records it (from
+// --app-version / BENCH_APP_VERSION, else the app the runs would use) and every run is pinned to
+// it, so a newer build downloaded mid-batch stops the run instead of mixing versions.
+const APP_VERSION = (() => {
+  const given = args['app-version'] ?? process.env.BENCH_APP_VERSION ?? null;
+  if (given && state.app_version && String(given) !== state.app_version) console.log(`note: this batch started on app ${state.app_version}; continuing on ${given} as asked`);
+  if (given) return String(given);
+  if (state.app_version) return state.app_version;
+  try { return resolveApp(args.app).version ?? null; } catch { return null; }
+})();
+if (APP_VERSION && state.app_version !== APP_VERSION) { state.app_version = APP_VERSION; save(); }
 const log = (line) => {
   const l = `[${new Date().toISOString()}] ${line}`;
   console.log(l);
@@ -308,7 +320,7 @@ function recoverWatchdogResult({ id, model, task, taskSlug, n, file, runLog, sta
 
 let RUN_ENV = {};
 function runOnce(model, task, n, extra = []) {
-  const argv = [path.join(KIT_DIR, 'runner', 'run.mjs'), '--driver', DRIVER, '--setup', String(SETUP), '--orchestrator-model', model, '--tasks', task, '--run', String(n), '--yes', ...(JUDGE ? ['--judge'] : []), ...(TIMEOUT_MINUTES !== null && Number.isFinite(TIMEOUT_MINUTES) ? ['--timeout-minutes', String(TIMEOUT_MINUTES)] : []), ...(UI_LIKE ? ['--orchestrator-account', ACCOUNT, '--accept-partial-ranking', '--results-dir', RESULTS, ...(ALL_ROLES ? ['--all-roles-model'] : [])] : ['--results-dir', RESULTS, ...(AGENT ? ['--agent', AGENT] : [])]), ...extra];
+  const argv = [path.join(KIT_DIR, 'runner', 'run.mjs'), '--driver', DRIVER, '--setup', String(SETUP), '--orchestrator-model', model, '--tasks', task, '--run', String(n), '--yes', ...(APP_VERSION ? ['--app-version', APP_VERSION] : []), ...(args.app ? ['--app', String(args.app)] : []), ...(JUDGE ? ['--judge'] : []), ...(TIMEOUT_MINUTES !== null && Number.isFinite(TIMEOUT_MINUTES) ? ['--timeout-minutes', String(TIMEOUT_MINUTES)] : []), ...(UI_LIKE ? ['--orchestrator-account', ACCOUNT, '--accept-partial-ranking', '--results-dir', RESULTS, ...(ALL_ROLES ? ['--all-roles-model'] : [])] : ['--results-dir', RESULTS, ...(AGENT ? ['--agent', AGENT] : [])]), ...extra];
   const taskSlug = PLATFORM_DRIVERS.has(DRIVER) ? parseTaskRef(task).slug : String(task).split('@')[0];
   const runLog = path.join(BENCH_ROOT, 'logs', `batch-${NAME}__${runId({ setup: SETUP, orchestratorModel: model, task: taskSlug, run: n })}__${Date.now().toString(36)}.log`);
   const startedAt = Date.now();

@@ -436,6 +436,9 @@ the same release, and the result records it (`app.version`, `app.version_from: "
 version the kit was written for (`config/setups.json` `app_version`) is only recorded
 (`app.kit_written_for`) and logged when it differs, so a stale pin needs no flag. To require one
 version, pass `--app-version <x.y.z>` or set `BENCH_APP_VERSION`: the run then stops on any other.
+A batch records its version at the first start (`app_version` in its state file) and pins every
+run to it, resumes included, so a newer build downloaded mid-batch stops a run instead of mixing
+versions. Releases older than 0.1.22 are refused.
 
 ## What has been checked, and what has not
 

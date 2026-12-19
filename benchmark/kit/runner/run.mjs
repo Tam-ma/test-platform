@@ -17,7 +17,7 @@ import './lib/scrub-startup.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BENCH_ROOT, KIT_DIR, mask, nowIso, parseArgs, readJson, run as exec, runId, writeJson } from './lib/util.mjs';
-import { cleanEnv, resolveApp, versionAtLeast } from './lib/app.mjs';
+import { cleanEnv, resolveApp } from './lib/app.mjs';
 import { resolveLimits, slowRecord, tooSlowReason } from './lib/limits.mjs';
 import { DaemonClient, replayAll, startDaemon, stopDaemon } from './lib/daemon.mjs';
 import { loadTask, prepareProject, reattachMain } from './lib/project.mjs';
@@ -114,8 +114,8 @@ if (unmet.length > 0 && DRY) {
 
 const app = resolveApp(args.app);
 app.cli_version = cliVersion(app.cli);
-// The kit is written against one release: the app bundle and the `tamma` tool must both be it
-// (`tamma --version` prints the real version since #218).
+// The run expects the version of the app it runs (bundle and `tamma` tool one release), or the one
+// pinned with --app-version / BENCH_APP_VERSION (lib/app-version.mjs).
 const versionCheck = appVersionCheck(app, { pin: args['app-version'] ?? process.env.BENCH_APP_VERSION ?? null, writtenFor: setups.app_version ?? null });
 if (!versionCheck.ok) {
   console.error(versionCheck.error);
@@ -123,7 +123,6 @@ if (!versionCheck.ok) {
 }
 if (versionCheck.note) console.log(`note: ${versionCheck.note}`);
 const WANT_VERSION = versionCheck.want;
-if (!versionAtLeast(app.version, '0.1.22')) process.exit(2);
 // Jev setups: the thresholds file may only name points this app version accepts.
 if (setup.jev) {
   const t = loadThresholds({ dry: DRY });

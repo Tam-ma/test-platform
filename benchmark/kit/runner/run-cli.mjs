@@ -99,7 +99,6 @@ if (!versionCheck.ok) {
   process.exit(2);
 }
 if (versionCheck.note) console.log(`note: ${versionCheck.note}`);
-const WANT_VERSION = versionCheck.want;
 if (setup.jev) {
   const t = loadThresholds({ dry: false });
   const bad = t.ok ? jevPointsProblem(t.data, app.version) : null;

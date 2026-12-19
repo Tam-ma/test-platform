@@ -171,7 +171,6 @@ if (!versionCheck.ok) {
   process.exit(2);
 }
 if (versionCheck.note) console.log(`note: ${versionCheck.note}`);
-const WANT_VERSION = versionCheck.want;
 // Jev setups: the thresholds file may only name points this app version accepts.
 if (setup.jev) {
   const t = loadThresholds({ dry: false });
