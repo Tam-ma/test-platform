@@ -1,0 +1,120 @@
+// The one-turn login probe for the person agent and the judges (runner/lib/login-probe.mjs).
+// No real CLI is started: a fake runner returns what each CLI prints.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { probeAccount, probeCommand, probeLogin, probeLogins, readProbe, resetFrom } from './lib/login-probe.mjs';
+
+const ok = (stdout, status = 0) => ({ status, stdout, stderr: '', error: null });
+
+test('claude: a reply passes; is_error, a non-zero exit or no reply fail with the CLI error', () => {
+  assert.deepEqual(readProbe('claude', ok(JSON.stringify({ type: 'result', is_error: false, result: 'OK' }))), { ok: true, error: null });
+  const due = readProbe('claude', ok(JSON.stringify({ type: 'result', is_error: true, result: 'Your organization has a past due balance. Please update your payment method.' }), 1));
+  assert.equal(due.ok, false);
+  assert.match(due.error, /past due/);
+  assert.match(readProbe('claude', { status: 1, stdout: '', stderr: 'Invalid API key · Please run /login', error: null }).error, /Please run \/login/);
+  // Any answer is a working login, whatever the wording.
+  assert.equal(readProbe('claude', ok(JSON.stringify({ result: 'Okay.' }))).ok, true);
+  assert.equal(readProbe('claude', ok(JSON.stringify({ result: '' }))).ok, false);
+  assert.match(readProbe('claude', { status: null, stdout: '', stderr: '', error: 'spawnSync claude ETIMEDOUT' }).error, /time limit/);
+});
+
+test('agy and codex: quota and auth errors are reported', () => {
+  const agy = readProbe('agy', ok(JSON.stringify({ is_error: true, result: 'Individual quota reached. Resets in 20h49m.' }), 1));
+  assert.equal(agy.ok, false);
+  assert.match(agy.error, /quota reached/);
+  const codexOk = [JSON.stringify({ type: 'thread.started' }), JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'OK' } })].join('\n');
+  assert.equal(readProbe('codex', ok(codexOk)).ok, true);
+  const codexBad = [JSON.stringify({ type: 'error', message: "You've hit your usage limit." })].join('\n');
+  assert.match(readProbe('codex', ok(codexBad, 1)).error, /usage limit/);
+});
+
+test('errors are masked: no home paths or e-mail addresses', () => {
+  const r = readProbe('claude', { status: 1, stdout: '', stderr: 'not logged in at /Users/someone/.claude-x for someone@example.com', error: null });
+  assert.doesNotMatch(r.error, /\/Users\/someone|someone@example\.com/);
+});
+
+test('probe command: one turn, no tools, no MCP, no saved session', () => {
+  const c = probeCommand({ cli: 'claude', model: 'm' });
+  for (const a of ['--max-turns', '--strict-mcp-config', '--no-session-persistence', '--tools']) assert.ok(c.args.includes(a), a);
+  assert.equal(probeCommand({ cli: 'agy', model: 'm' }).kind, 'agy');
+  assert.equal(probeCommand({ cli: 'codex', bin: '/x/codex', model: 'm' }).kind, 'codex');
+});
+
+test('probeLogins: problems name the role and the error; successes are cached, failures are not', () => {
+  let calls = 0;
+  const runner = (cmd) => {
+    calls++;
+    return cmd === 'agy' ? ok(JSON.stringify({ is_error: true, result: 'Individual quota reached.' }), 1) : ok(JSON.stringify({ result: 'OK' }));
+  };
+  const who = { person: { cli: 'claude', model: 'sonnet', env: { CLAUDE_CONFIG_DIR: '/Users/someone/.claude-x' } }, judges: [{ name: 'fable', cli: 'claude', model: 'fable' }, { name: 'neon', cli: 'agy', model: 'neon' }] };
+  const r = probeLogins(who, { runner, useCache: true });
+  assert.equal(r.ok, false);
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0], /judge "neon".*Individual quota reached/);
+  assert.equal(r.probes.find((p) => p.role === 'person agent').account, '~/.claude-x');
+  const before = calls;
+  probeLogins(who, { runner, useCache: true });
+  assert.equal(calls - before, 1, 'only the failed login is probed again');
+  // The probe runs with a clean environment: no BENCH secrets.
+  let seenEnv = null;
+  probeLogin({ cli: 'claude', model: 'x' }, { runner: (c, a, o) => { seenEnv = o.env; return ok(JSON.stringify({ result: 'OK' })); }, useCache: false });
+  assert.equal(seenEnv.BENCH_API_KEY, undefined);
+  assert.equal(seenEnv.TAMMA_HOME, undefined);
+});
+
+test('opencode: a weekly limit is a refusal with its reset time; links are dropped', () => {
+  const now = Date.parse('2026-12-18T00:00:00Z');
+  const err = { type: 'error', error: { type: 'provider.go-limit', message: 'OpenCode Go weekly usage limit reached. Switch to a free model.', status: 429, response: { body: '{"error":{"message":"usage limit reached (weekly, resets in 1d 21h). See https://example.test/console/wrk_123"}}' }, retryAfterMs: 3_600_000 } };
+  const out = [JSON.stringify({ type: 'step_start' }), JSON.stringify(err)].join('\n');
+  const r = readProbe('opencode', { status: 1, stdout: out, stderr: '', error: null }, { now });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /provider\.go-limit: OpenCode Go weekly usage limit reached/);
+  assert.equal(r.resets_at, '2026-12-18T01:00:00.000Z', 'retryAfterMs wins');
+  assert.doesNotMatch(JSON.stringify(r), /wrk_123|https?:/);
+  const okOut = [JSON.stringify({ type: 'step_start' }), JSON.stringify({ type: 'text', part: { type: 'text', text: 'OK' } })].join('\n');
+  assert.equal(readProbe('opencode', { status: 0, stdout: okOut, stderr: '', error: null }).ok, true);
+  const c = probeCommand({ cli: 'opencode', model: 'opencode-go/glm-5.3' });
+  assert.deepEqual(c.args.slice(0, 5), ['run', '-m', 'opencode-go/glm-5.3', '--format', 'json']);
+  assert.ok(c.args.includes('--archived'));
+});
+
+test('resetFrom: reads "resets in" durations and ISO times', () => {
+  const now = Date.parse('2026-12-18T00:00:00Z');
+  assert.equal(resetFrom('Individual quota reached. Resets in ~20h49m.', { now }), '2026-12-18T20:49:00.000Z');
+  assert.equal(resetFrom('limit (weekly, resets in 1d 21h)', { now }), '2026-12-19T21:00:00.000Z');
+  assert.equal(resetFrom('resets at 2026-12-20T05:00:00Z', { now }), '2026-12-20T05:00:00.000Z');
+  assert.equal(resetFrom('no idea', { now }), null);
+});
+
+test('probeAccount: probes the orchestrator account through the CLI the app drives, with its own sign-in folder', () => {
+  let seen = null;
+  const runner = (cmd, args, o) => { seen = { cmd, args, env: o.env }; return { status: 1, stdout: JSON.stringify({ type: 'error', error: { type: 'provider.go-limit', message: 'weekly usage limit reached', retryAfterMs: 60_000 } }), stderr: '', error: null }; };
+  const r = probeAccount({ account: 'opencode', driver: 'opencode', model: 'opencode-go/kimi-k3.1-pro' }, { runner, useCache: false });
+  assert.equal(seen.cmd, 'opencode');
+  assert.equal(r.ok, false);
+  assert.match(r.problem, /^account probe: the app's orchestrator account "opencode" .*weekly usage limit reached \(resets 20/);
+  assert.ok(r.probe.resets_at);
+  probeAccount({ account: 'claude-2', driver: 'claudeAgent', model: 'sonnet', home: '/x/.claude-p' }, { runner: (cmd, a, o) => { seen = { cmd, env: o.env }; return ok(JSON.stringify({ result: 'OK' })); }, useCache: false });
+  assert.equal(seen.cmd, 'claude');
+  assert.equal(seen.env.CLAUDE_CONFIG_DIR, '/x/.claude-p');
+  const none = probeAccount({ account: 'x', driver: 'mystery', model: 'm' }, { runner: () => { throw new Error('not called'); } });
+  assert.equal(none.ok, true);
+  assert.equal(none.probe.ok, null);
+});
+
+test('probe reading: passing notices, missing CLIs and error objects', () => {
+  // Codex reconnect notices are "error" events; the turn still answered.
+  const codex = [JSON.stringify({ type: 'error', message: 'Reconnecting... 1/5' }), JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'OK' } })].join('\n');
+  assert.equal(readProbe('codex', ok(codex)).ok, true);
+  assert.equal(readProbe('codex', ok([JSON.stringify({ type: 'turn.failed', error: { message: 'usage limit' } })].join('\n'), 1)).ok, false);
+  // A CLI that is not installed is "not probed", never a refusal that stops the batch.
+  const missing = readProbe('kimi', { status: null, stdout: '', stderr: '', error: 'spawnSync kimi ENOENT' });
+  assert.equal(missing.ok, null);
+  const r = probeAccount({ account: 'k', driver: 'acpRegistry:kimi-code', model: '' }, { runner: () => ({ status: null, stdout: '', stderr: '', error: 'spawnSync kimi ENOENT' }), useCache: false });
+  assert.equal(r.ok, true);
+  assert.equal(r.problem, null);
+  // Only type, message and status of an error object are kept.
+  const odd = readProbe('kimi', ok(JSON.stringify({ error: { name: 'APIError', data: { message: 'denied', headers: { 'x-org-id': 'org_secret', 'set-cookie': 'sid=abc' } }, status: 403 } }), 1));
+  assert.match(odd.error, /APIError: denied: 403/);
+  assert.doesNotMatch(odd.error, /org_secret|sid=abc/);
+});

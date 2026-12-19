@@ -41,10 +41,50 @@ BENCH_SETUP=1 BENCH_ACCOUNT=opencode BENCH_MODEL=opencode-go/glm-5.4 \
 Same flags, result schema (`tamma-benchmark-run/2`), judges and auto-import as the kit had before it
 moved here. The API must be running on `BENCH_API_URL` (default `http://localhost:3187`) for the import.
 
+## Before the app starts: login probes
+
+Each real run checks, with one cheap call each, that every login it depends on can answer:
+
+- the person agent's and each judge's CLI login (`login probe:`);
+- the account the app's orchestrator runs on (`config/ranking.json` account and the chosen model),
+  through the CLI the app drives for it: `claude`, `codex`, `agy`, `opencode` or `kimi`
+  (`account probe:`).
+
+A login that cannot answer (signed out, payment due, out of usage) stops the run before the app
+starts: the run is a `setup_problem` with the CLI's own error and, when the CLI says, the reset time
+(`login_probe` and a `provider_quota` or `login` failure in the setup-problem file). The batch then
+stops with a `STOPPED` notice instead of spending runs on it. A CLI that is not installed is reported
+as not probed, never as a refusal. Each run probes again (one cheap call per login; runs are separate
+processes).
+
+## A run that did not start always says why
+
+When the app never starts the work (`outcome: not_started`), the result always has a typed failure.
+If the app's accounts are out of usage (an account `exhausted` or at 100 % after the run, a failover
+chain exhausted, or the app or the person saying so, e.g. "Check your provider connection"), it is
+`provider_quota`, with each account's state (`accounts`: status, used %, reset time). Otherwise it is
+`not_started` with the last thing the app and the person said.
+
 ## Sandbox, cleanup and the leak audit
 
 `kit/runner/lib/sandbox/` keeps each run inside its own folders and checks afterwards that it did.
-(PR 3 wires it into the runner; until then the runner behaves as before.)
+The UI driver (`run-ui.mjs`) uses it for every run. Settings are in `config/ui-driver.json` under
+`sandbox` (all optional; see `kit/runner/lib/run-sandbox.mjs`): `enabled` (default on;
+`BENCH_SANDBOX=0` turns it off for one run), `wrap_checks` (the kit's own checks run under the write
+sandbox; default on), `wrap_agents` (the app's coding agents run under it through PATH shims; default
+off, see below), `agent_writable` and `ignore`. The result records `machine_leaks` and
+`sandbox.run_root`; the import stores the audit as a `machine_leak` check, and the web compare page
+shows runs with setup problems and runs that left files or processes. For the length of a run the
+runner's own TMPDIR and cache variables point into the run root, so everything the kit starts (the
+project's baseline `npm test`, git, npm) writes its temp files there. Before this, the roombook
+project's tests left a `roombook-*` folder in the real `$TMPDIR` on every run. The app and its
+daemon get their temp and cache folders under the run's local root (`<local>/ext/`) on the internal
+disk, because macOS does not let the app use the external volume.
+
+A run stopped by Ctrl-C, SIGTERM or SIGHUP is still stopped and audited; it is written to
+`logs/interrupted-ui__<run>.json` (not a result, so the batch runs it again). A result is written
+with `sandbox.audit: "pending"` and gets the audit right after; the import fails the leak check of a
+sandboxed run whose audit never finished. A `--check` run's sandbox is removed when its audit is clean.
 
 **One root per run.** `beginRun({ runId })` creates:
 
@@ -116,6 +156,21 @@ hours, and that no process uses. A run that ended normally (`.ended`) but is not
 waiting for judging or import: it is kept up to 14 days. A run root with a leak is never discarded
 early; it stays as the evidence until retained or swept. What it deletes is always `<base>/<id>`, recomputed from the bases,
 never a path read from a file the run can write; the main root goes last.
+
+In the entry scripts, `kit/runner/retain-runs.mjs --results-dir <dir>` runs after a successful import
+and retains the roots its results name (`sandbox.run_root`). `batch.mjs` runs the sweep when it
+starts.
+
+**Known limits.**
+
+- The app home and the project stay on the internal disk (TCC), under `~/.tamma-bench/runs/` and
+  `~/TammaBench/`; only the main root is on `/Volumes/Big`.
+- The person agent, the judges and the app keep the real HOME (their sign-ins live there); their temp
+  files and caches move into the run root.
+- The app's coding agents are not write-sandboxed by default (`wrap_agents` off): their sign-ins write
+  to folders that differ per tool, so turning it on needs `agent_writable` for each of them.
+- macOS does not let one process read another's environment, so processes are tied to the run by
+  ancestry, start time, process group, cwd and command line, never by an environment tag.
 
 ## Tests
 

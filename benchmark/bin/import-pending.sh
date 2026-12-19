@@ -153,6 +153,7 @@ for DIR in "${DIRS[@]}"; do
     FAILED=$((FAILED + 1))
   else
     rm -f "$DIR/.tp-pending"
+    (cd "$KIT" && node runner/retain-runs.mjs --results-dir "$DIR") || echo "WARNING: retention failed for $DIR" >&2
     IMPORTED=$((IMPORTED + 1))
   fi
 done

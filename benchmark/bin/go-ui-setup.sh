@@ -59,4 +59,6 @@ if [ "$IMPORT_RC" -ne 0 ]; then
   exit "$IMPORT_RC"
 fi
 rm -f "$RES/.tp-pending"
+# Imported: shrink each run's sandbox to what is kept (benchmark/README.md "Sandbox").
+(cd "$KIT" && node runner/retain-runs.mjs --results-dir "$RES") >> "$LOG" 2>&1 || say "WARNING: retention failed for $RES (see log)"
 exit "$RUN_RC"

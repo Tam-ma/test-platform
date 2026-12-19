@@ -201,7 +201,11 @@ export function runAsync(cmd, args = [], opts = {}) {
  * If the worker hangs (e.g. kernel/TCC syscall stall or stuck test server), its process group is
  * terminated at `timeoutMs` and `{ ok: false, timedOut: true, error }` is returned.
  */
-export async function evaluateBounded({ task, projectDir, baseline, workDir, timeoutMs, skipQuality = false, workerPath = EVAL_WORKER }) {
+/**
+ * `env` replaces the worker's environment (the run sandbox's: temp files and caches in the run
+ * root); `wrap(cmd, args)` returns [cmd, args] that run it under the run's write sandbox.
+ */
+export async function evaluateBounded({ task, projectDir, baseline, workDir, timeoutMs, skipQuality = false, workerPath = EVAL_WORKER, env = undefined, wrap = null }) {
   if (Number.isFinite(timeoutMs) && timeoutMs <= 0) {
     return { ok: false, timedOut: true, error: 'post-run time cap reached before evaluation started', evaluation: null };
   }
@@ -212,8 +216,10 @@ export async function evaluateBounded({ task, projectDir, baseline, workDir, tim
   fs.writeFileSync(inFile, JSON.stringify({ task, projectDir, baseline, workDir, options: { skipQuality } }));
 
   try {
-    const r = await runAsync(process.execPath, [workerPath, inFile, outFile], {
+    const [cmd, cmdArgs] = wrap ? wrap(process.execPath, [workerPath, inFile, outFile]) : [process.execPath, [workerPath, inFile, outFile]];
+    const r = await runAsync(cmd, cmdArgs, {
       cwd: workDir,
+      ...(env ? { env, exactEnv: true } : {}),
       timeoutMs,
       killGraceMs: 5000,
     });

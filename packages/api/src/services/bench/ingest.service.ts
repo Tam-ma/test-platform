@@ -479,6 +479,26 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
   for (const c of r.kit_checks?.checks ?? []) addCheck(c)
   for (const c of r.ambiguity?.checks ?? []) addCheck(c, 'ambiguity')
   for (const c of r.kit_checks?.ambiguity?.checks ?? []) addCheck(c, 'ambiguity')
+  // The kit's leak audit (benchmark/README.md "Sandbox"): one check, failed when the run left
+  // something on the machine outside its sandbox. Such a run is a setup problem, never a pass.
+  if (r.machine_leaks) {
+    const leaks = r.machine_leaks.leaks ?? []
+    addCheck(
+      {
+        id: 'machine_leaks',
+        ok: r.machine_leaks.clean === true && leaks.length === 0,
+        passed: null,
+        total: leaks.length,
+        detail: leaks.length
+          ? leaks.map((l) => `${l.kind ?? 'leak'} ${l.where ?? '?'}${l.detail ? `: ${l.detail}` : ''}${l.cleaned ? ' (cleaned)' : ''}`).join(' | ').slice(0, 2000)
+          : 'clean',
+      },
+      'machine_leak',
+    )
+  } else if (r.sandbox) {
+    // A sandboxed run whose audit never finished (the runner was killed in between): fail closed.
+    addCheck({ id: 'machine_leaks', ok: false, passed: null, total: null, detail: 'the leak audit did not finish' }, 'machine_leak')
+  }
 
   const checks = [...byId.values()]
   const ambiguityChecks = checks.filter((c) => c.kind === 'ambiguity')

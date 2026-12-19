@@ -10,8 +10,8 @@
 import { Hono, type Context } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { createHash } from 'node:crypto'
-import { and, eq } from 'drizzle-orm'
-import { benchmarkResults, benchmarkRuns, runMedia } from '../db/schema'
+import { and, eq, inArray } from 'drizzle-orm'
+import { benchmarkResults, benchmarkRuns, runChecks, runMedia } from '../db/schema'
 import { z } from 'zod'
 import { requireScope } from '../middleware/auth.middleware'
 import { getFrozenTask } from '../services/bench/tasks'
@@ -123,7 +123,14 @@ benchRoutes.get('/batches/:id/comparison', requireScope('bench:read'), async (c)
       (!agent || r.modelProvider === agent) && (!setup || r.setupId === setup) &&
       (!model || r.modelId === model) && (!task || r.taskId === task) &&
       (!agentVersion || r.agentVersion === agentVersion))
-    return c.json({ data: compareRuns(selected) })
+    // Runs whose leak audit failed (the kit's `machine_leaks`, stored as a failed machine_leak check).
+    const batchIds = [...new Set(selected.map(r => r.runId))]
+    const leaked = batchIds.length
+      ? new Set((await c.get('db').select({ id: runChecks.benchmarkResultId }).from(runChecks)
+        .innerJoin(benchmarkResults, eq(runChecks.benchmarkResultId, benchmarkResults.id))
+        .where(and(inArray(benchmarkResults.runId, batchIds), eq(runChecks.kind, 'machine_leak'), eq(runChecks.pass, false)))).map(x => x.id))
+      : new Set<string>()
+    return c.json({ data: compareRuns(selected, leaked) })
   } catch (e) {
     if (e instanceof IngestError) return c.json({ error: e.message }, e.status)
     throw e

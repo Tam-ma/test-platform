@@ -10,7 +10,8 @@ function median(values: number[]) {
   return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2
 }
 
-export function compareRuns(runs: Run[]) {
+/** `leaked`: ids of runs whose leak audit failed (a failed `machine_leak` check). */
+export function compareRuns(runs: Run[], leaked: Set<string> = new Set()) {
   const groups = new Map<string, Run[]>()
   for (const run of runs) {
     const key = JSON.stringify([run.taskId, run.modelProvider, run.setupId, run.modelId, run.agentVersion])
@@ -45,6 +46,10 @@ export function compareRuns(runs: Run[]) {
       tooSlow: group.filter(r => isTooSlow(r)).length,
       measuredPasses: group.filter(r => r.compiles !== null).length,
       falseDone: group.filter(r => r.falseDone).length,
+      // Runs the kit marked as a setup problem (never a pass), and of those, runs that left
+      // something on the machine outside their sandbox (benchmark/README.md "Sandbox").
+      setupProblems: group.filter(r => r.outcome === 'setup_problem').length,
+      machineLeaks: group.filter(r => leaked.has(r.id)).length,
       singleRoleRuns: group.filter(r => r.singleRoleRun).length,
       askedBeforeBuilding: taskHasAmbiguity(first.taskId)
         ? group.filter(r => r.askedBeforeBuilding === true).length

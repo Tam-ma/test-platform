@@ -55,6 +55,7 @@ import { dropOwnerJevKey, readOwnerJevKeyOnce } from './lib/setups.mjs';
 import { queryStore } from './lib/store-read.mjs';
 import { isTooSlow } from './lib/limits.mjs';
 import { checkPlatformReachable, matchesExpectedTaskVersion, parseTaskRef } from './lib/platform.mjs';
+import { sweepOld } from './lib/sandbox/index.mjs';
 
 
 const args = parseArgs(process.argv.slice(2));
@@ -246,7 +247,16 @@ function recoverWatchdogResult({ id, model, task, taskSlug, n, file, runLog, sta
   const workDirBase = path.join(BENCH_ROOT, DRIVER === 'ui' ? 'work-ui' : DRIVER === 'cli' ? 'work-cli' : DRIVER === 'person' ? 'work-claude-code' : 'work');
   let checkpoint = null;
   try {
-    if (fs.existsSync(workDirBase)) {
+    // A sandboxed run's work folder is inside its run root; the runner logs it as "work folder: <dir>".
+    const logged = fs.existsSync(runLog) ? [...fs.readFileSync(runLog, 'utf8').matchAll(/^\s*work folder: (.+)$/gm)].map((m) => m[1].trim()).reverse() : [];
+    for (const dir of logged) {
+      const cp = path.join(dir, 'result-checkpoint.json');
+      if (fs.existsSync(cp) && fs.statSync(cp).mtimeMs >= startedAt - 5000) {
+        checkpoint = readJson(cp);
+        break;
+      }
+    }
+    if (!checkpoint && fs.existsSync(workDirBase)) {
       const dirs = fs.readdirSync(workDirBase)
         .filter((d) => d.startsWith(`${id}__`))
         .map((d) => ({ dir: path.join(workDirBase, d), mtime: fs.statSync(path.join(workDirBase, d)).mtimeMs }))
@@ -325,9 +335,10 @@ function runOnce(model, task, n, extra = []) {
       watchdogTimedOut = true;
       log(`  WATCHDOG: ${task} run ${n} (pid ${child.pid}) exceeded ${watchdogMinutes}m hard cap; terminating runner`);
       try { child.kill('SIGTERM'); } catch {}
+      // The UI driver stops the run's processes (10 s grace) and audits the machine on SIGTERM: give it time.
       watchdogKillTimer = setTimeout(() => {
         try { child.kill('SIGKILL'); } catch {}
-      }, 10000);
+      }, DRIVER === 'ui' ? 90000 : 10000);
       watchdogKillTimer.unref?.();
     }, watchdogMinutes * 60000) : null;
     watchdog?.unref?.();
@@ -378,6 +389,17 @@ function pauseIfLoop(id, file, r) {
 
 async function main() {
   fs.mkdirSync(path.dirname(LOG), { recursive: true });
+  // Startup sweep: run sandboxes older than 24 h that were never retained, whose runner stopped and
+  // that nothing uses (crashed or abandoned runs). benchmark/README.md "Sandbox".
+  if (DRIVER === 'ui' && process.env.BENCH_SANDBOX !== '0') {
+    try {
+      const gone = sweepOld();
+      if (gone.length) log(`sandbox sweep: removed ${gone.length} old run folder(s): ${gone.join(', ')}`);
+      for (const s of gone.skipped ?? []) log(`sandbox sweep: kept ${s.root} (${s.why})`);
+    } catch (e) {
+      log(`sandbox sweep skipped: ${e.message}`);
+    }
+  }
   if (!PLATFORM_DRIVERS.has(DRIVER)) {
     const versioned = TASKS.filter((t) => String(t).includes('@'));
     if (versioned.length) {
@@ -508,8 +530,10 @@ async function main() {
             benchLeftoverStops = 0;
             const why = (text.match(/Fix these first:\n([\s\S]*?)\n\s*written:/)?.[1] ?? text.split('\n').filter((l) => /cannot|refus|not start|error/i.test(l)).slice(0, 4).join(' | ') ?? `exit ${code}`).trim().slice(0, 800);
             const missing = text.match(/cannot run yet\. Missing:\n([\s\S]*?)(\n\S|$)/)?.[1]?.trim();
-            if (/The kit is set up for Tamma Desktop|Test platform unavailable|Task pull failed|Refusing to start|mismatched result|does not match requested/i.test(text) || process.env.BENCH_STOP_ON_REFUSAL === '1') {
-              // A wrong app version (or a gated round) never fixes itself by waiting: stop now.
+            if (/The kit is set up for Tamma Desktop|Test platform unavailable|Task pull failed|Refusing to start|mismatched result|does not match requested|login probe: the .* cannot run|account probe: the app's/i.test(text) || process.env.BENCH_STOP_ON_REFUSAL === '1') {
+              // A wrong app version (or a gated round) never fixes itself by waiting: stop now. A login
+              // or account that cannot answer (out of usage until its reset) stops the batch too,
+              // with the CLI's error and reset time, instead of spending runs on it.
               const reason = (missing ?? (why || text.trim().split('\n').slice(-3).join(' '))).replace(/\s*\n\s*/g, ' ').slice(0, 900);
               notifyOnce(`STOPPED batch ${NAME}: ${model} setup ${SETUP} was refused before starting (no AI usage): ${reason}`);
               process.exit(6);
@@ -523,7 +547,9 @@ async function main() {
           const cost = runCost(r);
           state.spent_usd += cost.total;
           const entry = { id, model, task, run: n, attempt, outcome: r.outcome, kit_pass: r.kit_checks?.pass ?? null, too_slow: isTooSlow(r), said_done: r.orchestrator_done?.said_done === true, server_done_not_verified: r.orchestrator_done?.server_done_not_verified === true, cost, spent_after: state.spent_usd };
-          if (/^blocked_by_(person_)?quota$/.test(r.outcome)) {
+          // The app never started because its accounts are out of usage (lib/not-started.mjs): the same as
+          // an account running out mid-run: wait for the reset and repeat, never the folder-picker rerun.
+          if (/^blocked_by_(person_)?quota$/.test(r.outcome) || (r.outcome === 'not_started' && (r.failures || []).some((f) => f.stage === 'provider_quota'))) {
             const reset = quotaResetsAt(r);
             const until = (reset?.at ?? Date.now() + 60 * 60 * 1000) + QUOTA_SLACK_MS;
             archive(id, `quota-${new Date().toISOString().replace(/[:.]/g, '')}`, r.outcome, `An account ran out (${reset?.account ?? 'unknown account'}); the run is repeated after the reset.`);
@@ -580,7 +606,7 @@ async function main() {
   }
   log(`batch ${NAME} finished: spent $${state.spent_usd.toFixed(2)} (API-equivalent)`);
   const final = new Map();
-  for (const x of state.runs) if (x.kit_pass !== undefined && !/^blocked_by|aborted|not_started|archived|refused/.test(String(x.outcome))) final.set(x.id, x);
+  for (const x of state.runs) if (x.kit_pass !== undefined && !/^blocked_by|aborted|not_started|archived|refused|setup_problem/.test(String(x.outcome))) final.set(x.id, x);
   for (const m of MODELS) {
     const xs = [...final.values()].filter((x) => x.model === m);
     if (!xs.length) continue;
