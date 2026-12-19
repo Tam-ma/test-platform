@@ -13,7 +13,7 @@ Two packages, one stack each (the legacy Postgres/Knex/Express root backend was 
 | Path | Stack |
 |------|-------|
 | `packages/api` (`name: api`) | **Hono on Cloudflare Workers**, Drizzle ORM, **D1 (SQLite)**, Wrangler, Vitest |
-| `packages/web` (`@tamma/web`) | **Next.js 15 App Router**, React 19, React Query, Tailwind, axios |
+| `packages/web` (`@tamma/web`) | **Next.js 16 App Router**, React 19, React Query, Tailwind, axios |
 
 This is **not** an npm-workspaces monorepo — each package has its own `node_modules`, `package-lock.json`, and scripts. The root `package.json` only orchestrates (its scripts `cd` into the packages). Ignore the stale `packages/api/packages/web/` artifact if present.
 
