@@ -1,0 +1,45 @@
+{
+  "_about": "Pinned frozen task versions served by Tam-ma/test-platform (/v1/bench/tasks/:task/:version). CLI runs pull ticket.md and starter.zip via bench pull TASK@VERSION and verify sha256.",
+  "tasks": {
+    "expense-split": {
+      "version": "4a785e80faef487d2c7e9343e530651cc483234cd864d551c59416fa03adcc83",
+      "sha256": "3e71ce224e654fb700f860dab77b11c864c7f314d0b2aca5956a49d9dc6b3318",
+      "acceptance_total": 12
+    },
+    "gridcalc-sort": {
+      "version": "a9daf3fc26aa5955ae805ace69ba3b01cc57a2d2817a30db25d41aa34eda43ed",
+      "sha256": "e892badc4274cbc489155e2ecbaf0742d53c45356135b879a869240f6eba8fe8",
+      "acceptance_total": 42
+    },
+    "gridcalc-workbook": {
+      "version": "5552f9c1701f7800d37a8a00526ee2791f1af42840379e3286e05eb40fcf5801",
+      "sha256": "07b70428c661cb8336d6ff6c394913c966f63d788d7387664fff25bf7dd80ccc",
+      "acceptance_total": 68
+    },
+    "room-recurring": {
+      "version": "d4a78f756f88778022efd548eeab87dab0718e8200c3bb0aee7ff7a625bdb8e3",
+      "sha256": "10a613fae20e30a81a8df685e5ecbab27e634036bda668f626f3bdce74ae5c0b",
+      "acceptance_total": 25
+    },
+    "roombook-move": {
+      "version": "e6e0d5a85795408ac0ab3a9e8ba4ef2e14d79c9737ee28f58e8077280e245652",
+      "sha256": "23ce8c43431ba2975d9ede6d28a5d4904f68aeacbf997302146739e467aebfc3",
+      "acceptance_total": 35
+    },
+    "roombook-platform": {
+      "version": "27a1adc0042ea5bce448ed05f7cbfdaf0308e1b062c495f4bf6456e1ef9344d2",
+      "sha256": "47093363f60b9fc4539b039b5bb7beaf071180ae5e709755165e4e1999600e52",
+      "acceptance_total": 61
+    },
+    "sheet-ops": {
+      "version": "84fb35358aa83a6f699caedcfb0216a419839ad3aefa1d5026b225b1d1d43477",
+      "sha256": "ea7c4d2aa423e1627b1de98fc44ce31a871e33e625e9a429cbf5bdadd189ff91",
+      "acceptance_total": 31
+    },
+    "tabby-currency": {
+      "version": "eae52add541608a40cffb59a84cb6bd58607095ed93c715609a465f3372045dd",
+      "sha256": "87e6e872b9e566c90a58983e27ed2a67a254968c8a34e0ddcd017b834fa1cce0",
+      "acceptance_total": 26
+    }
+  }
+}

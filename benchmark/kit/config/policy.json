@@ -1,0 +1,83 @@
+{
+  "_about": "How the runner answers the app, the same way in every run of every setup. Each answer it gives is counted as one escalation to the user.",
+  "automation_level": 75,
+  "preset_project_commands": {
+    "enabled": false,
+    "test_command": [
+      "npm",
+      "test"
+    ],
+    "lint_command": [
+      "npm",
+      "run",
+      "lint"
+    ],
+    "_why": "Off by default: the app works out the project's test and lint commands itself, as it does for any user. Turn on only to study runs with the commands fixed in advance; it is recorded in every results file."
+  },
+  "start": {
+    "_about": "If the orchestrator answers the request without starting work, the runner says this once. If work still has not started, the run is recorded as not finished.",
+    "nudge_text": "Yes, go ahead and do it now.",
+    "max_nudges": 1
+  },
+  "decisions": {
+    "acceptance": {
+      "response": "accept"
+    },
+    "action": {
+      "response": "accept"
+    },
+    "clarification": {
+      "response": "accept",
+      "_about": "Every question is answered with the task's own clarification_answer text (task.json), or with default_answer when the task has none.",
+      "default_answer": "Do exactly what the request says and nothing more. Keep the existing behaviour everywhere else."
+    },
+    "escalation": {
+      "_about": "The app says a step needs help (for example review rounds ran out, or the requirements could not be settled). The runner answers once, from the ticket and its clarification answer only (feedback below). A second escalation in the same run stops the run.",
+      "response": "request_revision",
+      "feedback": "{clarification_answer} For any point that does not settle: I don't know; the ticket doesn't say. Use your best judgment and keep to the original request.",
+      "_feedback_about": "Built per run: {clarification_answer} is the task's clarification_answer (or decisions.clarification.default_answer). Answers only from the ticket; says plainly what the ticket does not settle; never invents review comments or other context (2026-12-03: the old fixed 'Please address the open review comments and continue.' made the Orchestrator restart from one line).",
+      "max_per_run": 1,
+      "then": "stop_run"
+    }
+  },
+  "tool_approvals": {
+    "_about": "Requests from an agent to use a tool that the app passes on to the user. Allowed once when they match the rules below, denied otherwise. A denial is recorded as a failure cause.",
+    "allow_tools_always": [
+      "Read",
+      "Grep",
+      "Glob",
+      "LS",
+      "TodoWrite"
+    ],
+    "allow_edit_tools": [
+      "Edit",
+      "Write",
+      "MultiEdit",
+      "NotebookEdit"
+    ],
+    "edit_must_be_inside": [
+      "{worktrees}",
+      "{project}"
+    ],
+    "edit_must_not_match": "(^|/)\\.git(/|$)",
+    "allow_bash": true,
+    "bash_deny_pattern": "(\\bsudo\\b|\\bcurl\\b|\\bwget\\b|\\bssh\\b|\\bscp\\b|\\bnc\\b|\\bgit\\s+(push|remote|config\\s+--global)\\b|\\bnpm\\s+(publish|login|adduser)\\b|\\brm\\s+-[a-zA-Z]*[rf][a-zA-Z]*\\s+(/|~|\\$HOME)|\\bchmod\\b\\s+-R|\\bkillall\\b|\\bosascript\\b|\\bopen\\s+-a\\b|\\bdefaults\\s+write\\b|\\blaunchctl\\b)",
+    "allow_unknown_tools": false
+  },
+  "limits": {
+    "chat_timeout_minutes": 20,
+    "_time_limits_about": "Two limits per task. on_time_minutes: work that takes longer than this is a failure for being too slow, even when it is correct; the kit keeps waiting. run_timeout_minutes: the ceiling, where the kit stops waiting and moves on. A task with its own limits.run_timeout_minutes in task.json uses that value as its on-time limit, and 3 times that as its ceiling.",
+    "on_time_minutes": 60,
+    "_beat_minutes_about": "Owner, 2026-12-04: the target is to beat Claude Opus time. Per task: the median minutes plain Claude Code with Opus took (setup 0, with person, 3 results each, results-calibration-person). For Tamma setups this is the task's on-time limit; slower counts as too slow. Tasks not listed use on_time_minutes.",
+    "beat_minutes": {
+      "gridcalc-sort": 5.7,
+      "roombook-move": 7.7,
+      "tabby-currency": 7.5,
+      "gridcalc-workbook": 28.4,
+      "roombook-platform": 14.1
+    },
+    "run_timeout_minutes": 180,
+    "poll_interval_ms": 1000,
+    "stop_batch_after_unfinished_runs": 2
+  }
+}

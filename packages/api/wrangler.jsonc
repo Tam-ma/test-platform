@@ -2,13 +2,14 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "api",
   "main": "src/index.ts",
-  "compatibility_date": "2025-11-11",
+  "compatibility_date": "2026-11-01",
   "compatibility_flags": [
     "nodejs_compat"
   ],
   "vars": {
     "ENVIRONMENT": "development"
   },
+  "r2_buckets": [{ "binding": "BENCH_RAW", "bucket_name": "test-platform-benchmark", "preview_bucket_name": "test-platform-benchmark-preview" }],
   "kv_namespaces": [
     {
       "binding": "KV",
