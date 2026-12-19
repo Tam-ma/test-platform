@@ -1,0 +1,12 @@
+# Private parts of the kit. They never go in this public repository; benchmark/bin/kit-link.sh
+# links them in from BENCH_PRIVATE_KIT (see README "Private files").
+/config/roles.json
+/config/ranking.json
+/config/ui-driver.json
+/config/setups.json
+/tasks
+/state
+/data
+/runner/ambiguity-scoring.test.mjs
+/runner/check-live-judgment.mjs
+/local.env

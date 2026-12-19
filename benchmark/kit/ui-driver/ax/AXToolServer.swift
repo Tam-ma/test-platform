@@ -928,7 +928,8 @@ final class Server {
   func windowFrames(_ a: [String: Any]) throws -> [String: Any] {
     if (a["on"] as? Bool) ?? true {
       stopFrames()
-      let dir = (NSTemporaryDirectory() as NSString).appendingPathComponent("tamma-ax-frames-\(Int(Date().timeIntervalSince1970))")
+      let root = ProcessInfo.processInfo.environment["UIDRIVER_FRAMES_ROOT"] ?? NSTemporaryDirectory()
+      let dir = (root as NSString).appendingPathComponent("tamma-ax-frames-\(Int(Date().timeIntervalSince1970))")
       try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
       frameDir = dir
       frameWidth = CGFloat(num(a["width"] ?? 1440))

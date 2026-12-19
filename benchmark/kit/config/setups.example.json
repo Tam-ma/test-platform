@@ -1,0 +1,295 @@
+{
+  "_about": "Setup 0 is plain Claude Code given the request once (the control). Setups 1-9: Tamma AI off / Lite / full x Jev off / on with full context / on with abstract context. Owner, 2026-12-03: Jev must actually decide (act mode, per-run thresholds) and be compared and tested intensively, so full and abstract context are both measured. The orchestrator model is a separate parameter (--orchestrator-model).",
+  "app_version": "0.1.63",
+  "_app_version_about": "The release the kit is written against. The runner refuses an app bundle or a `tamma` tool of another version (tamma --version prints the real version since #218).",
+  "hold": {
+    "active": false,
+    "reason": "Product owner, 2026-11-30: no benchmark runs yet. Jev must be ready, with its API key in place, first.",
+    "_how_to_lift": "Set active to false when the product owner says runs can start. Dry runs (--dry-run) and checks (--check) are never held: they make no AI calls.",
+    "note": "lifted by owner 2026-12-03 for setup 1. v0.1.22: real daemon-driver runs also need desktop_unattended_start_and_done (see SETUPS.md); the UI driver does not."
+  },
+  "needs_done": [
+    "jev_api_key",
+    "lite_on_cloudflare",
+    "lite_endpoint_configured",
+    "elsa_pause_resume_client",
+    "brain_cell_reachable",
+    "desktop_signed_in_free_seat",
+    "desktop_signed_in_paid_seat"
+  ],
+  "_needs_done_about": "List here each need (see runner/lib/setups.mjs and SETUPS.md) once it is really in place. A setup runs only when all of its needs are listed here and their automatic checks pass.",
+  "automation_level": 75,
+  "runs_per_task": 3,
+  "tasks": [
+    "tabby-currency",
+    "roombook-move",
+    "gridcalc-sort",
+    "roombook-platform",
+    "gridcalc-workbook"
+  ],
+  "setups": [
+    {
+      "id": 0,
+      "label": "Claude Code with the same person",
+      "tamma_ai": "none",
+      "jev": false,
+      "workflows": "none: plain Claude Code gets the request once, no Tamma, no follow-up, no answers",
+      "driver": "claude-code-with-person",
+      "runnable_today": true,
+      "needs": [],
+      "jev_context": null,
+      "_about": "The control (owner, 2026-12-03): every Tamma setup has to beat it. Plain Claude Code (Opus, claude-3) in one session, with the same simulated person and the same answers as the Tamma setups ('if it has to guess then tamma has to guess to be fair, or you respond to claude'). Run with: node runner/run.mjs --driver person --yes [--judge]. Same tasks, same kit checks, same judges and results schema as setups 1-9. Bash is allowed with the same deny list as config/policy.json gives Tamma's agents, so the baseline can run the project's tests.",
+      "claude_code": {
+        "cli": "claude",
+        "model": "claude-opus-5-5",
+        "account": "claude",
+        "env": {},
+        "permission_mode": "acceptEdits",
+        "allowed_tools": [
+          "Bash"
+        ],
+        "disallowed_tools": [
+          "Bash(sudo:*)",
+          "Bash(curl:*)",
+          "Bash(wget:*)",
+          "Bash(ssh:*)",
+          "Bash(scp:*)",
+          "Bash(nc:*)",
+          "Bash(git push:*)",
+          "Bash(git remote:*)",
+          "Bash(git config --global:*)",
+          "Bash(npm publish:*)",
+          "Bash(npm login:*)",
+          "Bash(killall:*)",
+          "Bash(osascript:*)",
+          "Bash(open -a:*)",
+          "Bash(defaults write:*)",
+          "Bash(launchctl:*)",
+          "WebFetch",
+          "WebSearch"
+        ],
+        "extra_args": [
+          "--strict-mcp-config",
+          "--setting-sources",
+          "project,local"
+        ],
+        "_extra_args_about": "No MCP servers and no user-level settings from the account folder, so the run is plain Claude Code. No web access: the tasks are offline. Sessions are saved so each reply can go back with --resume.",
+        "timeout_minutes": 40,
+        "person": {
+          "from": "config/ui-driver.json \"person\" (same model and account as the UI benchmark person)",
+          "max_person_turns": 6,
+          "_about": "The same simulated person the Tamma setups get. When Claude Code stops, the person reads its last message and either answers a question about the request with the task's clarification_answer (word for word), says config/policy.json start.nudge_text if it stopped only to ask permission (at most start.max_nudges times), or ends the run when Claude Code says it is done or cannot go on. It never reviews, hints or nudges after 'done'. At most max_person_turns replies per run. Every exchange is in the results as person_exchanges."
+        },
+        "_account_about": "2026-12-12: default Claude login (claude-3 out of weekly usage). Same model (Opus)."
+      },
+      "codex": {
+        "cli": "codex",
+        "model": "gpt-6-luna",
+        "account": "codex (the owner's existing login in ~/.codex; never a new sign-in)",
+        "sandbox": "workspace-write",
+        "extra_args": [
+          "--ignore-user-config",
+          "--ignore-rules",
+          "-c",
+          "sandbox_workspace_write.network_access=true"
+        ],
+        "_extra_args_about": "Plain Codex: no user config (no MCP servers, plugins or profiles) and no exec-policy rules from ~/.codex; auth still comes from ~/.codex. Edits and commands run in Codex's workspace-write sandbox (writes only inside the project). Network is on inside the sandbox, as Claude Code has it, so local test servers and npm work.",
+        "archive_sessions": true,
+        "_archive_about": "Each run's Codex session is archived (codex archive <id>) when the run ends, so the owner's session list does not fill with benchmark sessions. Archived, not deleted.",
+        "timeout_minutes": 40
+      },
+      "_codex_about": "Same setup 0 with Codex CLI instead of Claude Code (owner, 2026-12-03: 'Ask codex weaker ones'). Run with: node runner/run.mjs --driver person --agent codex --orchestrator-model <model> --yes. Same person, same caps, same checks; driver 'codex-with-person'.",
+      "antigravity": {
+        "cli": "agy",
+        "model": "gemini-4-hydrogen-medium",
+        "account": "antigravity (the owner's existing login in ~/.gemini; never a new sign-in)",
+        "mode": "accept-edits",
+        "settings": {
+          "permissions": {
+            "allow": [
+              "command(*)"
+            ],
+            "deny": [
+              "command(sudo)",
+              "command(curl)",
+              "command(wget)",
+              "command(ssh)",
+              "command(scp)",
+              "command(nc)",
+              "command(git push)",
+              "command(git remote)",
+              "command(git config --global)",
+              "command(npm publish)",
+              "command(npm login)",
+              "command(killall)",
+              "command(osascript)",
+              "command(open)",
+              "command(defaults write)",
+              "command(launchctl)"
+            ]
+          }
+        },
+        "_settings_about": "Session-only settings (--settings, never saved). Shell commands are allowed, with the same deny list Claude Code gets (a deny rule names the program: command(curl) blocks curl; command(curl*) does not, tested 2026-12-03). No --sandbox: the agy terminal sandbox blocks local test servers (fetch to 127.0.0.1 fails, tested). Headless print mode auto-denies anything else that needs permission; every denied action is recorded. --mode auto is not available on this account.",
+        "_differences": "Not removable by flags (recorded as confounds in each run): the search_web tool works without permission and cannot be denied by settings; the owner's global rules file ~/.gemini/GEMINI.md (6 lines) is loaded; agy has no option to ignore user config.",
+        "quota_floor_weekly_pct": 35,
+        "_quota_about": "Antigravity reports tokens, not cost, and the kit has no price for Gemini 4 models, so a dollar budget cannot be applied. Each run records `agy usage` before and after instead, and no run starts when the Gemini weekly limit left is below this floor: the Neon judge of the Tamma UI runs uses the same Gemini quota.",
+        "timeout_minutes": 40
+      },
+      "_antigravity_about": "Same setup 0 with Antigravity CLI (agy) instead of Claude Code (owner, 2026-12-03: 'Antigravity'). Run with: node runner/run.mjs --driver person --agent antigravity --orchestrator-model <model> --yes. Same person, caps and checks; driver 'antigravity-with-person'."
+    },
+    {
+      "id": 1,
+      "label": "No playbook, Jev off",
+      "tamma_ai": "off",
+      "jev": false,
+      "workflows": "Desktop local workflows (built into the app)",
+      "runnable_today": false,
+      "needs": [],
+      "jev_context": null
+    },
+    {
+      "id": 2,
+      "label": "Tamma AI Lite, Jev off",
+      "tamma_ai": "lite",
+      "jev": false,
+      "workflows": "Lite playbook engine (TammaBrain reference pack) on Cloudflare",
+      "runnable_today": false,
+      "needs": [
+        "lite_on_cloudflare",
+        "desktop_signed_in_free_seat",
+        "lite_endpoint_configured"
+      ],
+      "jev_context": null
+    },
+    {
+      "id": 3,
+      "label": "Tamma AI full, Jev off",
+      "tamma_ai": "full",
+      "jev": false,
+      "workflows": "Elsa workflows in Tamma Brain",
+      "runnable_today": false,
+      "needs": [
+        "elsa_pause_resume_client",
+        "desktop_signed_in_paid_seat",
+        "brain_cell_reachable"
+      ],
+      "jev_context": null
+    },
+    {
+      "id": 4,
+      "label": "No playbook, Jev on (full context)",
+      "tamma_ai": "off",
+      "jev": true,
+      "workflows": "Desktop local workflows (built into the app)",
+      "runnable_today": false,
+      "needs": [
+        "jev_wired_as_orchestrator_reasoning",
+        "jev_api_key",
+        "jev_thresholds"
+      ],
+      "jev_context": "full"
+    },
+    {
+      "id": 5,
+      "label": "Tamma AI Lite, Jev on (full context)",
+      "tamma_ai": "lite",
+      "jev": true,
+      "workflows": "Lite playbook engine (TammaBrain reference pack) on Cloudflare",
+      "runnable_today": false,
+      "needs": [
+        "lite_on_cloudflare",
+        "desktop_signed_in_free_seat",
+        "lite_endpoint_configured",
+        "jev_wired_as_orchestrator_reasoning",
+        "jev_api_key",
+        "jev_thresholds"
+      ],
+      "jev_context": "full"
+    },
+    {
+      "id": 6,
+      "label": "Tamma AI full, Jev on (full context)",
+      "tamma_ai": "full",
+      "jev": true,
+      "workflows": "Elsa workflows in Tamma Brain",
+      "runnable_today": false,
+      "needs": [
+        "elsa_pause_resume_client",
+        "desktop_signed_in_paid_seat",
+        "brain_cell_reachable",
+        "jev_wired_as_orchestrator_reasoning",
+        "jev_api_key",
+        "jev_thresholds"
+      ],
+      "jev_context": "full"
+    },
+    {
+      "id": 7,
+      "label": "No playbook, Jev on (abstract context)",
+      "tamma_ai": "off",
+      "jev": true,
+      "workflows": "Desktop local workflows (built into the app)",
+      "runnable_today": false,
+      "needs": [
+        "jev_wired_as_orchestrator_reasoning",
+        "jev_api_key",
+        "jev_thresholds"
+      ],
+      "jev_context": "abstract"
+    },
+    {
+      "id": 8,
+      "label": "Tamma AI Lite, Jev on (abstract context)",
+      "tamma_ai": "lite",
+      "jev": true,
+      "workflows": "Lite playbook engine (TammaBrain reference pack) on Cloudflare",
+      "runnable_today": false,
+      "needs": [
+        "lite_on_cloudflare",
+        "desktop_signed_in_free_seat",
+        "lite_endpoint_configured",
+        "jev_wired_as_orchestrator_reasoning",
+        "jev_api_key",
+        "jev_thresholds"
+      ],
+      "jev_context": "abstract"
+    },
+    {
+      "id": 9,
+      "label": "Tamma AI full, Jev on (abstract context)",
+      "tamma_ai": "full",
+      "jev": true,
+      "workflows": "Elsa workflows in Tamma Brain",
+      "runnable_today": false,
+      "needs": [
+        "elsa_pause_resume_client",
+        "desktop_signed_in_paid_seat",
+        "brain_cell_reachable",
+        "jev_wired_as_orchestrator_reasoning",
+        "jev_api_key",
+        "jev_thresholds"
+      ],
+      "jev_context": "abstract"
+    }
+  ],
+  "_driver_needs": {
+    "daemon": [
+      "desktop_unattended_start_and_done"
+    ],
+    "ui": []
+  },
+  "_driver_needs_about": "Needs that only one driver has, applied to every setup run with it.",
+  "_needs_done_notes": {
+    "desktop_signed_in_free_seat": "2026-12-04: the benchmark's free test seat (state/seats/home-free). Real round trip on v0.1.37, twice after the seat value had expired: run folder prepared the kit's way, the app renewed the seat there (ai status: signed_in true, seat_refreshable true, seat_tier free), session.dat saved back, and the seat folder reported the same; the second round renewed with the saved-back value.",
+    "desktop_signed_in_paid_seat": "2026-12-04: the benchmark's paid test seat (state/seats/home-paid). Same real round trip on v0.1.37, twice after expiry (ai status: signed_in true, seat_refreshable true, seat_tier pro, device_registered true; `unattended engine full` answered engine full).",
+    "jev_api_key": "2026-12-03: real Keychain read plus per-run removal verified (probes/probe-jev-key.mjs): one security -w read into the 0600 batch file, decisions-key --key-file exit 0, run entry stored then removed (jev_key_removed: removed true, no second prompt), owner entry untouched, no batch file left."
+  },
+  "_tasks_about": "Task list for the benchmark. Task details and calibration notes stay private under tasks/.",
+  "_app_version_history": [
+    {
+      "version": "0.1.24",
+      "at": "2026-12-03",
+      "why": "Requirements workflow for chat requests (#258-#260), approvals with pinned checks and the Orchestrator waking on a failed run (#256), typing a folder path in Add project (#257), unattended approve-start/test-command and quiet checks that never seal (#253). One v0.1.23 Tamma UI run (Opus, tabby-currency run 1) had already started; it is archived as a v0.1.23 attempt."
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "_about": "Settings for --driver ui: Tamma Desktop driven through its window by a person agent. The default tool server is the AX tool server (ui-driver/ax/AXToolServer.swift): it reads the Accessibility tree of the launched Tamma process only, presses controls with AXPress (then AXConfirm/AXPick; a click posted to the Tamma process only when the element has no action, logged as a defect), types with AXSelectedText/AXValue or key events posted to the Tamma process, and never activates the app or sends global mouse or key events, so there is no Automation Mode banner and the owner keeps the focus. Points outside the Tamma window are refused. The app setup (accounts, ranking, automation level, orchestrator model) is the same as the daemon driver's; only how the person acts differs.",
+  "person": {
+    "cli": "claude",
+    "model": "claude-sonnet-5-5",
+    "env": {
+      "CLAUDE_CONFIG_DIR": "~/.claude-<person-login>"
+    },
+    "_env_about": "2026-12-16: the default Claude login is out of weekly usage; the claude-2 login (the one this Claude Code session uses) works. Switch back to {} once the default login resets.",
+    "max_resumes": 2,
+    "grace_after_deadline_s": 180,
+    "extra_args": [],
+    "account": "claude"
+  },
+  "tool_server": {
+    "kind": "ax",
+    "_kind_about": "\"ax\" (default): Accessibility API on the Tamma process, no XCUITest, no Automation Mode. \"xcuitest\": the older XCUITest server (ui-driver/UITests; needs macOS Automation Mode, which shows the 'automation is running' banner and moves the real mouse). Recorded per run as app.tool_server.",
+    "port": 47123,
+    "derived_data": "{BENCH_ROOT}/ui-driver-build",
+    "ready_timeout_s": 180
+  },
+  "recording": {
+    "method": "ax-window-frames",
+    "_about": "The only recording, of the Tamma window only: the tool server captures that one window (ScreenCaptureKit, a desktop-independent filter for the Tamma window, so other windows never show) every frame_interval_s, and ffmpeg joins the frames into <run>.mov (frame_width px wide). Nothing records the whole screen. With tool_server.kind \"xcuitest\" the method is \"xcuitest-window-frames\". Recorded per run as video.method.",
+    "frame_interval_s": 0.5,
+    "frame_width": 1440
+  },
+  "screenshots": {
+    "after_each_action": true,
+    "width": 1400
+  },
+  "limits": {
+    "person_wait_max_s": 300,
+    "stop_after_work_ended_minutes": 10,
+    "_stop_about": "If the app's work has ended (completion check all_done, or failed / rejected / cancelled) and the person has not called finish this many minutes later, the runner ends the person's session."
+  },
+  "placement": {
+    "_about": "Tamma Desktop opens on the display with keyboard focus and keeps no window position. After every launch the runner moves only the Tamma window onto the main display with the Accessibility position attribute (ui-driver/tools/place-window.swift; no mouse or key events), then checks the window is inside the main display and its web view inside the window. Needs Accessibility for the app that starts the runner (e.g. \"T3 Code (Beta)\"). A failed check is a setup problem; the run never clicks outside the window.",
+    "display": "main"
+  },
+  "local_root": "~/.tamma-bench",
+  "_local_root_about": "Where each UI run's data folder (TAMMA_HOME) lives: the internal disk. Programs Tamma Desktop starts (tammad, the agents) are held to Desktop's own file permissions, and macOS refuses this benchmark copy access to an external volume (the removable-volume permission for dev.tamma.desktop belongs to the installed app's code), so on /Volumes/... tammad exits at once and Desktop shows 'Tamma couldn't start'. Results, video and logs stay under BENCH_ROOT.",
+  "quit_button": "Quit Tamma",
+  "_quit_about": "How the runner quits the app: the app's own Quit button (AXPress). A macOS quit request only hides the window while Desktop owns a running daemon; a force quit is the last resort and is logged as a failure.",
+  "projects_root": "~/TammaBench",
+  "_projects_root_about": "Where each UI run's project lives: a visible folder in the home folder, on the internal disk. The person adds the project through the macOS folder dialog, which lists no hidden folders and takes no keys while Tamma stays in the background (Go to Folder does not open), so the project must be reachable by clicking: home (sidebar) > TammaBench > <run> > <project> > Open."
+}
