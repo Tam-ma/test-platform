@@ -1,12 +1,11 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import * as authService from '@/lib/services/auth.service';
 import * as tokenService from '@/lib/services/token.service';
 
 // Mock services
-vi.mock('@/lib/services/auth.service');
-vi.mock('@/lib/services/token.service');
+jest.mock('@/lib/services/auth.service');
+jest.mock('@/lib/services/token.service');
 
 function TestComponent() {
   const { isAuthenticated, user, loading, login, logout } = useAuth();
@@ -16,7 +15,7 @@ function TestComponent() {
       <div data-testid="loading">{loading ? 'loading' : 'not-loading'}</div>
       <div data-testid="authenticated">{isAuthenticated ? 'authenticated' : 'not-authenticated'}</div>
       <div data-testid="user">{user ? user.name : 'no-user'}</div>
-      <button onClick={() => login({ email: 'test@example.com', password: 'password' })}>
+      <button onClick={() => login({ email: 'test@example.com', password: 'password' }).catch(() => {})}>
         Login
       </button>
       <button onClick={logout}>Logout</button>
@@ -26,19 +25,19 @@ function TestComponent() {
 
 describe('AuthContext', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    jest.clearAllMocks();
     
     // Mock token service
-    vi.mocked(tokenService.tokenService.setAccessToken).mockImplementation(() => {});
-    vi.mocked(tokenService.tokenService.clearTokens).mockImplementation(() => {});
-    vi.mocked(tokenService.tokenService.scheduleTokenRefresh).mockImplementation(() => {});
-    vi.mocked(tokenService.tokenService.cancelScheduledRefresh).mockImplementation(() => {});
-    vi.mocked(tokenService.tokenService.getTimeUntilExpiration).mockReturnValue(900000);
+    jest.mocked(tokenService.tokenService.setAccessToken).mockImplementation(() => {});
+    jest.mocked(tokenService.tokenService.clearTokens).mockImplementation(() => {});
+    jest.mocked(tokenService.tokenService.scheduleTokenRefresh).mockImplementation(() => {});
+    jest.mocked(tokenService.tokenService.cancelScheduledRefresh).mockImplementation(() => {});
+    jest.mocked(tokenService.tokenService.getTimeUntilExpiration).mockReturnValue(900000);
   });
 
   it('should throw error when useAuth is used outside AuthProvider', () => {
     // Suppress console.error for this test
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     
     expect(() => render(<TestComponent />)).toThrow(
       'useAuth must be used within an AuthProvider'
@@ -48,7 +47,7 @@ describe('AuthContext', () => {
   });
 
   it('should provide initial unauthenticated state', async () => {
-    vi.mocked(authService.authService.getSession).mockRejectedValue(new Error('Not authenticated'));
+    jest.mocked(authService.authService.getSession).mockRejectedValue(new Error('Not authenticated'));
     
     render(
       <AuthProvider>
@@ -65,7 +64,7 @@ describe('AuthContext', () => {
   });
 
   it('should handle successful login', async () => {
-    vi.mocked(authService.authService.getSession).mockRejectedValue(new Error('Not authenticated'));
+    jest.mocked(authService.authService.getSession).mockRejectedValue(new Error('Not authenticated'));
     
     const mockLoginResponse = {
       user: {
@@ -83,7 +82,7 @@ describe('AuthContext', () => {
       },
     };
     
-    vi.mocked(authService.authService.login).mockResolvedValue(mockLoginResponse);
+    jest.mocked(authService.authService.login).mockResolvedValue(mockLoginResponse);
     
     render(
       <AuthProvider>
@@ -108,8 +107,8 @@ describe('AuthContext', () => {
   });
 
   it('should handle login error', async () => {
-    vi.mocked(authService.authService.getSession).mockRejectedValue(new Error('Not authenticated'));
-    vi.mocked(authService.authService.login).mockRejectedValue({
+    jest.mocked(authService.authService.getSession).mockRejectedValue(new Error('Not authenticated'));
+    jest.mocked(authService.authService.login).mockRejectedValue({
       response: {
         status: 401,
         data: { message: 'Invalid credentials' },
@@ -137,7 +136,7 @@ describe('AuthContext', () => {
   });
 
   it('should handle logout', async () => {
-    vi.mocked(authService.authService.getSession).mockResolvedValue({
+    jest.mocked(authService.authService.getSession).mockResolvedValue({
       id: '1',
       email: 'test@example.com',
       name: 'Test User',
@@ -146,8 +145,8 @@ describe('AuthContext', () => {
       updatedAt: '2024-01-01',
     });
     
-    vi.mocked(tokenService.tokenService.getAccessToken).mockReturnValue('access-token');
-    vi.mocked(authService.authService.logout).mockResolvedValue();
+    jest.mocked(tokenService.tokenService.getAccessToken).mockReturnValue('access-token');
+    jest.mocked(authService.authService.logout).mockResolvedValue();
     
     render(
       <AuthProvider>
