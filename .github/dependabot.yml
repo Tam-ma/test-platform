@@ -22,6 +22,11 @@ updates:
     groups:
       web-minor-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # @types/node follows the Node runtime, which is 24 in CI and on the desktop runner:
+      # move both together, by hand.
+      - dependency-name: "@types/node"
+        versions: [">=25"]
 
   # Root manifest (legacy backend tooling + shared dev deps)
   - package-ecosystem: "npm"
