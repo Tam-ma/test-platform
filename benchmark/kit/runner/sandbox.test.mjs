@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { beginRun } from './lib/sandbox/index.mjs';
-import { compare, snapshot } from './lib/sandbox/audit.mjs';
+import { compare, nameHasRunId, snapshot } from './lib/sandbox/audit.mjs';
+import { commandInRoots, listProcesses, runProcesses } from './lib/sandbox/procs.mjs';
 import { createRunRoot, sandboxEnv } from './lib/sandbox/run-root.mjs';
 import { retain, sweepOld } from './lib/sandbox/retention.mjs';
 import { profileText, sandboxAvailable } from './lib/sandbox/seatbelt.mjs';
@@ -49,9 +50,44 @@ test('run root: all roots and sandbox env point inside the run', () => {
       assert.ok(env[k].startsWith(rr.root), `${k}=${env[k]}`);
     }
     assert.equal(sandboxEnv(rr, { HOME: '/Users/real' }, { keepHome: true }).HOME, '/Users/real');
+    // keepLogins (the app and its agents): HOME and XDG config/data stay, temp and caches move.
+    const app = sandboxEnv(rr, { HOME: '/Users/real' }, { keepLogins: true });
+    assert.equal(app.HOME, '/Users/real');
+    assert.equal(app.XDG_DATA_HOME, undefined);
+    assert.equal(app.XDG_CONFIG_HOME, undefined);
+    assert.ok(app.TMPDIR.startsWith(rr.root) && app.XDG_CACHE_HOME.startsWith(rr.root) && app.CARGO_TARGET_DIR.startsWith(rr.root));
+    // A short local id (the daemon socket path is limited to 104 bytes).
+    const short = createRunRoot({ runId: 'a-very-long-run-id-for-the-main-root', localId: 'u1rm1-abc', ...f.bases });
+    assert.equal(path.basename(short.local), 'u1rm1-abc');
     assert.throws(() => createRunRoot({ runId: 's1__x__run-1', ...f.bases }), /already exists/);
     assert.throws(() => createRunRoot({ runId: 'y', ...f.bases, runsBase: path.join(f.t, 'not-mounted', 'runs') }), /does not exist/);
   } finally { f.done(); }
+});
+
+test('ownership: whole-path matching, pid reuse, run ids as whole tokens', () => {
+  assert.equal(commandInRoots('node dev.js --project /h/TammaBench/s1__run-10', ['/h/TammaBench/s1__run-1']), false);
+  assert.equal(commandInRoots('node dev.js --project /h/TammaBench/s1__run-1/app', ['/h/TammaBench/s1__run-1']), true);
+  assert.equal(commandInRoots('tammad run --home=/h/l/u1', ['/h/l/u1']), true);
+  assert.equal(nameHasRunId('cache-s1__run-10', 's1__run-1'), false);
+  assert.equal(nameHasRunId('cache-s1__run-1.tmp', 's1__run-1'), true);
+  // A tracked pid whose start time changed is a reused pid: not the run's, nor its children.
+  const table = [
+    { pid: 500, ppid: 1, pgid: 500, start: 2000, command: 'someone-else', zombie: false },
+    { pid: 501, ppid: 500, pgid: 500, start: 2001, command: 'child', zombie: false },
+  ];
+  assert.deepEqual(runProcesses({ tracked: new Map([[500, 1000]]), table, roots: [] }).procs, []);
+  assert.equal(runProcesses({ tracked: new Map([[500, 2000]]), table, roots: [] }).procs.length, 2);
+  // In the roots by cwd, but its parent is someone else's (a shell a person opened there): a bystander.
+  const t2 = [
+    { pid: 600, ppid: 1, pgid: 600, start: 10, command: 'Terminal', zombie: false },
+    { pid: 601, ppid: 600, pgid: 601, start: 5000, command: '-zsh', zombie: false },
+    { pid: 602, ppid: 1, pgid: 602, start: 5000, command: 'node server.js', zombie: false },
+    { pid: 603, ppid: 1, pgid: 603, start: 10, command: 'node old.js', zombie: false },
+  ];
+  const cwds = new Map([[601, '/r/proj'], [602, '/r/proj'], [603, '/r/proj']]);
+  const r = runProcesses({ roots: ['/r/proj'], tracked: new Map(), runStart: 4000, table: t2, cwds });
+  assert.deepEqual(r.procs.map((x) => x.pid), [602], 'only the orphan started after the run is the run\'s');
+  assert.deepEqual(r.bystanders.map((x) => x.pid).sort(), [601, 603]);
 });
 
 test('tree kill: stops the tracked child, its grandchild and a detached child whose parent exited', { skip: process.platform === 'win32' }, async () => {
@@ -85,30 +121,60 @@ test('tree kill: stops the tracked child, its grandchild and a detached child wh
   } finally { f.done(); }
 });
 
+test('tracker: adopts the parent of a run process (the app, launched outside the runner tree)', { skip: process.platform === 'win32' }, async () => {
+  const f = fixture();
+  let sb = null;
+  try {
+    sb = await beginRun({ runId: 'adopt', bases: f.bases, scanTargets: f.scanTargets, requireSandbox: false, graceMs: 2000, intervalMs: 200, adoptParent: (row) => row.command.includes('fake-app-marker') });
+    // The "app": started outside the run roots (cwd /, nothing about the run in its command line),
+    // it starts a "daemon" whose command line names the run's data folder.
+    const app = spawn(process.execPath, ['-e', 'require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "--", "--home", process.env.FAKE_HOME], { stdio: "ignore" }); setInterval(() => {}, 1000)', 'fake-app-marker'], { cwd: '/', stdio: 'ignore', detached: true, env: { ...process.env, FAKE_HOME: sb.rr.dirs.appHome } });
+    app.unref();
+    assert.ok(await waitFor(() => sb.tracker.tracked.has(app.pid)), 'the app pid was adopted');
+    const end = await sb.end();
+    assert.ok(end.containment.terminated.some((r) => r.pid === app.pid));
+    assert.ok(!alive(app.pid));
+    assert.equal(end.machine_leaks.clean, true, JSON.stringify(end.machine_leaks));
+  } finally {
+    if (sb) await sb.end();
+    // Never leave the fake app (this test's own process) behind, even when the test fails.
+    for (const r of listProcesses()) if (r.command.startsWith(process.execPath) && r.command.includes('fake-app-marker')) try { process.kill(r.pid, 'SIGKILL'); } catch {}
+    f.done();
+  }
+});
+
 test('audit: flags a stray HOME file, a stray listener and a stray process', async () => {
   const f = fixture();
   const procs = [];
   try {
     const rr = createRunRoot({ runId: 'audit', ...f.bases });
     const before = snapshot(f.scanTargets);
-    const start = Date.now();
-    // A file the run wrote outside its roots.
-    fs.writeFileSync(path.join(f.home, '.stray-config'), 'x');
+    // A file a run process wrote outside its roots (and still has open).
+    const writer = spawn(process.execPath, ['-e', 'const fs = require("node:fs"); fs.openSync(process.argv[1], "w"); setInterval(() => {}, 1000)', path.join(f.home, '.stray-config')], { cwd: rr.projects, stdio: 'ignore' });
+    procs.push(writer);
+    // A file some other program wrote: listed, not a leak (the machine is shared).
+    fs.writeFileSync(path.join(f.home, '.someone-else'), 'x');
     // A dev server started in the project folder, still listening.
     const server = spawn(process.execPath, ['-e', 'require("node:net").createServer().listen(0, "127.0.0.1"); setInterval(() => {}, 1000)'], { cwd: rr.projects, stdio: 'ignore' });
     procs.push(server);
     // A process pointed at the run root that is still alive.
     const stray = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', rr.root], { cwd: '/', stdio: 'ignore' });
     procs.push(stray);
-    await sleep(800);
+    await waitFor(() => fs.existsSync(path.join(f.home, '.stray-config')));
+    await sleep(300);
     const after = snapshot(f.scanTargets);
-    const { leaks } = compare(before, after, { runId: rr.runId, roots: rr.roots, start, pids: [] });
+    // The run's processes, as the tracker would have recorded them (pid and start time).
+    const runProcs = listProcesses().filter((r) => [writer.pid, server.pid, stray.pid].includes(r.pid));
+    assert.equal(runProcs.length, 3);
+    const { leaks, unattributed } = compare(before, after, { runId: rr.runId, roots: rr.roots, procs: runProcs, written: [] });
     const kinds = (k) => leaks.filter((l) => l.kind === k);
     assert.ok(kinds('file').some((l) => l.where === 'home/.stray-config'), JSON.stringify(leaks));
+    assert.ok(!leaks.some((l) => l.where === 'home/.someone-else'), JSON.stringify(leaks));
+    assert.ok(unattributed.some((l) => l.where === 'home/.someone-else'), JSON.stringify(unattributed));
     assert.ok(kinds('listener').some((l) => l.pid === server.pid), JSON.stringify(leaks));
     assert.ok(kinds('process').some((l) => l.pid === stray.pid), JSON.stringify(leaks));
     // Nothing new: no leaks.
-    const clean = compare(after, snapshot(f.scanTargets), { runId: rr.runId, roots: [], start: Date.now(), pids: [] });
+    const clean = compare(after, snapshot(f.scanTargets), { runId: rr.runId, roots: [], procs: [] });
     assert.equal(clean.leaks.filter((l) => l.kind === 'file').length, 0);
   } finally {
     for (const p of procs) try { p.kill('SIGKILL'); } catch {}
@@ -202,7 +268,7 @@ test('startup sweep: removes old unused run roots, keeps retained, recent and in
     await sleep(300);
     const past = (Date.now() - 48 * 3600 * 1000) / 1000;
     for (const r of [old, kept, busy]) {
-      fs.utimesSync(path.join(r.root, '.bench-run.json'), past, past);
+      for (const n of ['.bench-run.json', '.alive']) fs.utimesSync(path.join(r.root, n), past, past);
       for (const d of [r.local, r.projects]) fs.utimesSync(d, past, past);
     }
     const removed = sweepOld(f.bases);

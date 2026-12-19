@@ -46,52 +46,71 @@ moved here. The API must be running on `BENCH_API_URL` (default `http://localhos
 `kit/runner/lib/sandbox/` keeps each run inside its own folders and checks afterwards that it did.
 (PR 3 wires it into the runner; until then the runner behaves as before.)
 
-**One root per run.** `beginRun({ runId })` creates:
+**One root per run.** `beginRun({ runId, localId })` creates:
 
 | Root | Default | Holds |
 |---|---|---|
 | main | `/Volumes/Big/bench-live/runs/<run_id>` (`BENCH_RUNS_ROOT`) | work dir, `home/` (HOME), `tmp/` (TMPDIR), `xdg/*`, `cache/` (cargo home, target and build dirs, npm, pnpm, bun, yarn, pip), frames, logs, the sandbox profile |
-| local | `~/.tamma-bench/runs/<run_id>` (`BENCH_LOCAL_RUNS_ROOT`) | the app home (`TAMMA_HOME`) |
+| local | `~/.tamma-bench/runs/<local_id>` (`BENCH_LOCAL_RUNS_ROOT`) | the app home (`TAMMA_HOME`); a short id, because the daemon socket lives in it (104-byte limit) |
 | projects | `~/TammaBench/<run_id>` (`BENCH_PROJECTS_ROOT`) | the project the app works on |
 
 The app home and project are on the internal disk because macOS privacy prompts (TCC) stall the app
-on a removable volume. `sb.env()` points HOME, TMPDIR, XDG and every cache at the main root. The person
-agent and the judges get `sb.env({ keepHome: true })`, because their CLI logins live in the real HOME.
+on a removable volume. A base on `/Volumes/<name>` must be a mounted volume, not a folder on the system
+disk. `sb.env()` points HOME, TMPDIR, XDG and every cache at the main root. The person agent, the judges
+and the app get `sb.env({ keepHome: true })`: HOME and the XDG config/data dirs stay, because their
+sign-ins live there; temp files and caches still go to the run root.
 
-**Process containment.** The tracker records every process the run starts: tracked pids and process
-groups, their descendants, and any process whose cwd or command line points into a run root. It samples
-every few seconds, so a child that detached from a parent that exited is still caught. At the end
-(pass, fail, timeout, or Ctrl-C through `endOnSignals`) `sb.end()` sends SIGTERM to all of them, waits
-10 s, then SIGKILLs the rest. A survivor counts as a leak.
+**Process containment.** The machine is shared, so a process is the run's only with proof:
+
+- a pid the runner tracks (what it starts; the app's pid) or a descendant of one;
+- an orphan (parent launchd) that started after the run began, with its cwd or command line in a root
+  (a dev server an agent detached);
+- the app, adopted as the parent of its daemon, whose command line names the run's data folder.
+
+Each process is identified by pid and start time, checked again before every signal, so a reused pid
+is never signalled. A process that is in a root only by cwd or command line but descends from
+something else (a shell a person opened there, another agent) is a bystander: it is listed, never
+signalled. The tracker samples every 2 s, so a child whose parent exits is still known. At the end
+(pass, fail, timeout, or Ctrl-C/SIGTERM/SIGHUP through `endOnSignals`) `sb.end()` sends SIGTERM to
+all of them, waits 10 s, then SIGKILLs the rest. A survivor counts as a leak.
 
 **Write sandbox.** `sb.wrap(cmd, args)` runs a program under a `sandbox-exec` profile that allows
 writes only inside the run roots (plus `/dev/null` and terminals); reads are allowed. Children inherit
-the profile. `sb.shims({ name: realPath })` writes PATH shims so tools that another program starts
-(the app's agents) run sandboxed too. The UI driver runs outside the sandbox but writes only into the
-run root.
+the profile. The profile also denies writes to itself, the shims and the run's records, and denies
+Apple events, opening apps through LaunchServices, launchd jobs and preference writes, so a sandboxed
+program cannot write elsewhere through another program. `sb.shims({ name: realPath })` writes PATH
+shims so tools that another program starts (the app's agents) run sandboxed too. The UI driver runs
+outside the sandbox but writes only into the run root.
 
-**Leak audit, fail-closed.** `beginRun` takes a snapshot of listening ports, this user's processes, and
-the files in the HOME top level, `~/.cache`, `~/Library/Caches`, `$TMPDIR` and the `/Volumes/Big` top
-level. `sb.end()` takes the same snapshot after the kill and compares. Each of these is a leak:
+**Leak audit.** `beginRun` takes a snapshot of listening ports, this user's processes, and the
+top-level entries of HOME, `~/.cache`, `~/Library/Caches`, `$TMPDIR`, `/tmp` and the `/Volumes/Big`
+top level. `sb.end()` takes the same snapshot after the kill and compares. A leak is:
 
 - a run process still alive;
-- a port still listening that a run process opened;
-- a new or changed file outside the roots, unless another process (not this run) holds it.
+- a port still listening that a run process holds;
+- a new top-level entry outside the roots that the run is tied to: a run process had it open for
+  writing or holds it, its name carries the run id, or it links into a root;
+- an audit that could not see (ps or lsof failed, a scanned folder vanished): fail-closed.
 
-A file the run wrote or holds is moved into `<root>/leaks/`. A new file that nothing holds is still a
-leak but is left in place, because on a shared Mac it may belong to someone else. A file another
-process holds is listed under `unattributed` and is not a leak. The result goes to
-`<root>/machine-leaks.json` and, once wired in, into the run result as `machine_leaks`. A run with a
-leak is a `setup_problem`, never a pass.
+A file the run wrote is moved into `<root>/leaks/`; a folder is reported and left in place. Other
+new entries and listeners are listed under `unattributed` and never touched. On this Mac other
+programs create temp folders and lock files all the time (a 90 s idle check found a dozen), so failing
+the run for them would fail every run. The audit sees new top-level entries only, not writes inside
+folders that already exist (`~/.npm`, `~/.config/...`); the write sandbox is what prevents those.
+The result goes to `<root>/machine-leaks.json` and, once wired in, into the run result as
+`machine_leaks`. A run with a leak is a `setup_problem`, never a pass.
 
-**Retention.** After judging and import, `retain(rr)` keeps only the result JSON, the timeline, the
-`.mov`, `tamma.db` (with `-wal`/`-shm`), the judge outputs and `machine-leaks.json`. It deletes the rest
-of the main root and all of the local and projects roots. `sweepOld()` runs at startup and removes run
-roots older than 24 hours that were never retained and have no live process.
+**Retention.** After judging and import, `retain(rr)` marks the root retained, then keeps only the
+result JSON, the timeline, the `.mov`, `tamma.db` (with `-wal`/`-shm`, copied to `app/`), the judge
+outputs and `machine-leaks.json`, at the top level or in `work/`. It deletes the rest of the main
+root and all of the local and projects roots. `sweepOld()` runs at startup and removes run roots that
+were never retained, whose heartbeat (`.alive`, written by the runner every 30 s) is older than 24
+hours, and that no process uses. What it deletes is always `<base>/<id>`, recomputed from the bases,
+never a path read from a file the run can write; the main root goes last.
 
 ## Tests
 
 `cd benchmark/kit && node --test runner/*.test.mjs` (CI job "Kit (node tests)"). Tests that need the
-private config skip when it is not linked. `runner/sandbox.test.mjs` covers the tree kill (grandchild and
-detached child), the audit (stray HOME file, listener and process), retention, the startup sweep and
-the write sandbox (macOS only).
+private config skip when it is not linked. `runner/sandbox.test.mjs` covers ownership (whole-path matching, pid
+reuse, bystanders), the tree kill (grandchild and detached child), adopting the app, the audit (stray
+HOME file, listener and process), retention, the startup sweep and the write sandbox (macOS only).

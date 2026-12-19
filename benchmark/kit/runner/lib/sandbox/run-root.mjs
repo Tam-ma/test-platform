@@ -1,22 +1,25 @@
 // One sandbox root per run. Everything a run writes lives under its roots, so a run can be
 // audited, contained and cleaned up as one unit.
 //
-//   <runs base>/<run_id>/        main root (default /Volumes/Big/bench-live/runs): work dir, HOME,
-//                                TMPDIR, XDG dirs, cargo/npm/pnpm/bun/yarn/pip caches, frames, logs
-//   <local base>/<run_id>/       the app's data folder (TAMMA_HOME). Internal disk: macOS refuses the
-//                                benchmark app copy access to an external volume (see
-//                                config/ui-driver.example.json `_local_root_about`).
-//   <projects base>/<run_id>/    the project. A visible folder in the real home, so the person can
-//                                reach it in the macOS folder dialog.
+//   <runs base>/<run_id>/          main root (default /Volumes/Big/bench-live/runs): work dir, HOME,
+//                                  TMPDIR, XDG dirs, cargo/npm/pnpm/bun/yarn/pip caches, frames, logs
+//   <local base>/<local_id>/       the app's data folder (TAMMA_HOME). Internal disk: macOS refuses the
+//                                  benchmark app copy access to an external volume (see
+//                                  config/ui-driver.example.json `_local_root_about`). A short id: the
+//                                  daemon socket lives inside it, and macOS allows 104 bytes for its path.
+//   <projects base>/<run_id>/      the project. A visible folder in the real home, so the person can
+//                                  reach it in the macOS folder dialog.
 //
-// All three are created here, recorded in <main root>/.bench-run.json, and audited and removed as
-// one run.
+// The marker <main root>/.bench-run.json records the ids. What is removed later is always
+// recomputed as <real base>/<id>, never read as a path from the marker (the marker sits in a
+// folder the run can write).
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 export const MARKER = '.bench-run.json';
 export const RETAINED = '.retained';
+export const ALIVE = '.alive';
 
 export function defaultBases(env = process.env) {
   return {
@@ -26,34 +29,40 @@ export function defaultBases(env = process.env) {
   };
 }
 
-/** A run id safe as one path component. */
+/** A run id safe as one path component; short, because sockets live under the roots. */
 export function safeRunId(runId) {
-  const id = String(runId ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+|-+$/g, '');
+  const id = String(runId ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '');
   if (!id) throw new Error('run id is empty');
-  return id.slice(0, 160);
+  return id.slice(0, 64).replace(/[-.]+$/g, '');
 }
 
 const real = (p) => fs.realpathSync(p);
 
-/**
- * Create the run's roots and its sub-folders. Fails (never falls back to the real HOME or TMPDIR)
- * when a base is missing, e.g. /Volumes/Big not mounted.
- */
-export function createRunRoot({ runId, runsBase, localBase, projectsBase, now = new Date() } = {}) {
-  const bases = { ...defaultBases(), ...Object.fromEntries(Object.entries({ runsBase, localBase, projectsBase }).filter(([, v]) => v)) };
+/** A base on /Volumes/<name> must be on that mounted volume, not a stale folder on the system disk. */
+function assertMounted(base) {
+  const m = /^\/Volumes\/[^/]+/.exec(path.resolve(base));
+  if (!m) return;
+  let vol;
+  try { vol = fs.statSync(m[0]); } catch { throw new Error(`sandbox: ${m[0]} does not exist (is the volume mounted?); not starting`); }
+  if (vol.dev === fs.statSync('/').dev) throw new Error(`sandbox: ${m[0]} is a folder on the system disk, not a mounted volume; not starting`);
+}
+
+function resolveBases(bases = {}) {
+  const b = { ...defaultBases(), ...Object.fromEntries(Object.entries(bases).filter(([, v]) => v)) };
+  return b;
+}
+
+/** The three roots of a run, always <real base>/<id>. */
+export function rootsFor({ runId, localId, bases }) {
+  const b = resolveBases(bases);
   const id = safeRunId(runId);
-  const runsParent = path.dirname(bases.runsBase);
-  if (!fs.existsSync(runsParent)) throw new Error(`sandbox: ${runsParent} does not exist (is the volume mounted?); not starting`);
-  for (const b of Object.values(bases)) fs.mkdirSync(b, { recursive: true, mode: 0o700 });
+  const lid = safeRunId(localId || runId);
+  return { root: path.join(real(b.runsBase), id), local: path.join(real(b.localBase), lid), projects: path.join(real(b.projectsBase), id), id, lid };
+}
 
-  const root = path.join(real(bases.runsBase), id);
-  const local = path.join(real(bases.localBase), id);
-  const projects = path.join(real(bases.projectsBase), id);
-  if (fs.existsSync(root)) throw new Error(`sandbox: ${root} already exists; run ids must be unique`);
-  for (const d of [root, local, projects]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
-
+function dirsFor(root, local) {
   const sub = (...p) => path.join(root, ...p);
-  const dirs = {
+  return {
     work: sub('work'),
     home: sub('home'),
     tmp: sub('tmp'),
@@ -77,17 +86,55 @@ export function createRunRoot({ runId, runsBase, localBase, projectsBase, now = 
     leaks: sub('leaks'),
     appHome: path.join(local, 'home'),
   };
+}
+
+/**
+ * Create the run's roots and its sub-folders. Fails (never falls back to the real HOME or TMPDIR)
+ * when a base is missing, e.g. /Volumes/Big not mounted, or when any root already exists.
+ */
+export function createRunRoot({ runId, localId = null, runsBase, localBase, projectsBase, now = new Date() } = {}) {
+  const b = resolveBases({ runsBase, localBase, projectsBase });
+  const runsParent = path.dirname(b.runsBase);
+  if (!fs.existsSync(runsParent)) throw new Error(`sandbox: ${runsParent} does not exist (is the volume mounted?); not starting`);
+  assertMounted(b.runsBase);
+  for (const base of Object.values(b)) fs.mkdirSync(base, { recursive: true, mode: 0o700 });
+  const { root, local, projects, id, lid } = rootsFor({ runId, localId, bases: b });
+  // Non-recursive: fails when a root exists (another run, or a folder that is not ours).
+  const made = [];
+  try {
+    for (const d of [root, local, projects]) { fs.mkdirSync(d, { mode: 0o700 }); made.push(d); }
+  } catch (e) {
+    for (const d of made) fs.rmSync(d, { recursive: true, force: true });
+    if (e.code === 'EEXIST') throw new Error(`sandbox: ${e.path ?? 'a run root'} already exists; run ids must be unique`);
+    throw e;
+  }
+  const dirs = dirsFor(root, local);
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
 
-  const rr = { runId: id, root, local, projects, dirs, roots: [root, local, projects], createdAt: now.toISOString(), runnerPid: process.pid };
-  fs.writeFileSync(path.join(root, MARKER), JSON.stringify({ run_id: id, created_at: rr.createdAt, runner_pid: process.pid, roots: rr.roots }, null, 2) + '\n');
+  const rr = { runId: id, localId: lid, root, local, projects, dirs, roots: [root, local, projects], bases: b, createdAt: now.toISOString(), runnerPid: process.pid };
+  fs.writeFileSync(path.join(root, MARKER), JSON.stringify({ run_id: id, local_id: lid, created_at: rr.createdAt, runner_pid: process.pid, roots: rr.roots }, null, 2) + '\n');
+  touchAlive(rr);
   return rr;
 }
 
-/** Read a run root back from its marker (for cleanup after a crash or from another process). */
-export function loadRunRoot(root) {
-  const m = JSON.parse(fs.readFileSync(path.join(root, MARKER), 'utf8'));
-  return { runId: m.run_id, root, local: m.roots[1], projects: m.roots[2], roots: m.roots, createdAt: m.created_at, runnerPid: m.runner_pid, dirs: { leaks: path.join(root, 'leaks') } };
+/** The runner's heartbeat: the startup sweep never removes a run whose heartbeat is fresh. */
+export function touchAlive(rr) {
+  try { fs.writeFileSync(path.join(rr.root, ALIVE), `${process.pid} ${new Date().toISOString()}\n`); } catch {}
+}
+
+/**
+ * Read a run root back (for cleanup after a crash, or from another process). Only the ids come
+ * from the marker; each root is recomputed from the bases and checked.
+ */
+export function loadRunRoot(root, bases = {}) {
+  const realRoot = real(root);
+  const m = JSON.parse(fs.readFileSync(path.join(realRoot, MARKER), 'utf8'));
+  const id = path.basename(realRoot);
+  if (safeRunId(m.run_id) !== id) throw new Error(`sandbox: marker in ${realRoot} names another run (${m.run_id})`);
+  const b = resolveBases({ ...bases, runsBase: path.dirname(realRoot) });
+  const r = rootsFor({ runId: id, localId: m.local_id || id, bases: b });
+  if (r.root !== realRoot) throw new Error(`sandbox: ${realRoot} is not under ${b.runsBase}`);
+  return { runId: id, localId: r.lid, root: r.root, local: r.local, projects: r.projects, roots: [r.root, r.local, r.projects], bases: b, createdAt: m.created_at, runnerPid: m.runner_pid, dirs: dirsFor(r.root, r.local) };
 }
 
 /** True when p is one of the roots or inside one (whole path components, after realpath when possible). */
@@ -100,21 +147,25 @@ export function insideRoots(p, roots) {
 
 /**
  * The environment for everything the run starts: HOME, TMPDIR, XDG and every tool cache point into
- * the run root. `keepHome` leaves HOME alone (for the person agent and judges, whose CLI logins
- * live under the real home); their caches and temp files still go to the run root.
+ * the run root. `keepHome` (alias `keepLogins`) leaves HOME and the XDG config/data/state dirs
+ * alone, for programs whose sign-ins live there (the person agent, the judges, the app's agents:
+ * Claude, Codex, opencode, gh). Temp files and caches always go to the run root.
  */
-export function sandboxEnv(rr, base = process.env, { keepHome = false, shimPath = false } = {}) {
+export function sandboxEnv(rr, base = process.env, { keepHome = false, keepLogins = false, shimPath = false } = {}) {
   const d = rr.dirs;
+  const keep = keepHome || keepLogins;
   const env = { ...base };
-  if (!keepHome) env.HOME = d.home;
+  if (!keep) {
+    env.HOME = d.home;
+    Object.assign(env, { XDG_CONFIG_HOME: d.xdgConfig, XDG_DATA_HOME: d.xdgData, XDG_STATE_HOME: d.xdgState });
+    // rustup's toolchains stay where they are (read only; installing one is a write outside the run).
+    if (base.RUSTUP_HOME === undefined && base.HOME && fs.existsSync(path.join(base.HOME, '.rustup'))) env.RUSTUP_HOME = path.join(base.HOME, '.rustup');
+  }
   Object.assign(env, {
     TMPDIR: d.tmp + path.sep,
     TMP: d.tmp,
     TEMP: d.tmp,
-    XDG_CONFIG_HOME: d.xdgConfig,
     XDG_CACHE_HOME: d.xdgCache,
-    XDG_DATA_HOME: d.xdgData,
-    XDG_STATE_HOME: d.xdgState,
     CARGO_HOME: d.cargoHome,
     CARGO_TARGET_DIR: d.cargoTarget,
     CARGO_BUILD_BUILD_DIR: d.cargoBuild,

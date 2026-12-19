@@ -1,26 +1,32 @@
-// Leak audit: what a run left on the machine outside its roots. Fail-closed: a leak marks the run
-// `setup_problem`, never a pass.
+// Leak audit: what a run left on the machine outside its roots. A leak marks the run
+// `setup_problem`, never a pass. The audit fails closed: when it cannot see (ps or lsof fails, a
+// scanned folder becomes unreadable) that is a leak too (`audit_error`).
 //
 // Before the run and after its processes are stopped, the audit takes a snapshot of:
 //   - listening ports of this user,
 //   - this user's processes,
-//   - the top-level entries of: HOME, ~/.cache, ~/Library/Caches, $TMPDIR and the /Volumes/Big top
-//     level (the scan list is configurable).
+//   - the top-level entries of: HOME, ~/.cache, ~/Library/Caches, $TMPDIR, /tmp and the
+//     /Volumes/Big top level (the scan list is configurable).
+// It sees new top-level entries only, not writes inside folders that already exist (~/.npm,
+// ~/.config/...): those are what the write sandbox is for.
+//
 // A leak is:
-//   - process: a process of the run still alive after the stop (it is killed again),
-//   - listener: a port held by a process of the run after the stop, or a new listener whose
-//     process has its cwd or command line in the run roots,
-//   - file: a new top-level entry created since the run started, outside the run roots. It is the
-//     run's (and moved into <root>/leaks/) when a run process had it open, or its name or target
-//     points into the run. When no process holds it and nothing ties it to another program it is
-//     still a leak (fail-closed) but left in place, since the machine is shared. An entry held
-//     open by a process outside the run is another program's and is listed as unattributed.
+//   - process: a process of the run (same pid and start time) still alive after the stop;
+//   - listener: a port held by a process of the run after the stop;
+//   - file: a new top-level entry outside the run roots that the run is tied to: a run process had
+//     it open for writing or holds it now, its name carries the run id, or it links into the run.
+//     A file (not a folder) the run wrote is moved into <root>/leaks/; a folder is reported and
+//     left in place.
+// Everything else that changed is listed as `unattributed` (the machine is shared: other programs
+// create temp folders and lock files all the time) and never touched.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { cwdMap, listeners, listProcesses, LSOF } from './procs.mjs';
+import { identity, listeners, listProcesses, LSOF } from './procs.mjs';
 import { insideRoots } from './run-root.mjs';
+
+const realOr = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 
 export function defaultScanTargets({ home = os.homedir(), tmpdir = process.env.TMPDIR || os.tmpdir(), big = '/Volumes/Big' } = {}) {
   return [
@@ -28,41 +34,37 @@ export function defaultScanTargets({ home = os.homedir(), tmpdir = process.env.T
     { label: 'home/.cache', dir: path.join(home, '.cache') },
     { label: 'home/Library/Caches', dir: path.join(home, 'Library', 'Caches') },
     { label: 'tmpdir', dir: tmpdir },
+    { label: 'tmp', dir: '/tmp' },
     { label: 'big', dir: big },
-  ];
+  ].map((t) => ({ ...t, dir: realOr(t.dir) }));
 }
 
 function entries(dir) {
   try {
-    return fs.readdirSync(dir);
-  } catch {
-    return [];
+    return { names: fs.readdirSync(dir), error: null };
+  } catch (e) {
+    return { names: [], error: e.code === 'ENOENT' ? null : `${dir}: ${e.code ?? e.message}`, missing: e.code === 'ENOENT' };
   }
 }
 
-function born(p) {
-  try {
-    const s = fs.lstatSync(p);
-    return Math.min(s.birthtimeMs || s.mtimeMs, s.ctimeMs);
-  } catch {
-    return null;
-  }
-}
-
-/** A snapshot of the machine as the audit sees it. */
+/** A snapshot of the machine as the audit sees it. Errors are recorded, not hidden. */
 export function snapshot(targets = defaultScanTargets()) {
-  return {
-    at: Date.now(),
-    files: Object.fromEntries(targets.map((t) => [t.label, { dir: t.dir, names: entries(t.dir) }])),
-    listeners: listeners(),
-    processes: listProcesses().map((r) => ({ pid: r.pid, command: r.command })),
-  };
+  const errors = [];
+  const files = {};
+  for (const t of targets) {
+    const e = entries(t.dir);
+    files[t.label] = { dir: t.dir, names: e.names, missing: Boolean(e.missing) };
+    if (e.error) errors.push(e.error);
+  }
+  let ls = [];
+  let ps = [];
+  try { ls = listeners(); } catch (e) { errors.push(String(e.message)); }
+  try { ps = listProcesses().map((r) => ({ pid: r.pid, start: r.start, command: r.command })); } catch (e) { errors.push(String(e.message)); }
+  return { at: Date.now(), files, listeners: ls, processes: ps, errors };
 }
 
 /** Pids holding p open (for a folder: anything inside it), via lsof. Bounded so a huge tree cannot stall. */
-function holders(p) {
-  let isDir = false;
-  try { isDir = fs.lstatSync(p).isDirectory(); } catch { return []; }
+function holders(p, isDir) {
   try {
     const out = execFileSync(LSOF, ['-Fp', ...(isDir ? ['+D', p] : [p])], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] });
     return [...new Set(out.split('\n').filter((l) => l.startsWith('p')).map((l) => Number(l.slice(1))))];
@@ -76,78 +78,90 @@ const ignoredBy = (patterns) => {
   return (label, name) => res.some((re) => re.test(`${label}/${name}`));
 };
 
+/** The run id as a whole token in a name (run-1 is not in run-10). */
+export const nameHasRunId = (name, runId) => new RegExp(`(^|[^A-Za-z0-9])${runId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^A-Za-z0-9])`).test(name);
+
 /**
- * Compare two snapshots for one run. `run` is { runId, roots, start, pids (every pid the run had),
- * openedPaths (paths run processes had open, from the tracker) }.
- * Returns { leaks: [...], unattributed: [...] }. Each leak: { kind, where, detail, cleanable }.
+ * Compare two snapshots for one run. `run` is { runId, roots, procs: [{pid, start}] (every process
+ * the run had), written: [paths a run process had open for writing] }.
+ * Returns { leaks: [...], unattributed: [...] }. Each leak: { kind, where, detail, cleanable, ... }.
  */
 export function compare(before, after, run, { ignore = [] } = {}) {
   const leaks = [];
   const unattributed = [];
-  const runPids = new Set(run.pids || []);
   const isIgnored = ignoredBy(ignore);
-  const cwds = cwdMap();
-  const ofRun = (pid, command = '') => runPids.has(pid) || insideRoots(cwds.get(pid), run.roots) || run.roots.some((r) => command.includes(r));
+  const runIds = new Set((run.procs || []).map(identity));
+  const nowById = new Map(after.processes.map((p) => [p.pid, p]));
+  const isRun = (pid) => { const p = nowById.get(pid); return Boolean(p && runIds.has(identity(p))); };
 
-  // Processes still alive that belong to the run.
-  const beforePids = new Set(before.processes.map((p) => p.pid));
-  for (const p of after.processes) {
-    if (p.pid === process.pid) continue;
-    if (ofRun(p.pid, p.command) && (runPids.has(p.pid) || !beforePids.has(p.pid))) leaks.push({ kind: 'process', where: `pid ${p.pid}`, detail: p.command.slice(0, 300), pid: p.pid, cleanable: true });
+  for (const e of [...(before.errors || []), ...(after.errors || [])]) leaks.push({ kind: 'audit_error', where: 'audit', detail: e, cleanable: false });
+  for (const [label, a] of Object.entries(after.files)) {
+    if (a.missing && before.files[label] && !before.files[label].missing) leaks.push({ kind: 'audit_error', where: label, detail: `${a.dir} disappeared during the run`, cleanable: false });
   }
 
-  // Listeners held by the run.
+  // Processes of the run still alive.
+  for (const p of after.processes) {
+    if (p.pid !== process.pid && runIds.has(identity(p))) leaks.push({ kind: 'process', where: `pid ${p.pid}`, detail: p.command.slice(0, 300), pid: p.pid, start: p.start, cleanable: true });
+  }
+
+  // Listeners: the run's are leaks; new ones of other programs are listed.
   const beforePorts = new Set(before.listeners.map((l) => `${l.proto}:${l.port}:${l.pid}`));
-  const commandOf = new Map(after.processes.map((p) => [p.pid, p.command]));
   for (const l of after.listeners) {
-    if (beforePorts.has(`${l.proto}:${l.port}:${l.pid}`) && !runPids.has(l.pid)) continue;
-    if (ofRun(l.pid, commandOf.get(l.pid) ?? '')) leaks.push({ kind: 'listener', where: `${l.proto} ${l.address}:${l.port}`, detail: `pid ${l.pid} ${(commandOf.get(l.pid) ?? '').slice(0, 200)}`, pid: l.pid, cleanable: true });
+    const p = nowById.get(l.pid);
+    if (isRun(l.pid)) leaks.push({ kind: 'listener', where: `${l.proto} ${l.address}:${l.port}`, detail: `pid ${l.pid} ${(p?.command ?? '').slice(0, 200)}`, pid: l.pid, start: p.start, cleanable: true });
+    else if (!beforePorts.has(`${l.proto}:${l.port}:${l.pid}`)) unattributed.push({ kind: 'listener', where: `${l.proto} ${l.address}:${l.port}`, detail: `new, pid ${l.pid} (not the run's)` });
   }
 
   // New top-level entries outside the roots.
-  const opened = (run.openedPaths || []).map((p) => path.resolve(p));
+  const written = (run.written || []).map((p) => realOr(p));
   for (const [label, a] of Object.entries(after.files)) {
     const was = new Set(before.files[label]?.names ?? []);
     for (const name of a.names) {
       if (was.has(name)) continue;
       const full = path.join(a.dir, name);
-      if (insideRoots(full, run.roots) || run.roots.some((r) => insideRoots(r, [full]))) continue; // a run root itself (or its parent base)
-      const t = born(full);
-      if (t !== null && t < run.start - 1000) continue; // older than the run: appeared in the listing only now
+      if (insideRoots(full, run.roots) || run.roots.some((r) => insideRoots(r, [full]))) continue; // a run root itself (or a base above it)
       const where = `${label}/${name}`;
       if (isIgnored(label, name)) { unattributed.push({ kind: 'file', where, detail: 'ignored by the scan config' }); continue; }
+      let st = null;
+      try { st = fs.lstatSync(full); } catch { continue; } // gone again
+      const isDir = st.isDirectory();
       let target = null;
-      try { target = fs.readlinkSync(full); } catch {}
-      const tied = name.includes(run.runId) || (target && insideRoots(target, run.roots)) || opened.some((p) => p === full || p.startsWith(full + path.sep));
-      if (tied) { leaks.push({ kind: 'file', where, detail: 'created by the run', path: full, cleanable: true }); continue; }
-      const held = holders(full);
-      const byRun = held.filter((p) => ofRun(p));
-      if (byRun.length) leaks.push({ kind: 'file', where, detail: `held open by run pid ${byRun.join(',')}`, path: full, cleanable: true });
+      if (st.isSymbolicLink()) { try { target = path.resolve(a.dir, fs.readlinkSync(full)); } catch {} }
+      const wroteIt = written.some((p) => p === full);
+      const wroteInside = written.some((p) => p.startsWith(full + path.sep));
+      const tied = nameHasRunId(name, run.runId) || (target && insideRoots(target, run.roots)) || wroteIt || wroteInside;
+      if (tied) { leaks.push({ kind: 'file', where, detail: wroteInside ? 'a run process wrote inside it' : 'created by the run', path: full, cleanable: !isDir }); continue; }
+      const held = holders(full, isDir);
+      const byRun = held.filter(isRun);
+      if (byRun.length) leaks.push({ kind: 'file', where, detail: `held open by run pid ${byRun.join(',')}`, path: full, cleanable: !isDir });
       else if (held.length) unattributed.push({ kind: 'file', where, detail: `held open by pid ${held.join(',')} (not the run's)` });
-      else leaks.push({ kind: 'file', where, detail: 'new since the run started; not attributable to another program', path: full, cleanable: false });
+      else unattributed.push({ kind: 'file', where, detail: 'new since the run started; no run process was seen with it' });
     }
   }
   return { leaks, unattributed };
 }
 
 /**
- * Clean up what is the run's: kill leaked processes and listener owners, move leaked files into
- * <root>/leaks/. Files that may be another program's (cleanable: false) stay where they are.
+ * Clean up what is the run's: kill leaked processes and listener owners (only when pid and start
+ * time still match), move leaked files (never folders) into <root>/leaks/. Nothing else is touched.
  */
 export function cleanLeaks(rr, leaks) {
   const done = [];
   for (const l of leaks) {
     if (!l.cleanable) continue;
     if ((l.kind === 'process' || l.kind === 'listener') && l.pid) {
+      let now = null;
+      try { now = listProcesses().find((x) => x.pid === l.pid); } catch {}
+      if (!now || now.start !== l.start) continue;
       try { process.kill(l.pid, 'SIGKILL'); done.push(l.where); } catch {}
     } else if (l.kind === 'file' && l.path) {
       const dest = path.join(rr.dirs.leaks, l.where.replace(/[/\\]+/g, '__'));
       try {
-        fs.renameSync(l.path, dest);
+        if (!fs.lstatSync(l.path).isFile() && !fs.lstatSync(l.path).isSymbolicLink()) continue;
+        fs.mkdirSync(rr.dirs.leaks, { recursive: true });
+        try { fs.renameSync(l.path, dest); } catch { fs.copyFileSync(l.path, dest); fs.rmSync(l.path, { force: true }); }
         done.push(l.where);
-      } catch {
-        try { fs.cpSync(l.path, dest, { recursive: true, verbatimSymlinks: true }); fs.rmSync(l.path, { recursive: true, force: true }); done.push(l.where); } catch {}
-      }
+      } catch {}
     }
   }
   return done;
@@ -157,7 +171,7 @@ export function cleanLeaks(rr, leaks) {
 export function leakRecord({ leaks, unattributed, cleaned }) {
   return {
     clean: leaks.length === 0,
-    leaks: leaks.map(({ kind, where, detail, cleanable }) => ({ kind, where, detail, cleaned: cleanable && cleaned.includes(where) })),
+    leaks: leaks.map(({ kind, where, detail, cleanable }) => ({ kind, where, detail, cleaned: Boolean(cleanable && cleaned.includes(where)) })),
     unattributed,
   };
 }

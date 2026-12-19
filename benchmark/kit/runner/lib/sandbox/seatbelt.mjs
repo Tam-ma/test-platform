@@ -16,7 +16,7 @@ const DEVICE_WRITES = [
   '(literal "/dev/random")',
   '(literal "/dev/urandom")',
   '(literal "/dev/dtracehelper")',
-  '(regex #"^/dev/tty")',
+  '(literal "/dev/tty")',
   '(regex #"^/dev/fd/")',
   '(regex #"^/dev/ptmx$")',
   '(regex #"^/dev/ttys[0-9]+$")',
@@ -26,14 +26,24 @@ const DEVICE_WRITES = [
  * The profile text. `writable` are directories (subpaths) the sandboxed program may write; each
  * is resolved with realpath, because Seatbelt matches resolved paths (/tmp is /private/tmp).
  */
-export function profileText({ writable = [] } = {}) {
-  const dirs = [...new Set(writable.filter(Boolean).map((p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } }))];
+export function profileText({ writable = [], protect = [] } = {}) {
+  const res = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const dirs = [...new Set(writable.filter(Boolean).map(res))];
+  const guarded = [...new Set(protect.filter(Boolean).map(res))];
   return [
     '(version 1)',
     '; Tamma benchmark: writes only inside the run root. Reads allowed.',
     '(allow default)',
     '(deny file-write*)',
     `(allow file-write*\n  ${[...dirs.map((d) => `(subpath ${q(d)})`), ...DEVICE_WRITES].join('\n  ')})`,
+    // The profile, the shims and the run's own records stay out of the run's reach (later rules win).
+    ...(guarded.length ? [`(deny file-write*\n  ${guarded.map((d) => `(subpath ${q(d)})`).join('\n  ')})`] : []),
+    // No writing outside the run through another program: no Apple events, no opening apps or
+    // documents through LaunchServices, no launchd jobs, no preference writes through cfprefsd.
+    '(deny appleevent-send)',
+    '(deny lsopen)',
+    '(deny job-creation)',
+    '(deny user-preference-write)',
     '',
   ].join('\n');
 }
@@ -41,7 +51,8 @@ export function profileText({ writable = [] } = {}) {
 /** Write the profile into the run root and return its path. */
 export function writeProfile(rr, { extraWritable = [] } = {}) {
   const file = path.join(rr.dirs.sandbox, 'write-only-run-root.sb');
-  fs.writeFileSync(file, profileText({ writable: [...rr.roots, ...extraWritable] }));
+  const protect = [rr.dirs.sandbox, ...['.bench-run.json', '.alive', '.retained', 'machine-leaks.json'].map((n) => path.join(rr.root, n))];
+  fs.writeFileSync(file, profileText({ writable: [...rr.roots, ...extraWritable], protect }));
   return file;
 }
 
