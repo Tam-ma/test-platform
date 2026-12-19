@@ -147,11 +147,16 @@ export function writeAgentShims(sb, settings, env) {
   return { env: { ...env, PATH: [shimDir, ...dirs].join(':') }, wrapped, uncapped: [...SELF_SANDBOXED], log };
 }
 
-/** Shell line: one line per start in `log`, "<time> <name> <args>" (args cut at 300 characters). */
-export const startLine = (name, log) => `{ printf '%s %s' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" ${shellQuote(name)}; printf ' %s' "$@"; echo; } | tr -d '\\r' | cut -c1-360 >> ${shellQuote(log)} 2>/dev/null\n`;
+/**
+ * Shell line: one line per start in `log`, "<time> <name> <args>". Each argument is cut at 80 bytes
+ * and its line breaks become spaces (a prompt is one argument of many lines), and the arguments at
+ * 400 bytes. The line is appended with one write (agents start in parallel), byte-wise (LC_ALL=C: a
+ * cut can split a character), and an unwritable log says nothing to the agent. `_l` is not exported.
+ */
+export const startLine = (name, log) => `_l=$(for _a in "$@"; do printf ' %.80s' "$_a"; done | LC_ALL=C tr '\\r\\n' '  ' | LC_ALL=C head -c 400)\n{ printf '%s %s%s\\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" ${shellQuote(name)} "$_l" >> ${shellQuote(log)}; } 2>/dev/null\n`;
 
 /** Names of the agents that started through a shim, from its log lines. */
-export const startedFrom = (lines) => [...new Set(lines.map((l) => String(l).split(' ')[1]).filter(Boolean))];
+export const startedFrom = (lines) => [...new Set(lines.map((l) => /^\d{4}-\d\d-\d\dT[\d:]+Z (\S+)/.exec(String(l))?.[1]).filter(Boolean))];
 
 /**
  * A wrapper for one app agent CLI run outside the app (the account probe), under the same rules as
