@@ -1,0 +1,59 @@
+name: UIDriver
+options:
+  bundleIdPrefix: dev.tamma.bench
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    ENABLE_APP_SANDBOX: NO
+    ENABLE_HARDENED_RUNTIME: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+targets:
+  UIDriverHost:
+    type: application
+    platform: macOS
+    sources: [Host]
+    info:
+      path: Host/Info.plist
+      properties:
+        CFBundleName: UIDriverHost
+        LSUIElement: true
+        NSPrincipalClass: NSApplication
+  UIDriverTests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [UITests]
+    dependencies:
+      - target: UIDriverHost
+    info:
+      path: UITests/Info.plist
+    # Xcode signs the UI test runner with an app sandbox that only allows outgoing connections.
+    # The tool server listens on 127.0.0.1, so the runner also needs network.server.
+    entitlements:
+      path: UITests/UIDriverTests.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.network.server: true
+    settings:
+      base:
+        TEST_TARGET_NAME: UIDriverHost
+schemes:
+  UIDriver:
+    build:
+      targets:
+        UIDriverHost: all
+        UIDriverTests: [test]
+    test:
+      targets: [UIDriverTests]
+      # Xcode's own screen capture is OFF: it records the whole main display. The run's recording
+      # is window-only frames from the tool server (video.method "xcuitest-window-frames").
+      captureScreenshotsAutomatically: false
+      systemAttachmentLifetime: keepNever
+      userAttachmentLifetime: keepNever

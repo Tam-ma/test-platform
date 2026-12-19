@@ -1,0 +1,502 @@
+{
+ "findings": {
+  "summary": "Token refresh races cause intermittent 401s under concurrent requests.",
+  "evidence": [
+   {
+    "id": "ev-1",
+    "source": {
+     "kind": "file",
+     "ref": "src/auth/refresh.ts",
+     "lines": {
+      "start": 40,
+      "end": 72
+     }
+    }
+   },
+   {
+    "id": "ev-2",
+    "source": {
+     "kind": "log",
+     "ref": "ci/run-1842#step-test"
+    }
+   }
+  ],
+  "findings": [
+   {
+    "id": "f-1",
+    "rank": 1,
+    "title": "Concurrent refresh is not single-flight",
+    "detail": "Two callers can both refresh and the slower write wins.",
+    "score": 0.92,
+    "evidenceIds": [
+     "ev-1",
+     "ev-2"
+    ]
+   },
+   {
+    "id": "f-2",
+    "rank": 2,
+    "title": "Refresh errors are retried without backoff",
+    "detail": "Retry storm amplifies the race.",
+    "score": 0.61,
+    "evidenceIds": [
+     "ev-1"
+    ]
+   }
+  ]
+ },
+ "ambiguity_assessment": {
+  "score": 0.35,
+  "threshold": 0.5,
+  "ambiguities": [
+   {
+    "id": "amb-1",
+    "kind": "acceptance",
+    "description": "Undefined behavior when the session expires mid-upload.",
+    "impact": "medium"
+   }
+  ],
+  "recommendation": "proceed"
+ },
+ "clarification": {
+  "questions": [
+   {
+    "id": "q-1",
+    "type": "open",
+    "prompt": "What should happen to partial uploads when the session expires?"
+   },
+   {
+    "id": "q-2",
+    "type": "choice",
+    "prompt": "Which storage tier holds partial uploads?",
+    "options": [
+     "hot",
+     "cold"
+    ]
+   }
+  ],
+  "resolution": {
+   "answers": [
+    {
+     "questionId": "q-1",
+     "answer": "Resume after re-authentication for up to 24 hours."
+    },
+    {
+     "questionId": "q-2",
+     "answer": "hot"
+    }
+   ],
+   "clarifiedRequirement": "Partial uploads persist in hot storage for 24h and resume after re-authentication."
+  }
+ },
+ "decomposition": {
+  "goal": "Make token refresh single-flight and resilient.",
+  "tasks": [
+   {
+    "id": "T1",
+    "title": "Add refresh mutex",
+    "description": "Serialize refreshes per account.",
+    "estimateHours": 3,
+    "dependsOn": []
+   },
+   {
+    "id": "T2",
+    "title": "Add jittered backoff",
+    "description": "Back off failed refreshes.",
+    "estimateHours": 2,
+    "dependsOn": [
+     "T1"
+    ]
+   },
+   {
+    "id": "T3",
+    "title": "Concurrency tests",
+    "description": "Race 50 callers against one expired token.",
+    "estimateHours": 4,
+    "dependsOn": [
+     "T1",
+     "T2"
+    ]
+   }
+  ]
+ },
+ "plan": {
+  "summary": "Implement single-flight refresh with backoff.",
+  "tasks": [
+   {
+    "id": "P1",
+    "title": "Mutex",
+    "files": [
+     "src/auth/refresh.ts"
+    ],
+    "testIntent": "Two concurrent refreshes issue one network call.",
+    "dependsOn": []
+   },
+   {
+    "id": "P2",
+    "title": "Backoff",
+    "files": [
+     "src/auth/backoff.ts",
+     "src/auth/refresh.ts"
+    ],
+    "testIntent": "Failed refresh waits with jitter.",
+    "dependsOn": [
+     "P1"
+    ]
+   }
+  ]
+ },
+ "design": {
+  "context": "Refresh must be single-flight across the process.",
+  "alternatives": [
+   {
+    "id": "A1",
+    "title": "In-process mutex",
+    "description": "Per-account async mutex.",
+    "tradeoffs": {
+     "pros": [
+      "Simple"
+     ],
+     "cons": [
+      "Single process only"
+     ]
+    }
+   },
+   {
+    "id": "A2",
+    "title": "File lock",
+    "description": "OS advisory lock.",
+    "tradeoffs": {
+     "pros": [
+      "Cross-process"
+     ],
+     "cons": []
+    }
+   }
+  ],
+  "recommendation": {
+   "alternativeId": "A1",
+   "rationale": "The daemon is the single writer, so in-process suffices."
+  }
+ },
+ "review": {
+  "subject": {
+   "kind": "document",
+   "id": "doc-plan-42",
+   "revision": "3"
+  },
+  "verdict": "request_changes",
+  "summary": "Backoff lacks an upper bound.",
+  "issues": [
+   {
+    "id": "R1",
+    "severity": "blocking",
+    "category": "correctness",
+    "description": "Unbounded backoff can stall a workflow forever.",
+    "proposedAction": "Cap backoff at 60s."
+   },
+   {
+    "id": "R2",
+    "severity": "nit",
+    "category": "style",
+    "description": "Rename helper.",
+    "proposedAction": "Use refreshOnce.",
+    "location": {
+     "kind": "file",
+     "ref": "src/auth/refresh.ts",
+     "lines": {
+      "start": 12,
+      "end": 12
+     }
+    }
+   }
+  ]
+ },
+ "triage_decision": {
+  "classification": {
+   "type": "bug",
+   "priority": "high",
+   "complexity": "small"
+  },
+  "disposition": "accept",
+  "reasoning": "Customer-facing auth failures with a clear reproduction."
+ },
+ "diagnosis": {
+  "symptom": "Intermittent 401 during parallel uploads.",
+  "hypotheses": [
+   {
+    "id": "H1",
+    "rank": 1,
+    "statement": "Refresh race overwrites a newer token.",
+    "confidence": 0.8,
+    "evidence": [
+     {
+      "kind": "log",
+      "ref": "ci/run-1842"
+     }
+    ],
+    "affectedFiles": [
+     "src/auth/refresh.ts"
+    ]
+   },
+   {
+    "id": "H2",
+    "rank": 2,
+    "statement": "Clock skew expires tokens early.",
+    "confidence": 0.15,
+    "evidence": [
+     {
+      "kind": "event",
+      "ref": "seq:9001"
+     }
+    ],
+    "affectedFiles": []
+   }
+  ]
+ },
+ "test_spec": {
+  "cases": [
+   {
+    "id": "TC1",
+    "taskId": "T1",
+    "behavior": "Concurrent refresh is single-flight",
+    "given": "An expired token",
+    "when": "50 callers request it",
+    "expected": "Exactly one refresh request is sent"
+   },
+   {
+    "id": "TC2",
+    "taskId": "T2",
+    "behavior": "Failed refresh backs off",
+    "expected": "Second attempt waits at least 500ms"
+   }
+  ]
+ },
+ "acceptance_criteria": {
+  "criteria": [
+   {
+    "id": "AC-1",
+    "requirementRef": "REQ-auth-1",
+    "statement": "Refresh is single-flight.",
+    "observableOutcome": "One refresh request per expiry under concurrency."
+   },
+   {
+    "id": "AC-2",
+    "requirementRef": "REQ-auth-2",
+    "statement": "Refresh failures back off.",
+    "observableOutcome": "Retry intervals grow with jitter up to 60s."
+   }
+  ]
+ },
+ "backlog_ordering": {
+  "rationale": "Fix auth reliability before shipping the upload UX.",
+  "items": [
+   {
+    "id": "TAM-10",
+    "position": 1,
+    "prerequisites": []
+   },
+   {
+    "id": "TAM-11",
+    "position": 2,
+    "prerequisites": [
+     "TAM-10"
+    ]
+   },
+   {
+    "id": "TAM-14",
+    "position": 3,
+    "prerequisites": [
+     "TAM-10",
+     "TAM-11"
+    ],
+    "note": "Needs design sign-off."
+   }
+  ]
+ },
+ "sprint_plan": {
+  "sprintId": "S-2026-48",
+  "capacityHours": 40,
+  "assignments": [
+   {
+    "taskId": "T1",
+    "assignee": "coder",
+    "estimateHours": 12
+   },
+   {
+    "taskId": "T2",
+    "assignee": "coder",
+    "estimateHours": 8
+   },
+   {
+    "taskId": "T3",
+    "assignee": "tester",
+    "estimateHours": 16
+   }
+  ],
+  "dependencies": [
+   {
+    "taskId": "T2",
+    "dependsOn": "T1"
+   },
+   {
+    "taskId": "T3",
+    "dependsOn": "T0"
+   }
+  ],
+  "carryover": [
+   {
+    "taskId": "T0",
+    "fromSprintId": "S-2026-47"
+   }
+  ]
+ },
+ "test_plan": {
+  "risks": [
+   {
+    "id": "RK1",
+    "description": "Refresh storms during provider outages."
+   }
+  ],
+  "cases": [
+   {
+    "id": "TP1",
+    "covers": [
+     {
+      "kind": "criterion",
+      "ref": "AC-1"
+     }
+    ],
+    "method": "integration",
+    "evidence": "CI job log with request counts."
+   },
+   {
+    "id": "TP2",
+    "covers": [
+     {
+      "kind": "risk",
+      "ref": "RK1"
+     },
+     {
+      "kind": "criterion",
+      "ref": "AC-2"
+     }
+    ],
+    "method": "property",
+    "evidence": "Property test seed corpus."
+   }
+  ]
+ },
+ "threat_model": {
+  "assets": [
+   {
+    "id": "AS1",
+    "name": "Provider credentials"
+   },
+   {
+    "id": "AS2",
+    "name": "Event store"
+   }
+  ],
+  "boundaries": [
+   {
+    "id": "B1",
+    "name": "Local IPC socket"
+   }
+  ],
+  "threats": [
+   {
+    "id": "TH1",
+    "stride": "information_disclosure",
+    "description": "Another local user reads credentials via the socket.",
+    "assetRefs": [
+     "AS1"
+    ],
+    "boundaryRefs": [
+     "B1"
+    ],
+    "mitigations": [
+     {
+      "id": "M1",
+      "description": "0600 socket in a private directory."
+     }
+    ]
+   },
+   {
+    "id": "TH2",
+    "stride": "tampering",
+    "description": "Disk corruption of the WAL.",
+    "assetRefs": [
+     "AS2"
+    ],
+    "boundaryRefs": [],
+    "mitigations": [],
+    "riskDecision": {
+     "decision": "accept",
+     "rationale": "Covered by backups and integrity checks."
+    }
+   }
+  ]
+ },
+ "ux_spec": {
+  "screens": [
+   {
+    "id": "inbox",
+    "name": "Task View",
+    "purpose": "Decide pending items.",
+    "states": {
+     "empty": {
+      "description": "All caught up."
+     },
+     "loading": {
+      "description": "Skeleton rows."
+     },
+     "error": {
+      "description": "Retry banner with diagnostics link."
+     }
+    },
+    "accessibility": "Full keyboard navigation; decisions announce via live region."
+   },
+   {
+    "id": "detail",
+    "name": "Decision Detail",
+    "purpose": "Inspect evidence.",
+    "states": {
+     "empty": {
+      "notApplicable": true,
+      "reason": "Always opened with a subject."
+     },
+     "loading": {
+      "description": "Spinner."
+     },
+     "error": {
+      "description": "Inline error."
+     }
+    },
+    "accessibility": "Focus moves to the heading on open."
+   }
+  ],
+  "flows": [
+   {
+    "id": "decide",
+    "name": "Accept a decision",
+    "steps": [
+     {
+      "screenId": "inbox",
+      "action": "Select item"
+     },
+     {
+      "screenId": "detail",
+      "action": "Press Accept"
+     }
+    ]
+   }
+  ]
+ },
+ "prose": {
+  "audience": "engineering",
+  "format": "markdown",
+  "title": "Refresh postmortem",
+  "body": "## Summary\n\nRefresh races caused intermittent 401s."
+ }
+}
