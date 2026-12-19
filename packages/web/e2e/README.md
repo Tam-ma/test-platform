@@ -59,7 +59,7 @@ e2e/
 
 ### Prerequisites
 
-- Node.js 22.13+ installed
+- Node.js 22.19+ installed
 - npm or yarn package manager
 - Running backend API (localhost:8787)
 

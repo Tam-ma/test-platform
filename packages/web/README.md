@@ -98,7 +98,7 @@ packages/web/
 
 ### Prerequisites
 
-- Node.js >= 22.13.0
+- Node.js >= 22.19.0
 - npm or yarn
 
 ### Installation
