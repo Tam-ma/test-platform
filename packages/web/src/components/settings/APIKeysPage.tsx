@@ -186,7 +186,7 @@ export const APIKeysPage: React.FC = () => {
                       </div>
                     </td>
                     <td className="px-6 py-4">
-                      <code className="text-xs bg-gray-100 px-2 py-1 rounded font-mono">
+                      <code className="text-xs bg-gray-100 px-2 py-1 rounded-sm font-mono">
                         {key.keyPrefix}...
                       </code>
                     </td>

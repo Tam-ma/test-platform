@@ -16,7 +16,7 @@ export default function RootLayout({
     <html lang="en">
       <body className="font-sans min-h-screen">
         <div
-          className="fixed inset-0 bg-gradient-to-br from-indigo-100 via-purple-100 to-pink-100"
+          className="fixed inset-0 bg-linear-to-br/srgb from-indigo-100 via-purple-100 to-pink-100"
           style={{ zIndex: -2 }}
         />
         <div
