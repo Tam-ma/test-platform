@@ -88,6 +88,33 @@ test('resetFrom: reads "resets in" durations and ISO times', () => {
   assert.equal(resetFrom('no idea', { now }), null);
 });
 
+test('resetFrom: reads "resets <time> (<zone>)" as the next time that wall clock comes round in the zone', () => {
+  // The exact message the claude CLI gave on 2026-12-19 at about 23:05Z (18:05 in New York, EST = UTC-5).
+  const seen = "You've hit your weekly limit · resets 12am (America/New_York)";
+  assert.equal(resetFrom(seen, { now: Date.parse('2026-12-19T23:05:00Z') }), '2026-12-20T05:00:00.000Z');
+  // With minutes, and the time already past today in that zone: tomorrow.
+  assert.equal(resetFrom('resets 3:30pm (Europe/London)', { now: Date.parse('2026-12-19T15:30:00Z') }), '2026-12-20T15:30:00.000Z');
+  assert.equal(resetFrom('resets 3:30pm (Europe/London)', { now: Date.parse('2026-12-19T15:29:00Z') }), '2026-12-19T15:30:00.000Z');
+  // The zone's date, not UTC's: 01:00Z on Dec 20 is still Dec 19 in New York, so 11pm is that evening.
+  assert.equal(resetFrom('resets 11pm (America/New_York)', { now: Date.parse('2026-12-20T01:00:00Z') }), '2026-12-20T04:00:00.000Z');
+  // 12pm is noon; zones east of UTC; summer time (EDT = UTC-4).
+  assert.equal(resetFrom('resets 12pm (Asia/Tokyo)', { now: Date.parse('2026-12-19T00:00:00Z') }), '2026-12-19T03:00:00.000Z');
+  assert.equal(resetFrom('resets 12am (America/New_York)', { now: Date.parse('2026-07-01T12:00:00Z') }), '2026-07-02T04:00:00.000Z');
+  // Across the autumn change in New York (Nov 1, 2026): midnight after it is EST.
+  assert.equal(resetFrom('resets 9am (America/New_York)', { now: Date.parse('2026-10-31T20:00:00Z') }), '2026-11-01T14:00:00.000Z');
+  // DST edges in New York: 1:30am happens twice on Nov 1, 2026 (first one, EDT); 2:30am never happens on Mar 14, 2027 (3:30am EDT).
+  assert.equal(resetFrom('resets 1:30am (America/New_York)', { now: Date.parse('2026-11-01T04:00:00Z') }), '2026-11-01T05:30:00.000Z');
+  assert.equal(resetFrom('resets 2:30am (America/New_York)', { now: Date.parse('2027-03-14T05:00:00Z') }), '2027-03-14T07:30:00.000Z');
+  // An unknown zone is not a reset time.
+  assert.equal(resetFrom('resets 12am (Nowhere/Atlantis)', { now: Date.parse('2026-12-19T00:00:00Z') }), null);
+});
+
+test('readProbe: records the wall-clock reset time the claude CLI gives', () => {
+  const r = readProbe('claude', { status: 1, stdout: JSON.stringify({ type: 'result', is_error: true, result: "You've hit your weekly limit · resets 12am (America/New_York)" }), stderr: '', error: null }, { now: Date.parse('2026-12-19T23:05:00Z') });
+  assert.equal(r.ok, false);
+  assert.equal(r.resets_at, '2026-12-20T05:00:00.000Z');
+});
+
 test('probeAccount: probes the orchestrator account through the CLI the app drives, with its own sign-in folder', () => {
   let seen = null;
   const runner = (cmd, args, o) => { seen = { cmd, args, env: o.env }; return { status: 1, stdout: JSON.stringify({ type: 'error', error: { type: 'provider.go-limit', message: 'weekly usage limit reached', retryAfterMs: 60_000 } }), stderr: '', error: null }; };
