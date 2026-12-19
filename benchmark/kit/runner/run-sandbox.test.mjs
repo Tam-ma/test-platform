@@ -53,7 +53,7 @@ test('agent_write_sandbox: from evidence; uncapped when the app ran claude, code
   assert.equal(agentWriteSandbox(on, [{ driver: 'acpRegistry:other' }, { driver: 'codex' }], ev), 'uncapped');
   assert.equal(agentWriteSandbox(on, [{ driver: null }], ev), 'uncapped');
   for (const c of ['claude', 'codex', 'agy']) assert.ok(SELF_SANDBOXED.has(c));
-  assert.deepEqual(startedFrom(['2026-12-18T00:00:00Z opencode --standalone run x', '2026-12-18T00:00:01Z kimi acp', '2026-12-18T00:00:02Z opencode auth']), ['opencode', 'kimi']);
+  assert.deepEqual(startedFrom(['2026-12-18T00:00:00Z opencode --standalone run x', '2026-12-18T00:00:01Z kimi acp', '2026-12-18T00:00:02Z opencode auth', 'a line of an old multi-line log']), ['opencode', 'kimi']);
 });
 
 test('agent shims: only CLIs that do not sandbox their own commands; one profile each; opencode runs standalone', () => {
@@ -97,8 +97,12 @@ test('agent shims: only CLIs that do not sandbox their own commands; one profile
       assert.equal(run(['--print-logs', 'run', 'x']).stdout.trim(), 'opencode --standalone --print-logs run x');
       assert.equal(run(['run', '--server', 'http://h', 'x']).stdout.trim(), 'opencode run --server http://h x');
       assert.equal(run(['run', '--standalone', 'x']).stdout.trim(), 'opencode run --standalone x');
+      // A prompt of many lines is one log line, each argument cut at 80 characters.
+      run(['run', '--', `first line\nsecond line\n${'y'.repeat(200)}`]);
       const log = fs.readFileSync(out.log, 'utf8').trim().split('\n');
-      assert.equal(log.length, 4);
+      assert.equal(log.length, 5);
+      assert.match(log[4], /^\S+Z opencode --standalone run -- first line second line y+$/);
+      assert.ok(log[4].length < 160);
       assert.match(log[0], /^\S+Z opencode --standalone run -m m hi there$/);
       assert.equal(spawnSync(path.join(shims, 'kimi'), ['acp'], { encoding: 'utf8' }).stdout.trim(), 'acp');
       assert.deepEqual(startedFrom(fs.readFileSync(out.log, 'utf8').split('\n').filter(Boolean)), ['opencode', 'kimi']);
