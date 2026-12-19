@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { format } from 'date-fns';
-import { Edit2, Save, X, Shield, Activity, Info, Trash2 } from 'lucide-react';
+import { Pen, Save, X, Shield, Activity, Info, Trash2 } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import { StatusBadge, Badge } from '@/components/ui/Badge';
 import { UsageDashboard } from '@/components/api-keys/UsageDashboard';
@@ -107,7 +107,7 @@ export const KeyDetailsModal: React.FC<KeyDetailsModalProps> = ({ isOpen, onClos
               <h3 className="text-lg font-semibold text-gray-900">Key Information</h3>
               {!isEditing && (
                 <button onClick={handleEdit} className="btn-secondary text-sm flex items-center gap-2">
-                  <Edit2 className="w-4 h-4" />
+                  <Pen className="w-4 h-4" />
                   Edit
                 </button>
               )}
@@ -139,7 +139,7 @@ export const KeyDetailsModal: React.FC<KeyDetailsModalProps> = ({ isOpen, onClos
               {/* Key Prefix */}
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2">Key Prefix</label>
-                <code className="text-xs bg-gray-100 px-3 py-2 rounded font-mono block">
+                <code className="text-xs bg-gray-100 px-3 py-2 rounded-sm font-mono block">
                   {apiKey.keyPrefix}...
                 </code>
               </div>
@@ -264,7 +264,7 @@ export const KeyDetailsModal: React.FC<KeyDetailsModalProps> = ({ isOpen, onClos
                 <label className="block text-sm font-medium text-gray-700 mb-2">
                   Last Used IP Address
                 </label>
-                <code className="text-xs bg-gray-100 px-3 py-2 rounded font-mono block">
+                <code className="text-xs bg-gray-100 px-3 py-2 rounded-sm font-mono block">
                   {apiKey.lastUsedIp}
                 </code>
               </div>

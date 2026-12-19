@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useRef } from 'react';
-import { Check, Copy, AlertTriangle } from 'lucide-react';
+import { Check, Copy, TriangleAlert } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import type { APIKey } from '@/types/api-key.types';
 
@@ -50,7 +50,7 @@ export const KeyGeneratedModal: React.FC<KeyGeneratedModalProps> = ({
         {/* Warning Banner */}
         <div className="bg-red-50 border border-red-200 rounded-lg p-4">
           <div className="flex items-start">
-            <AlertTriangle className="w-5 h-5 text-red-600 mr-3 flex-shrink-0 mt-0.5" />
+            <TriangleAlert className="w-5 h-5 text-red-600 mr-3 shrink-0 mt-0.5" />
             <div className="text-sm text-red-800">
               <p className="font-semibold mb-1">Important: Save Your API Key Now</p>
               <p>
@@ -118,7 +118,7 @@ export const KeyGeneratedModal: React.FC<KeyGeneratedModalProps> = ({
             type="checkbox"
             checked={confirmed}
             onChange={(e) => setConfirmed(e.target.checked)}
-            className="mt-1 mr-3 h-4 w-4 text-primary-600 focus:ring-primary-500 border-gray-300 rounded"
+            className="mt-1 mr-3 h-4 w-4 text-primary-600 focus:ring-primary-500 border-gray-300 rounded-sm"
           />
           <span className="text-sm text-gray-700">
             I have saved this API key in a secure location and understand that I won't be able
