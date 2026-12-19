@@ -74,7 +74,7 @@ test('opencode: a weekly limit is a refusal with its reset time; links are dropp
   const okOut = [JSON.stringify({ type: 'step_start' }), JSON.stringify({ type: 'text', part: { type: 'text', text: 'OK' } })].join('\n');
   assert.equal(readProbe('opencode', { status: 0, stdout: okOut, stderr: '', error: null }).ok, true);
   const c = probeCommand({ cli: 'opencode', model: 'opencode-go/glm-5.3' });
-  assert.deepEqual(c.args.slice(0, 5), ['run', '-m', 'opencode-go/glm-5.3', '--format', 'json']);
+  assert.deepEqual(c.args.slice(0, 6), ['run', '--standalone', '-m', 'opencode-go/glm-5.3', '--format', 'json']);
   assert.ok(c.args.includes('--archived'));
 });
 
@@ -83,6 +83,8 @@ test('resetFrom: reads "resets in" durations and ISO times', () => {
   assert.equal(resetFrom('Individual quota reached. Resets in ~20h49m.', { now }), '2026-12-18T20:49:00.000Z');
   assert.equal(resetFrom('limit (weekly, resets in 1d 21h)', { now }), '2026-12-19T21:00:00.000Z');
   assert.equal(resetFrom('resets at 2026-12-20T05:00:00Z', { now }), '2026-12-20T05:00:00.000Z');
+  assert.equal(resetFrom("You've hit your usage limit. Visit <link> to purchase more credits or try again at Dec 21st, 2026 6:23 PM.", { now }), new Date(2026, 11, 21, 18, 23).toISOString());
+  assert.equal(resetFrom('try again at Jan 2nd, 2027 12:05 AM', { now }), new Date(2027, 0, 2, 0, 5).toISOString());
   assert.equal(resetFrom('no idea', { now }), null);
 });
 

@@ -203,7 +203,7 @@ export async function runPerson({ personCfg, mcpCfg, answerServer = null, prompt
           : prompt
         : 'Your session stopped before you called finish. Look at the app again (tree or screenshot) and carry on from where things are. Call finish when the Orchestrator says the work is done, or it failed, or you cannot go on.';
     log(`  person agent ${attempt === 0 ? 'started' : `resumed (${attempt})`}: ${cli} / ${personCfg.model}`);
-    const s = await runOnce({ cli, isCodex, args, env: cleanPersonEnv, cwd: isCodex ? personCwd : undefined, input, streamFile, hiddenRedactor, killAtMs: deadlineMs + (personCfg.grace_after_deadline_s ?? 180) * 1000, finishFile, stopCheck });
+    const s = await runOnce({ cli, isCodex, args, wrap: personCfg.wrap ?? null, env: cleanPersonEnv, cwd: isCodex ? personCwd : undefined, input, streamFile, hiddenRedactor, killAtMs: deadlineMs + (personCfg.grace_after_deadline_s ?? 180) * 1000, finishFile, stopCheck });
     if (s.threadId) codexThreadId = s.threadId;
     sessions.push(s);
     if (s.quota || s.result?.subtype === 'error_max_budget_usd' || /usage limit|rate limit|out of (extra )?usage/i.test(s.result?.result ?? '')) break;
@@ -231,9 +231,11 @@ export async function runPerson({ personCfg, mcpCfg, answerServer = null, prompt
   };
 }
 
-async function runOnce({ cli, isCodex = false, args, env, cwd, input, streamFile, hiddenRedactor = null, killAtMs, finishFile, stopCheck }) {
+async function runOnce({ cli, isCodex = false, args, wrap = null, env, cwd, input, streamFile, hiddenRedactor = null, killAtMs, finishFile, stopCheck }) {
   const out = fs.createWriteStream(streamFile, { flags: 'a' });
-  const child = spawn(cli, args, { env, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
+  // wrap: the run's write sandbox for the person agent (runner/lib/run-sandbox.mjs kitAgentWrap).
+  const [cmd, argv] = wrap ? wrap(cli, args) : [cli, args];
+  const child = spawn(cmd, argv, { env, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.end(input);
   let buf = '';
   let result = null;

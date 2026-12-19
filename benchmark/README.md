@@ -71,8 +71,8 @@ chain exhausted, or the app or the person saying so, e.g. "Check your provider c
 The UI driver (`run-ui.mjs`) uses it for every run. Settings are in `config/ui-driver.json` under
 `sandbox` (all optional; see `kit/runner/lib/run-sandbox.mjs`): `enabled` (default on;
 `BENCH_SANDBOX=0` turns it off for one run), `wrap_checks` (the kit's own checks run under the write
-sandbox; default on), `wrap_agents` (the app's coding agents run under it through PATH shims; default
-off, see below), `agent_writable` and `ignore`. The result records `machine_leaks` and
+sandbox; default on), `wrap_agents` and `wrap_kit_agents` (default on; see "Agents under the write
+sandbox" below), `agent_writable` (extra folders the agents may write) and `ignore`. The result records `machine_leaks` and
 `sandbox.run_root`; the import stores the audit as a `machine_leak` check, and the web compare page
 shows runs with setup problems and runs that left files or processes. For the length of a run the
 runner's own TMPDIR and cache variables point into the run root, so everything the kit starts (the
@@ -167,10 +167,46 @@ starts.
   `~/TammaBench/`; only the main root is on `/Volumes/Big`.
 - The person agent, the judges and the app keep the real HOME (their sign-ins live there); their temp
   files and caches move into the run root.
-- The app's coding agents are not write-sandboxed by default (`wrap_agents` off): their sign-ins write
-  to folders that differ per tool, so turning it on needs `agent_writable` for each of them.
+- claude, codex and agy as the app's agents are confined by their own Seatbelt profile only (see
+  "Agents under the write sandbox"); such runs say `agent_write_sandbox: "app-profile-uncapped"`.
 - macOS does not let one process read another's environment, so processes are tied to the run by
   ancestry, start time, process group, cwd and command line, never by an environment tag.
+
+## Agents under the write sandbox
+
+Every AI agent of a run writes only inside the run root and its own sign-in folders (sessions, token
+refresh, logs). Each agent has its own profile, so one cannot write another's sign-in. The sign-in
+folders are derived per CLI (`signinPaths` in `kit/runner/lib/run-sandbox.mjs`):
+`CLAUDE_CONFIG_DIR` (or `~/.claude` and `~/.claude.json` with its lock and temp files), `CODEX_HOME`
+(or `~/.codex`), `~/.local/share/opencode` and `~/.local/state/opencode`, `~/.kimi-code` (but not
+its `bin`, which holds the kimi program), `~/.gemini`. Nothing else outside the run is writable:
+not `~/.config/opencode` (its plugins and commands run in later starts outside the sandbox), and
+not the agent programs themselves. The kit never creates a sign-in folder. Keychain items (Claude
+Code's tokens on macOS) are written by `securityd`, not by the agent, so a token refresh works.
+
+- **The person agent and the judges** (`wrap_kit_agents`): the kit starts each under its own profile
+  (`sandbox/kit-<name>.sb`). The judges' `npm test` runs inside it too. Claude Code's per-command cwd
+  files go to the run (`CLAUDE_CODE_TMPDIR`). The agy judge is not wrapped: it may apply its own
+  Seatbelt profile. The result lists them in `kit_agent_sandbox`.
+- **The app's agents** (`wrap_agents`): PATH shims in `<local root>/agent-sandbox/bin` (internal
+  disk; the app cannot use the external volume) run opencode and kimi under their profiles
+  (`agents-<cli>.sb`). A shim starts the program by the path PATH gave (version managers pick the
+  tool from that name) and logs each start with its arguments (`agent_sandbox.started` and
+  `started_clis` in the result). opencode always gets `--standalone` (unless it was given
+  `--standalone` or `--server`), so it never attaches to a background `opencode serve --service`
+  outside the run.
+- **claude, codex and agy inside the app** are not wrapped. Tamma runs every shell command of a claude
+  agent through its own `sandbox-exec` profile, and codex and agy apply their own. macOS cannot nest
+  two Seatbelt profiles: a process in one cannot apply another (`sandbox_apply: Operation not
+  permitted`, even under `(allow default)`). Their commands are confined by those profiles, which do
+  not yet cap writes to the run root. The app-side fix is `TAMMA_SANDBOX_WRITE_ROOTS`, which adds the
+  run's roots to Tamma's own profile; once it lands, the kit will set it.
+- **`agent_write_sandbox`** in the result says what held the app's agents, from evidence:
+  `run-root` (every agent the app ran started through a shim), `app-profile-uncapped` (it ran
+  claude, codex or agy), `uncapped` (an agent ran outside the shims: an account with its own
+  `binary`, a driver with no known CLI, no shim, or no start in the log), `off` (`wrap_agents` off).
+- The account probe runs the orchestrator's CLI under the same profile and temp folders as in the
+  run, so a profile that breaks a CLI is caught before the app starts.
 
 ## Tests
 

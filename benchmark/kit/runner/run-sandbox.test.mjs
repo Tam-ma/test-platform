@@ -2,7 +2,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
-import { pointRunnerAtRun } from './lib/run-sandbox.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { profileText } from './lib/sandbox/seatbelt.mjs';
+import { agentWriteSandbox, kitAgentWrap, OPENCODE_STANDALONE, pointRunnerAtRun, SELF_SANDBOXED, signinPaths, startedFrom, writeAgentShims } from './lib/run-sandbox.mjs';
+import { createRunRoot } from './lib/sandbox/run-root.mjs';
 
 test('pointRunnerAtRun: the runner and every child it starts use the run root for temp files and caches, then get the old values back', () => {
   const sb = { env: () => ({ HOME: '/real/home', TMPDIR: '/run/tmp', TMP: '/run/tmp', TEMP: '/run/tmp', npm_config_cache: '/run/cache/npm', XDG_CACHE_HOME: '/run/xdg/cache' }) };
@@ -18,4 +23,111 @@ test('pointRunnerAtRun: the runner and every child it starts use the run root fo
   }
   assert.equal(process.env.TMPDIR, before.TMPDIR);
   assert.equal(process.env.npm_config_cache, before.npm);
+});
+
+test('sign-in folders: from the CLI and its own env, nothing else', () => {
+  assert.deepEqual(signinPaths('claude', { CLAUDE_CONFIG_DIR: '/h/.claude-x' }, '/h'), { dirs: ['/h/.claude-x'], patterns: [], protect: [] });
+  const sys = signinPaths('/usr/local/bin/claude', {}, '/h');
+  assert.deepEqual(sys.dirs, ['/h/.claude']);
+  const re = new RegExp(sys.patterns[0]);
+  for (const ok of ['/h/.claude.json', '/h/.claude.json.lock', '/h/.claude.json.tmp.123.456', '/h/.claude.json.backup']) assert.ok(re.test(ok), ok);
+  for (const no of ['/h/.claudeX', '/h/.claude.json.d/x', '/h/x/.claude.json', '/h/.claude.jsonX']) assert.ok(!re.test(no), no);
+  // Not ~/.config/opencode: its plugins and commands run in later starts outside the sandbox.
+  assert.deepEqual(signinPaths('opencode', {}, '/h').dirs, ['/h/.local/share/opencode', '/h/.local/state/opencode']);
+  assert.deepEqual(signinPaths('kimi', {}, '/h'), { dirs: ['/h/.kimi-code'], patterns: [], protect: ['/h/.kimi-code/bin'] });
+  assert.deepEqual(signinPaths('mystery', {}, '/h').dirs, []);
+});
+
+test('agent_write_sandbox: from evidence; uncapped when the app ran claude, codex or agy; off when wrap_agents is off', () => {
+  const on = { enabled: true, wrapAgents: true };
+  const oc = { driver: 'opencode' };
+  const kimi = { driver: 'acpRegistry:kimi-code' };
+  const ev = { wrapped: ['opencode', 'kimi'], started: ['opencode', 'kimi'] };
+  assert.equal(agentWriteSandbox(on, [oc, kimi], ev), 'run-root');
+  assert.equal(agentWriteSandbox(on, [oc, { driver: 'codex' }], ev), 'app-profile-uncapped');
+  assert.equal(agentWriteSandbox({ enabled: true, wrapAgents: false }, [oc], ev), 'off');
+  // Not run-root without evidence: no start logged, no shim, an own binary path, an unknown driver.
+  assert.equal(agentWriteSandbox(on, [oc], { wrapped: ['opencode'], started: [] }), 'uncapped');
+  assert.equal(agentWriteSandbox(on, [oc], { wrapped: [], started: ['opencode'] }), 'uncapped');
+  assert.equal(agentWriteSandbox(on, [{ ...oc, binary: '/opt/opencode' }], ev), 'uncapped');
+  assert.equal(agentWriteSandbox(on, [{ driver: 'acpRegistry:other' }, { driver: 'codex' }], ev), 'uncapped');
+  assert.equal(agentWriteSandbox(on, [{ driver: null }], ev), 'uncapped');
+  for (const c of ['claude', 'codex', 'agy']) assert.ok(SELF_SANDBOXED.has(c));
+  assert.deepEqual(startedFrom(['2026-12-18T00:00:00Z opencode --standalone run x', '2026-12-18T00:00:01Z kimi acp', '2026-12-18T00:00:02Z opencode auth']), ['opencode', 'kimi']);
+});
+
+test('agent shims: only CLIs that do not sandbox their own commands; one profile each; opencode runs standalone', () => {
+  // A quote in the path: every shim line must still work.
+  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "shim-o'b-")));
+  try {
+    const bin = path.join(t, 'bin');
+    const tools = path.join(t, 'tools');
+    fs.mkdirSync(bin);
+    fs.mkdirSync(tools);
+    for (const n of ['claude', 'codex', 'kimi']) fs.writeFileSync(path.join(bin, n), '#!/bin/sh\necho "$@"\n', { mode: 0o755 });
+    // A version-manager style launcher: the tool is picked from the name it was started as.
+    fs.writeFileSync(path.join(tools, 'dispatch'), '#!/bin/sh\necho "$(basename "$0") $*"\n', { mode: 0o755 });
+    fs.symlinkSync(path.join(tools, 'dispatch'), path.join(bin, 'opencode'));
+    const bases = { runsBase: path.join(t, 'runs'), localBase: path.join(t, 'local'), projectsBase: path.join(t, 'projects') };
+    fs.mkdirSync(bases.runsBase, { recursive: true });
+    const rr = createRunRoot({ runId: 'shim', ...bases });
+    const sb = { rr, sandboxed: true };
+    const out = writeAgentShims(sb, { agentWritable: [] }, { PATH: `${bin}:/usr/bin:/bin` });
+    assert.deepEqual(out.wrapped.sort(), ['kimi', 'opencode']);
+    // On the internal disk (the local root), never the main root on the external volume.
+    const home = path.join(rr.local, 'agent-sandbox');
+    const shims = path.join(home, 'bin');
+    assert.ok(out.env.PATH.startsWith(shims + ':'));
+    assert.ok(!fs.existsSync(path.join(shims, 'claude')) && !fs.existsSync(path.join(shims, 'codex')));
+    const shim = fs.readFileSync(path.join(shims, 'opencode'), 'utf8');
+    assert.ok(shim.includes(OPENCODE_STANDALONE.trim()) && shim.includes('/usr/bin/sandbox-exec'));
+    const oc = fs.readFileSync(path.join(home, 'agents-opencode.sb'), 'utf8');
+    const ki = fs.readFileSync(path.join(home, 'agents-kimi.sb'), 'utf8');
+    assert.match(oc, /agent-sandbox/, 'the agents cannot rewrite their shims or profiles');
+    assert.match(oc, /\.local\/share\/opencode/);
+    assert.doesNotMatch(oc, /\.kimi-code|\.config\/opencode/, 'one profile per CLI');
+    assert.match(ki, /\.kimi-code"/);
+    assert.match(ki, /\(deny file-write\*[^]*\.kimi-code\/bin/, 'the kimi program stays read-only');
+    assert.ok(oc.includes(path.join(tools, 'dispatch')) && oc.includes(path.join(bin, 'opencode')), 'the program and its target stay read-only');
+    for (const p of [oc, ki]) assert.doesNotMatch(p, /\.claude/);
+    if (process.platform === 'darwin') {
+      const run = (args) => spawnSync(path.join(shims, 'opencode'), args, { encoding: 'utf8' });
+      // Started under its PATH name (not the resolved target), with --standalone first.
+      assert.equal(run(['run', '-m', 'm', 'hi there']).stdout.trim(), 'opencode --standalone run -m m hi there');
+      assert.equal(run(['--print-logs', 'run', 'x']).stdout.trim(), 'opencode --standalone --print-logs run x');
+      assert.equal(run(['run', '--server', 'http://h', 'x']).stdout.trim(), 'opencode run --server http://h x');
+      assert.equal(run(['run', '--standalone', 'x']).stdout.trim(), 'opencode run --standalone x');
+      const log = fs.readFileSync(out.log, 'utf8').trim().split('\n');
+      assert.equal(log.length, 4);
+      assert.match(log[0], /^\S+Z opencode --standalone run -m m hi there$/);
+      assert.equal(spawnSync(path.join(shims, 'kimi'), ['acp'], { encoding: 'utf8' }).stdout.trim(), 'acp');
+      assert.deepEqual(startedFrom(fs.readFileSync(out.log, 'utf8').split('\n').filter(Boolean)), ['opencode', 'kimi']);
+    }
+  } finally { fs.rmSync(t, { recursive: true, force: true }); }
+});
+
+test('kit agents: one profile each, with only its own sign-in folder', () => {
+  const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'kitw-')));
+  try {
+    const bases = { runsBase: path.join(t, 'runs'), localBase: path.join(t, 'local'), projectsBase: path.join(t, 'projects') };
+    fs.mkdirSync(bases.runsBase, { recursive: true });
+    const rr = createRunRoot({ runId: 'kitw', ...bases });
+    const sb = { rr, sandboxed: true };
+    const settings = { wrapKitAgents: true, agentWritable: [] };
+    const person = kitAgentWrap(sb, settings, 'person', { env: { CLAUDE_CONFIG_DIR: path.join(t, 'signin-a') } });
+    const judge = kitAgentWrap(sb, settings, 'fable', { env: { CLAUDE_CONFIG_DIR: path.join(t, 'signin-b') } });
+    const [, pa] = person('claude', ['-p', 'x']);
+    const [, ja] = judge('claude', []);
+    assert.notEqual(pa[1], ja[1]);
+    const pp = fs.readFileSync(pa[1], 'utf8');
+    assert.match(pp, /signin-a/);
+    assert.doesNotMatch(pp, /signin-b/);
+    assert.ok(!fs.existsSync(path.join(t, 'signin-a')), 'a sign-in folder is never created by the kit');
+    assert.equal(kitAgentWrap(sb, { ...settings, wrapKitAgents: false }, 'person'), null);
+  } finally { fs.rmSync(t, { recursive: true, force: true }); }
+});
+
+test('writable patterns: kept as written; a double quote is refused', () => {
+  assert.match(profileText({ writablePatterns: ['^/h/\\.claude\\.json(\\.[^/]*)?$'] }), /\(regex #"\^\/h\/\\\.claude\\\.json\(\\\.\[\^\/\]\*\)\?\$"\)/);
+  assert.throws(() => profileText({ writablePatterns: ['^/h/a"b'] }), /double quote/);
 });

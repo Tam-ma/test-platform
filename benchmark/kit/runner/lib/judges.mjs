@@ -228,7 +228,8 @@ export function judgeRun({ task, projectDir, baseline, judges, workDir, enabled,
       // Its own clean environment: the default account folder of its tool unless the roles file says otherwise.
       const env = cleanEnv(os.tmpdir(), judge.env || {});
       delete env.TAMMA_HOME;
-      const r = run(spec.cmd, spec.args, { cwd, env, exactEnv: true, input: spec.input, timeoutMs: (task.limits?.judge_timeout_minutes ? task.limits.judge_timeout_minutes * 60000 : null) ?? judge.timeout_ms ?? 20 * 60000 });
+      const [cmd, argv] = judge.wrap ? judge.wrap(spec.cmd, spec.args) : [spec.cmd, spec.args];
+      const r = run(cmd, argv, { cwd, env, exactEnv: true, input: spec.input, timeoutMs: (task.limits?.judge_timeout_minutes ? task.limits.judge_timeout_minutes * 60000 : null) ?? judge.timeout_ms ?? 20 * 60000 });
       fs.writeFileSync(path.join(workDir, `judge-${judge.name}.stdout.txt`), r.stdout);
       if (r.stderr) fs.writeFileSync(path.join(workDir, `judge-${judge.name}.stderr.txt`), r.stderr);
       const verdict = r.ok ? parseVerdict(r.stdout) : null;
@@ -307,7 +308,9 @@ export async function judgeRunAsync({
       const env = cleanEnv(os.tmpdir(), judge.env || {});
       delete env.TAMMA_HOME;
       log(`  post-run: judge ${judge.name} (${judge.cli}/${judge.model}, cap ${Math.round(timeoutMs / 1000)}s)...`);
-      const r = await runAsync(spec.cmd, spec.args, { cwd, env, exactEnv: true, input: spec.input, timeoutMs });
+      // judge.wrap: the run's write sandbox (runner/lib/run-sandbox.mjs kitAgentWrap).
+      const [cmd, argv] = judge.wrap ? judge.wrap(spec.cmd, spec.args) : [spec.cmd, spec.args];
+      const r = await runAsync(cmd, argv, { cwd, env, exactEnv: true, input: spec.input, timeoutMs });
       fs.writeFileSync(path.join(workDir, `judge-${judge.name}.stdout.txt`), r.stdout);
       if (r.stderr) fs.writeFileSync(path.join(workDir, `judge-${judge.name}.stderr.txt`), r.stderr);
       if (r.timedOut) {
