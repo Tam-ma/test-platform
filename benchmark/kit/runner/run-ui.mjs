@@ -17,6 +17,7 @@
 // which the runner puts on the main display after each launch. Results go to
 // <BENCH_ROOT>/results-ui/ (never mixed with the daemon driver's results):
 //   <run>.json  <run>.timeline.json  <run>.mov
+import { appVersionCheck } from './lib/app-version.mjs';
 import './lib/scrub-startup.mjs';
 import { stopStrays } from './lib/strays.mjs';
 import fs from 'node:fs';
@@ -164,11 +165,13 @@ app.cli_version = cliVersion(app.cli);
     process.exit(2);
   }
 }
-const WANT_VERSION = String(args['app-version'] ?? process.env.BENCH_APP_VERSION ?? setups.app_version ?? '0.1.22');
-if (app.version !== WANT_VERSION || app.cli_version !== WANT_VERSION) {
-  console.error(`The kit is set up for Tamma Desktop ${WANT_VERSION}; the app at ${app.path} is ${app.version} and its \`tamma --version\` says ${app.cli_version ?? '(no tamma tool)'}. Run: sh runner/get-app.sh v${WANT_VERSION}`);
+const versionCheck = appVersionCheck(app, { pin: args['app-version'] ?? process.env.BENCH_APP_VERSION ?? null, writtenFor: setups.app_version ?? null });
+if (!versionCheck.ok) {
+  console.error(versionCheck.error);
   process.exit(2);
 }
+if (versionCheck.note) console.log(`note: ${versionCheck.note}`);
+const WANT_VERSION = versionCheck.want;
 // Jev setups: the thresholds file may only name points this app version accepts.
 if (setup.jev) {
   const t = loadThresholds({ dry: false });
@@ -414,7 +417,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     starter_sha256: pulled.starter_sha256,
     task: { id: task.id, slug: task.slug, version: pulled.version, starter_sha256: pulled.starter_sha256, kind: task.kind, project: task.project, title: task.title, request: task.request },
     run_index: n,
-    app: { version: app.version, cli_version: app.cli_version, build: app.build, path: app.path, release_path: app.release_path, bundle_id: app.bundle_id, tammad_sha256: app.tammad_sha256, cli_sha256: app.cli_sha256, driven_through: KIND === 'ax' ? 'the Tamma Desktop window, by a person agent through Accessibility actions on the Tamma process only (AX tool server; no XCUITest, no Automation Mode)' : 'the Tamma Desktop window, by a person agent with real mouse and keyboard events (XCUITest)', tool_server: KIND },
+    app: { version: app.version, cli_version: app.cli_version, version_from: versionCheck.from, kit_written_for: setups.app_version ?? null, build: app.build, path: app.path, release_path: app.release_path, bundle_id: app.bundle_id, tammad_sha256: app.tammad_sha256, cli_sha256: app.cli_sha256, driven_through: KIND === 'ax' ? 'the Tamma Desktop window, by a person agent through Accessibility actions on the Tamma process only (AX tool server; no XCUITest, no Automation Mode)' : 'the Tamma Desktop window, by a person agent with real mouse and keyboard events (XCUITest)', tool_server: KIND },
     policy: { file: path.basename(args.policy || 'config/policy.json'), preset_project_commands: policy.preset_project_commands.enabled, run_timeout_minutes: policy.limits.run_timeout_minutes, on_time_minutes: limits.on_time_minutes, limits_from: limits.source },
     started_at: nowIso(),
     ended_at: null,

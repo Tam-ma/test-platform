@@ -427,9 +427,15 @@ interface only from its own bundle and has no automation switch. Tamma Desktop a
 running copy per computer, so a second copy cannot run while the person's own is open. The
 daemon has neither limit.
 
-The build is `v0.1.22`, downloaded from the release (app and `tamma` command-line tool) and
-checked against its checksums. `tamma --version` must say the same version. The copy in `/Applications` is never used or touched. Get a newer
-release with `sh runner/get-app.sh <tag>`; the runner uses the newest one under `app/`.
+The build is downloaded from a release (app and `tamma` command-line tool) and checked against
+its checksums. The copy in `/Applications` is never used or touched. Get a newer release with
+`sh runner/get-app.sh <tag>`; the runner uses the newest one under `app/` (or `BENCH_APP`).
+
+A run takes its version from the app it runs: the bundle's version and `tamma --version` must be
+the same release, and the result records it (`app.version`, `app.version_from: "app"`). The
+version the kit was written for (`config/setups.json` `app_version`) is only recorded
+(`app.kit_written_for`) and logged when it differs, so a stale pin needs no flag. To require one
+version, pass `--app-version <x.y.z>` or set `BENCH_APP_VERSION`: the run then stops on any other.
 
 ## What has been checked, and what has not
 
