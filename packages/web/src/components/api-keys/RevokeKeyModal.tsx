@@ -48,7 +48,7 @@ export const RevokeKeyModal: React.FC<RevokeKeyModalProps> = ({
           </div>
           <div className="text-sm mt-3">
             <div className="font-medium text-gray-700 mb-1">Key Prefix</div>
-            <code className="text-xs bg-white px-2 py-1 rounded border border-gray-300">
+            <code className="text-xs bg-white px-2 py-1 rounded-sm border border-gray-300">
               {apiKey.keyPrefix}...
             </code>
           </div>

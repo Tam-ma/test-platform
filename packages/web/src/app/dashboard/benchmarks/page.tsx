@@ -47,9 +47,9 @@ export default function Benchmarks() {
     <h1 className="text-3xl font-bold">Agent benchmark comparison</h1>
     <form onSubmit={compare} className="grid gap-3 sm:grid-cols-3">
       {Object.entries({ key: 'Benchmark read key', batch: 'Batch ID', agent: 'Agent', setup: 'Setup', model: 'Model', task: 'Task', agentVersion: 'Agent version' }).map(([field, label]) =>
-        <label key={field}>{label}<input className="block w-full rounded border p-2" name={field}
+        <label key={field}>{label}<input className="block w-full rounded-sm border p-2" name={field}
           required={field === 'key' || field === 'batch'} autoComplete="off" type={field === 'key' ? 'password' : 'text'} /></label>)}
-      <button disabled={loading} className="rounded bg-blue-700 p-2 text-white">{loading ? 'Loading…' : 'Compare runs'}</button>
+      <button disabled={loading} className="rounded-sm bg-blue-700 p-2 text-white">{loading ? 'Loading…' : 'Compare runs'}</button>
     </form>
     <p role="status">{message}</p>
     {rows.length > 0 && <div className="overflow-x-auto"><table>

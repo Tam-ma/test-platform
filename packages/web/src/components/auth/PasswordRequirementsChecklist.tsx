@@ -30,7 +30,7 @@ export function PasswordRequirementsChecklist({
               'text-gray-500': !requirement.met,
             })}
           >
-            <span className="flex-shrink-0">
+            <span className="shrink-0">
               {requirement.met ? (
                 <Check className="h-4 w-4" aria-label="Requirement met" />
               ) : (
