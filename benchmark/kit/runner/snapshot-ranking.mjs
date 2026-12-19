@@ -26,15 +26,22 @@ if (!fs.existsSync(stateFile)) {
 const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
 const instances = Object.values(state.registry?.instances || {});
 const home = os.homedir();
-// A sign-in folder named by a BENCH_*HOME* variable in local.env is written as `${NAME}`: the
-// tracked config never holds a personal path.
-const homeVars = Object.entries(process.env).filter(([k, v]) => /^BENCH_\w*HOME\w*$/.test(k) && v).map(([k, v]) => [k, v.replace(/^~(?=\/)/, home)]);
-const tilde = (p) => {
-  if (typeof p !== 'string') return p;
-  const named = homeVars.find(([, v]) => path.resolve(v) === path.resolve(p));
-  if (named) return `\${${named[0]}}`;
-  return p.startsWith(home) ? `~${p.slice(home.length)}` : p;
+const tilde = (p) => (typeof p === 'string' && p.startsWith(home) ? `~${p.slice(home.length)}` : p);
+// The output is tracked in a public repository: no personal path and no personal account name.
+// An account's own sign-in folder is written as the BENCH_<TOOL>_HOME_<n> variable (local.env,
+// exported) that names it; account ids must be neutral labels (--rename old=new,... maps the
+// app's names). Anything else stops the snapshot before it writes.
+const homeVars = Object.entries(process.env).filter(([k, v]) => /^BENCH_[A-Z]+_HOME_\w+$/.test(k) && v).map(([k, v]) => [k, path.resolve(v.replace(/^~(?=\/)/, home))]);
+const problems = [];
+const homeVar = (p, account) => {
+  const named = homeVars.filter(([, v]) => v === path.resolve(String(p).replace(/^~(?=\/)/, home)));
+  if (named.length === 1) return `\${${named[0][0]}}`;
+  problems.push(named.length ? `account "${account}": its sign-in folder is named by ${named.map(([k]) => k).join(' and ')}; keep one` : `account "${account}": its sign-in folder is not named by an exported BENCH_<TOOL>_HOME_<n> variable (set it in local.env and source it with set -a)`);
+  return null;
 };
+const rename = Object.fromEntries(String(args.rename || '').split(',').map((s) => s.trim()).filter(Boolean).map((s) => s.split('=').map((x) => x.trim())));
+const label = (id) => rename[id] ?? id;
+const NEUTRAL = /^(claude|codex|antigravity|opencode|kimi-code|gemini|agy)(-\d+)?$/;
 
 const accounts = [];
 const skipped = [];
@@ -53,9 +60,9 @@ for (const a of instances) {
     continue;
   }
   accounts.push({
-    account: a.instance_id,
+    account: label(a.instance_id),
     driver: a.driver,
-    account_home: typeof a.account_home === 'object' && a.account_home?.custom ? { custom: tilde(a.account_home.custom) } : a.account_home || 'system',
+    account_home: typeof a.account_home === 'object' && a.account_home?.custom ? { custom: homeVar(a.account_home.custom, a.instance_id) } : a.account_home || 'system',
     enabled: a.enabled !== false,
     billing: a.billing || 'subscription',
     models: [...(a.models || []), ...(a.custom_models || [])],
@@ -63,9 +70,14 @@ for (const a of instances) {
   });
 }
 accounts.sort((x, y) => x.account.localeCompare(y.account));
+for (const a of accounts) if (!NEUTRAL.test(a.account)) problems.push(`account "${a.account}": not a neutral label (claude-2, codex, ...); pass --rename "${a.account}=<label>"`);
+if (problems.length) {
+  console.error(`snapshot not written (${out}):\n  ${problems.join('\n  ')}`);
+  process.exit(2);
+}
 
 const chains = Object.values(state.chains?.chains || {})
-  .map((c) => ({ id: c.id, scope: c.scope || {}, entries: (c.entries || []).map((e) => ({ instance_id: e.instance_id, model: e.model, ...(e.tier ? { tier: e.tier } : {}), ...(e.allow_roles?.length ? { allow_roles: e.allow_roles } : {}), ...(e.deny_roles?.length ? { deny_roles: e.deny_roles } : {}) })), policy: c.policy || undefined }))
+  .map((c) => ({ id: c.id, scope: c.scope || {}, entries: (c.entries || []).map((e) => ({ instance_id: label(e.instance_id), model: e.model, ...(e.tier ? { tier: e.tier } : {}), ...(e.allow_roles?.length ? { allow_roles: e.allow_roles } : {}), ...(e.deny_roles?.length ? { deny_roles: e.deny_roles } : {}) })), policy: c.policy || undefined }))
   .sort((x, y) => x.id.localeCompare(y.id));
 const tiers = state.chains?.tiers || {};
 
@@ -78,7 +90,7 @@ const ranking = {
   saved_orders: chains.length,
   note: chains.length === 0 ? 'No per-role order has been saved in Settings ("Models for each task"). The app then uses its automatic order: every signed-in account, sorted by account id, each with its own default model.' : `${chains.length} saved order(s).`,
   ...body,
-  not_copied: skipped,
+  not_copied: skipped.map((x, i) => ({ ...x, account: NEUTRAL.test(label(x.account)) ? label(x.account) : `not-copied-${i + 1}` })),
 };
 writeJson(out, ranking);
 console.log(`ranking ${ranking.ranking_id}: ${accounts.length} account(s) [${accounts.map((a) => a.account).join(', ')}], ${chains.length} saved order(s) -> ${out}`);

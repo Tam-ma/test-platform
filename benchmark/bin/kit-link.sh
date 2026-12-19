@@ -21,7 +21,11 @@ if [ "$SRC" = "${KIT:A}" ]; then
 fi
 for rel in config/roles.json config/ranking.json config/ui-driver.json config/setups.json; do
   dst="$KIT/$rel"
-  if [ -L "$dst" ]; then rm "$dst" && git -C "$KIT" checkout -- "$rel" && echo "restored tracked $rel (was a link)"; fi
+  if [ -L "$dst" ]; then
+    rm "$dst"
+    git -C "$KIT" checkout -- "$rel" || { echo "kit-link: could not restore the tracked $rel" >&2; exit 1; }
+    echo "restored tracked $rel (was a link)"
+  fi
 done
 for rel in tasks state data runner/ambiguity-scoring.test.mjs runner/check-live-judgment.mjs; do
   if [ ! -e "$SRC/$rel" ]; then echo "kit-link: missing $rel (skipped)"; continue; fi

@@ -18,7 +18,10 @@ is in it, so a config change is reviewed like code. It names no sign-in folder o
 have neutral labels (`claude-2`, `claude-3`), and each sign-in folder is a `${BENCH_...}` variable
 that `kit/local.env` sets (`BENCH_KIT_CLAUDE_HOME` for the person agent and the claude judges,
 `BENCH_CLAUDE_HOME_2` and `_3` for the app's extra Claude accounts). An unset variable stops the
-run. `runner/snapshot-ranking.mjs` writes such a folder back as its variable.
+run (a dry run needs none). `local.env` must export them; the go-ui scripts do. Taking a new
+snapshot (`runner/snapshot-ranking.mjs`) writes each account's folder back as the one exported
+`BENCH_<TOOL>_HOME_<n>` variable that names it, and stops before writing if a folder has no such
+variable or an account id is not a neutral label (`--rename "<app name>=claude-4"`).
 
 These parts of the kit never go in the repository, and `kit/.gitignore` keeps them out:
 

@@ -13,6 +13,8 @@ export BENCH_ROOT=${BENCH_ROOT:?set BENCH_ROOT in $KIT/local.env}
 export BENCH_APP=${BENCH_APP:-$BENCH_ROOT/app/local/TammaDesktop.app}
 export BENCH_CLI=${BENCH_CLI:-$BENCH_ROOT/app/local/cli/tamma}
 export BENCH_KEYS_FILE=${BENCH_KEYS_FILE:?set BENCH_KEYS_FILE in $KIT/local.env}
+# Sign-in folders the tracked config names as ${...} (config/*.json): the runner reads them from its env.
+export BENCH_KIT_CLAUDE_HOME BENCH_CLAUDE_HOME_2 BENCH_CLAUDE_HOME_3 2>/dev/null
 for need in config/setups.json config/roles.json config/ranking.json config/ui-driver.json tasks; do
   [ -e "$KIT/$need" ] || { echo "missing $KIT/$need: run benchmark/bin/kit-link.sh" >&2; exit 2; }
 done
