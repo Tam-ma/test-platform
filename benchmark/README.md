@@ -79,8 +79,8 @@ chain exhausted, or the app or the person saying so, e.g. "Check your provider c
 The UI driver (`run-ui.mjs`) uses it for every run. Settings are in `config/ui-driver.json` under
 `sandbox` (all optional; see `kit/runner/lib/run-sandbox.mjs`): `enabled` (default on;
 `BENCH_SANDBOX=0` turns it off for one run), `wrap_checks` (the kit's own checks run under the write
-sandbox; default on), `wrap_agents` and `wrap_kit_agents` (default on; see "Agents under the write
-sandbox" below), `agent_writable` (extra folders the agents may write) and `ignore`. The result records `machine_leaks` and
+sandbox; default on), `wrap_agents`, `wrap_kit_agents` and `app_write_roots` (default on; see "Agents
+under the write sandbox" below), `agent_writable` (extra folders the agents may write) and `ignore`. The result records `machine_leaks` and
 `sandbox.run_root`; the import stores the audit as a `machine_leak` check, and the web compare page
 shows runs with setup problems and runs that left files or processes. For the length of a run the
 runner's own TMPDIR and cache variables point into the run root, so everything the kit starts (the
@@ -175,8 +175,9 @@ starts.
   `~/TammaBench/`; only the main root is on `/Volumes/Big`.
 - The person agent, the judges and the app keep the real HOME (their sign-ins live there); their temp
   files and caches move into the run root.
-- claude, codex and agy as the app's agents are confined by their own Seatbelt profile only (see
-  "Agents under the write sandbox"); such runs say `agent_write_sandbox: "app-profile-uncapped"`.
+- codex and agy as the app's agents are confined by their own Seatbelt profile only, and Claude Code's
+  own file edits by Tamma's permission rules, not the OS sandbox (see "Agents under the write
+  sandbox"). The result lists these in `agent_write_sandbox_gaps`.
 - macOS does not let one process read another's environment, so processes are tied to the run by
   ancestry, start time, process group, cwd and command line, never by an environment tag.
 
@@ -206,13 +207,31 @@ Code's tokens on macOS) are written by `securityd`, not by the agent, so a token
 - **claude, codex and agy inside the app** are not wrapped. Tamma runs every shell command of a claude
   agent through its own `sandbox-exec` profile, and codex and agy apply their own. macOS cannot nest
   two Seatbelt profiles: a process in one cannot apply another (`sandbox_apply: Operation not
-  permitted`, even under `(allow default)`). Their commands are confined by those profiles, which do
-  not yet cap writes to the run root. The app-side fix is `TAMMA_SANDBOX_WRITE_ROOTS`, which adds the
-  run's roots to Tamma's own profile; once it lands, the kit will set it.
+  permitted`, even under `(allow default)`).
+- **The app's own write cap** (`app_write_roots`): the kit starts the app with
+  `TAMMA_SANDBOX_WRITE_ROOTS` set to the run's worktrees folder (`<app home>/worktrees`) and its
+  project folder, both made first (Tamma Desktop with tamma-desktop#895; an older app ignores it). With
+  it, Claude's shell commands and Codex's writable roots stay inside those folders. The roots leave
+  out the main root (the app cannot reach `/Volumes`, and a missing root makes the app refuse the run),
+  the run's local root (it holds the app home, which the app refuses as too broad) and the sign-in
+  folders (the CLIs write their sign-ins themselves, outside this sandbox; a root there would only
+  let their commands write them). The result records `app_write_roots`.
+- **The write probe**: while the first Claude turn runs, the kit reads the turn's launcher config
+  (`<app home>/sandbox/launchers/<id>.json`) and runs the app's own `tammad tamma-sandbox-exec` with the
+  same policy but its own marker files, so the app's proof that Claude's commands went through the
+  sandbox is never touched. It writes once to the turn's scratch folder (the control: always
+  writable), once to the home folder and once to `/tmp` (both must be blocked), and once to the write
+  root outside the run folder (written only when the app applied the roots), then removes what it
+  wrote. The result records `write_sandbox_probe`. An app without the roots still holds commands to
+  the run folder: Tamma's default policy writes only the turn's worktree and scratch folder.
 - **`agent_write_sandbox`** in the result says what held the app's agents, from evidence:
-  `run-root` (every agent the app ran started through a shim), `app-profile-uncapped` (it ran
-  claude, codex or agy), `uncapped` (an agent ran outside the shims: an account with its own
-  `binary`, a driver with no known CLI, no shim, or no start in the log), `off` (`wrap_agents` off).
+  `run-root` (every agent the app ran started through a shim, or is claude with the probe showing
+  its commands held inside the run), `app-profile-uncapped` (it ran codex or agy, or claude without
+  that probe), `uncapped` (an agent ran outside the shims: an account with its own `binary`, a driver
+  with no known CLI, no shim, or no start in the log; or the probe wrote outside the run), `off`
+  (`wrap_agents` off). `agent_write_sandbox_gaps` lists what stays open: Claude Code's own file edits
+  (gated by Tamma's permission rules, not the OS sandbox), codex (its sandbox also lets commands write
+  `/tmp`) and agy (no write cap in the app).
 - The account probe runs the orchestrator's CLI under the same profile and temp folders as in the
   run, so a profile that breaks a CLI is caught before the app starts.
 

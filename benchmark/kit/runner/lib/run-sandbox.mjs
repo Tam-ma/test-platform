@@ -12,8 +12,12 @@
 //                         agent_write_sandbox "app-profile-uncapped".
 //   wrap_kit_agents true  the person agent and the judges run under the write sandbox, with their
 //                         sign-in folders writable
+//   app_write_roots true  the app caps its own command sandboxes (Claude's shell commands, Codex's
+//                         writable roots) to the run: TAMMA_SANDBOX_WRITE_ROOTS (Tamma Desktop
+//                         with tamma-desktop#895; an older app ignores it)
 //   agent_writable []     folders the agents may write besides the run roots (their sign-ins)
 //   ignore        []      audit entries never counted, as "<label>/<glob>" (e.g. "home/Library/Caches/<bundle id>")
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,6 +33,7 @@ export const sandboxSettings = (ui) => {
     wrapChecks: s.wrap_checks !== false,
     wrapAgents: s.wrap_agents !== false,
     wrapKitAgents: s.wrap_kit_agents !== false,
+    appWriteRoots: s.app_write_roots !== false,
     agentWritable: (s.agent_writable ?? []).map(expandHome),
     ignore: s.ignore ?? [],
   };
@@ -172,25 +177,154 @@ export function appCliWrap(sb, settings, cli) {
 export const OPENCODE_STANDALONE = '_sa=1; for _a in "$@"; do case "$_a" in --standalone|--server|--server=*) _sa=0;; esac; done; [ "$_sa" = 1 ] && set -- --standalone "$@"\n';
 
 /**
+ * TAMMA_SANDBOX_WRITE_ROOTS for the app: the only folders its command sandboxes may write (besides
+ * each turn's scratch folder). The agents work in worktrees inside the app's data folder, and the
+ * project lives in the run's projects folder; both are inside the run. Not the main root on the
+ * external volume (the app cannot reach it, and an unreachable root makes the app refuse the run)
+ * and not a sign-in folder (the CLIs write their sign-ins themselves, outside this sandbox; a root
+ * there would only let their commands write it). The folders are made here: a missing root is
+ * refused. `appHome` is the app's data folder (TAMMA_HOME).
+ */
+export function appWriteRoots(sb, appHome) {
+  const roots = [path.join(appHome, 'worktrees'), sb.rr.projects];
+  for (const r of roots) fs.mkdirSync(r, { recursive: true });
+  return roots;
+}
+
+/**
+ * Try the app's own command sandbox while a turn runs. For each Claude turn Tamma writes a launcher
+ * config to <TAMMA_HOME>/sandbox/launchers/<id>.json (the turn's run folder, scratch folder, write
+ * roots, and the program that confines each shell command) and removes it when the turn ends. The
+ * probe copies that config with its own failure marker, seen marker and process-group folder (so
+ * the app's own markers, which prove to the app that Claude's commands went through the sandbox,
+ * are never touched), and runs the same program with the same policy: one write outside the run in
+ * the home folder, one in /tmp, and one in the first write root outside the run folder (written
+ * only when the app applied TAMMA_SANDBOX_WRITE_ROOTS), after a control write to the turn's scratch
+ * folder (always writable: if it is not written, the probe proves nothing). Whatever got written is
+ * removed. `work` is
+ * a folder of the kit's own for the copy and the markers.
+ * Returns { usable, app_write_roots, run_folder, writes: { outside_home, outside_tmp, inside_root } }
+ * with each write "blocked" or "written".
+ */
+export function probeLauncher(configFile, { roots = [], runId = 'run', home = os.homedir(), tmp = '/private/tmp', work }) {
+  const id = String(runId).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 40);
+  const out = { at: new Date().toISOString(), usable: false, app_write_roots: null, run_folder: null, writes: {} };
+  let cfg;
+  try { cfg = JSON.parse(fs.readFileSync(configFile, 'utf8')); } catch (e) { out.error = 'launcher config unreadable'; return out; }
+  out.app_write_roots = Array.isArray(cfg.write_roots) ? cfg.write_roots : null;
+  out.run_folder = cfg.run_root ?? null;
+  if (!cfg.probe || !path.isAbsolute(cfg.probe) || !cfg.run_root || !fs.existsSync(cfg.run_root)) { out.error = 'launcher config without a program or run folder'; return out; }
+  fs.mkdirSync(work, { recursive: true, mode: 0o700 });
+  const dir = fs.mkdtempSync(path.join(work, 'probe-'));
+  try {
+    const marker = (name) => {
+      const f = path.join(dir, name);
+      fs.writeFileSync(f, '', { mode: 0o600 });
+      fs.chmodSync(f, 0o600);
+      const st = fs.statSync(f, { bigint: true });
+      return { f, id: `{"dev":${st.dev},"ino":${st.ino}}` };
+    };
+    const failed = marker('failed');
+    const seen = marker('seen');
+    const pgids = path.join(dir, 'pgids');
+    fs.mkdirSync(pgids, { mode: 0o700 });
+    // The ids are u64s: written as text so no precision is lost on the way.
+    const copy = { ...cfg, failure_marker: failed.f, failure_marker_id: '@FAILED@', seen_marker: seen.f, seen_marker_id: '@SEEN@', seen_nonce: `bench-probe-${id}`, pgids_dir: pgids };
+    const cfgFile = path.join(dir, 'config.json');
+    fs.writeFileSync(cfgFile, JSON.stringify(copy).replace('"@FAILED@"', failed.id).replace('"@SEEN@"', seen.id), { mode: 0o600 });
+    const { dev, ino } = fs.statSync(failed.f, { bigint: true });
+    const run = (command) => spawnSync(cfg.probe, ['tamma-sandbox-exec', '--config', cfgFile, '--failure-marker', failed.f, '--failure-marker-dev', String(dev), '--failure-marker-ino', String(ino), '--', command], { cwd: cfg.run_root, env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: home, SHELL: '/bin/sh' }, encoding: 'utf8', timeout: 30000 });
+    const ok = run('true');
+    out.usable = ok.status === 0 && fs.readFileSync(seen.f, 'utf8') === `bench-probe-${id}`;
+    if (!out.usable) { out.error = `the sandbox did not run a command (exit ${ok.status ?? ok.signal}${fs.readFileSync(failed.f, 'utf8') ? `, ${fs.readFileSync(failed.f, 'utf8').slice(0, 80)}` : ''})`; return out; }
+    // The control: the turn's scratch folder is always writable. Not written means the probe proves nothing.
+    if (cfg.scratch && fs.existsSync(cfg.scratch)) {
+      const c = path.join(cfg.scratch, `.tamma-bench-write-probe-${id}`);
+      run(`: > ${shellQuote(c)}`);
+      out.writes.control_scratch = fs.existsSync(c) ? 'written' : 'blocked';
+      fs.rmSync(c, { force: true });
+    }
+    if (out.writes.control_scratch !== 'written') { out.usable = false; out.error = 'the sandbox did not let a command write its own scratch folder'; return out; }
+    const targets = { outside_home: path.join(home, `.tamma-bench-write-probe-${id}`), outside_tmp: path.join(tmp, `tamma-bench-write-probe-${id}`), ...(roots[0] ? { inside_root: path.join(roots[0], `.tamma-bench-write-probe-${id}`) } : {}) };
+    for (const [k, t] of Object.entries(targets)) {
+      fs.rmSync(t, { force: true });
+      run(`: > ${shellQuote(t)}`);
+      out.writes[k] = fs.existsSync(t) ? 'written' : 'blocked';
+      fs.rmSync(t, { force: true });
+    }
+    return out;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Watch for the first Claude turn's launcher config and probe it once. stop() returns what was found. */
+export function startLauncherProbe({ appHome, roots, runId, work, log = () => {}, everyMs = 2000 }) {
+  const dir = path.join(appHome, 'sandbox', 'launchers');
+  let found = null;
+  const tick = () => {
+    if (found) return;
+    let cfgs;
+    try { cfgs = fs.readdirSync(dir).filter((n) => n.endsWith('.json')); } catch { return; }
+    if (!cfgs.length) return;
+    try { found = probeLauncher(path.join(dir, cfgs[0]), { roots, runId, work }); } catch (e) { found = { usable: false, error: mask(String(e?.message ?? e)).slice(0, 200), writes: {} }; }
+    log(`  write sandbox probe (the app's command sandbox): ${found.usable ? Object.entries(found.writes).map(([k, v]) => `${k} ${v}`).join(', ') : found.error}; app write roots ${found.app_write_roots ? 'set' : 'not set'}`);
+  };
+  const timer = setInterval(tick, everyMs);
+  timer.unref?.();
+  return { stop({ last = true } = {}) { clearInterval(timer); if (last) tick(); return found; } };
+}
+
+/**
+ * Whether the launcher probe shows Claude's commands held to the run: usable, both outside writes
+ * blocked, and every folder the policy lets them write (its write roots, else its run folder) inside
+ * one of the run's folders `inside`.
+ */
+export function claudeCapped(probe, inside = []) {
+  if (!probe?.usable || probe.writes?.outside_home !== 'blocked' || probe.writes?.outside_tmp !== 'blocked') return false;
+  const writable = probe.app_write_roots?.length ? probe.app_write_roots : probe.run_folder ? [probe.run_folder] : [];
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+  const homes = inside.map(real);
+  return writable.length > 0 && writable.every((w) => homes.some((h) => real(w) === h || real(w).startsWith(h + path.sep)));
+}
+
+/**
  * agent_write_sandbox for the result, from evidence. `used` are the ranking accounts the app ran
  * ({ driver, binary }), `wrapped` the CLIs that got a shim, `started` the CLIs whose start the shim
- * logged.
+ * logged, `probe` the launcher probe (probeLauncher) and `inside` the run's folders.
  *   "off"                   wrap_agents is off
- *   "uncapped"              an agent ran outside the shims: a driver with no known CLI, an account
- *                           with its own binary path, no shim for its CLI, or no start in the log
- *   "app-profile-uncapped"  a SELF_SANDBOXED CLI ran (confined by its own profile, which does not
- *                           cap writes to the run root yet)
- *   "run-root"              every agent ran through a shim
+ *   "uncapped"              an agent ran outside the shims (a driver with no known CLI, an account
+ *                           with its own binary path, no shim for its CLI, or no start in the log),
+ *                           or the probe wrote outside the run through the app's own launcher
+ *   "app-profile-uncapped"  a SELF_SANDBOXED CLI ran whose own sandbox is not shown to hold it to
+ *                           the run: agy (no write cap), codex (its sandbox also allows /tmp), or
+ *                           claude without a probe that shows it held
+ *   "run-root"              every agent ran through a shim, or is claude with the probe showing it
+ *                           held to the run
+ * Returns { value, gaps }.
  */
-export function agentWriteSandbox(settings, used, { wrapped = [], started = [] } = {}) {
-  if (!settings.enabled || !settings.wrapAgents) return 'off';
+export function agentWriteSandbox(settings, used, { wrapped = [], started = [], probe = null, inside = [] } = {}) {
+  if (!settings.enabled || !settings.wrapAgents) return { value: 'off', gaps: [] };
+  const gaps = [];
+  if (probe?.writes && Object.entries(probe.writes).some(([k, v]) => k.startsWith('outside') && v === 'written')) {
+    return { value: 'uncapped', gaps: ["a write outside the run went through the app's own command sandbox"] };
+  }
   let ownProfile = false;
   for (const u of used) {
     const cli = DRIVER_CLI[u.driver];
-    if (cli && SELF_SANDBOXED.has(cli)) { ownProfile = true; continue; }
-    if (!cli || u.binary || !wrapped.includes(cli) || !started.includes(cli)) return 'uncapped';
+    if (cli === 'claude') {
+      if (!claudeCapped(probe, inside)) { ownProfile = true; gaps.push(probe ? "claude: the app's command sandbox was not shown to hold it to the run" : 'claude: no launcher probe (no turn seen)'); }
+      gaps.push("claude: Claude Code's own file edits are held by Tamma's permission rules, not by the OS sandbox");
+      continue;
+    }
+    if (cli && SELF_SANDBOXED.has(cli)) {
+      ownProfile = true;
+      gaps.push(cli === 'codex' ? 'codex: its sandbox also lets commands write /tmp' : `${cli}: no write cap in the app`);
+      continue;
+    }
+    if (!cli || u.binary || !wrapped.includes(cli) || !started.includes(cli)) return { value: 'uncapped', gaps: [...gaps, `${cli ?? u.driver}: ran outside the shims`] };
   }
-  return ownProfile ? 'app-profile-uncapped' : 'run-root';
+  return { value: ownProfile ? 'app-profile-uncapped' : 'run-root', gaps: [...new Set(gaps)] };
 }
 
 /** The CLI the app drives for a ranking account's driver. */
