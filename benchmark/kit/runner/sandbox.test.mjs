@@ -10,7 +10,7 @@ import path from 'node:path';
 import { beginRun } from './lib/sandbox/index.mjs';
 import { compare, nameHasRunId, snapshot } from './lib/sandbox/audit.mjs';
 import { commandInRoots, listProcesses, runProcesses } from './lib/sandbox/procs.mjs';
-import { createRunRoot, sandboxEnv } from './lib/sandbox/run-root.mjs';
+import { createRunRoot, loadRunRoot, localIdFor, sandboxEnv } from './lib/sandbox/run-root.mjs';
 import { retain, sweepOld } from './lib/sandbox/retention.mjs';
 import { profileText, sandboxAvailable } from './lib/sandbox/seatbelt.mjs';
 
@@ -57,8 +57,12 @@ test('run root: all roots and sandbox env point inside the run', () => {
     assert.equal(app.XDG_CONFIG_HOME, undefined);
     assert.ok(app.TMPDIR.startsWith(rr.root) && app.XDG_CACHE_HOME.startsWith(rr.root) && app.CARGO_TARGET_DIR.startsWith(rr.root));
     // A short local id (the daemon socket path is limited to 104 bytes).
-    const short = createRunRoot({ runId: 'a-very-long-run-id-for-the-main-root', localId: 'u1rm1-abc', ...f.bases });
-    assert.equal(path.basename(short.local), 'u1rm1-abc');
+    const long = 'u41m-kimi-k3.1-pro__s3__roombook-move__run-1';
+    const short = createRunRoot({ runId: long, ...f.bases });
+    assert.equal(path.basename(short.local), localIdFor(path.basename(short.root)));
+    assert.ok(path.basename(short.local).length <= 13);
+    assert.ok(path.basename(short.root).length <= 32);
+    assert.equal(loadRunRoot(short.root, f.bases).local, short.local);
     assert.throws(() => createRunRoot({ runId: 's1__x__run-1', ...f.bases }), /already exists/);
     assert.throws(() => createRunRoot({ runId: 'y', ...f.bases, runsBase: path.join(f.t, 'not-mounted', 'runs') }), /does not exist/);
   } finally { f.done(); }
@@ -96,6 +100,18 @@ test('ownership: whole-path matching, pid reuse, run ids as whole tokens', () =>
     { pid: 702, ppid: process.pid, pgid: 702, start: 100, command: 'earlier child', zombie: false },
   ];
   assert.deepEqual(runProcesses({ runnerChildren: true, runStart: 4000, table: t3 }).procs.map((x) => x.pid).sort(), [700, 701]);
+  // A bystander whose parent exits (re-parented to launchd) stays a bystander once known.
+  const t4 = [{ pid: 601, ppid: 1, pgid: 601, start: 5000, command: '-zsh', zombie: false }];
+  const known = new Set(['601@5000']);
+  assert.deepEqual(runProcesses({ roots: ['/r/proj'], runStart: 4000, table: t4, cwds, knownBystanders: known }).procs, []);
+  assert.equal(runProcesses({ roots: ['/r/proj'], runStart: 4000, table: t4, cwds }).procs.length, 1, 'unknown, it would be taken in');
+  // Same process group as a run process, started after the run: the run's (a double-forked daemon).
+  const t5 = [
+    { pid: 800, ppid: 1, pgid: 800, start: 5000, command: 'tracked', zombie: false },
+    { pid: 801, ppid: 1, pgid: 800, start: 5001, command: 'daemon', zombie: false },
+    { pid: 802, ppid: 1, pgid: 800, start: 10, command: 'older, same group', zombie: false },
+  ];
+  assert.deepEqual(runProcesses({ tracked: new Map([[800, 5000]]), runStart: 4000, table: t5 }).procs.map((x) => x.pid).sort(), [800, 801]);
 });
 
 test('tree kill: stops the tracked child, its grandchild and a detached child whose parent exited', { skip: process.platform === 'win32' }, async () => {
@@ -194,17 +210,26 @@ test('end(): a stray file written by a run process is reported, cleaned into lea
   const f = fixture();
   try {
     const sb = await beginRun({ runId: 'leaky', bases: f.bases, scanTargets: f.scanTargets, requireSandbox: false, graceMs: 1000, intervalMs: 100 });
-    const stray = path.join(f.tmp, `cache-${sb.rr.runId}`);
-    const child = spawn(process.execPath, ['-e', `require('node:fs').writeFileSync(${JSON.stringify(stray)}, 'x'); setInterval(() => {}, 1000)`], { stdio: 'ignore' });
+    const stray = path.join(f.tmp, 'stray-cache');
+    const named = path.join(f.tmp, `lock-${sb.rr.runId}`);
+    fs.writeFileSync(named, 'x'); // named after the run, but no run process touched it: reported, left in place
+    const child = spawn(process.execPath, ['-e', `const fs = require('node:fs'); const fd = fs.openSync(${JSON.stringify(stray)}, 'w'); fs.writeSync(fd, 'x'); setInterval(() => {}, 1000)`], { stdio: 'ignore' });
     sb.track(child.pid);
     await waitFor(() => fs.existsSync(stray));
+    await waitFor(() => sb.tracker.written.size > 0);
     const end = await sb.end();
     assert.equal(end.machine_leaks.clean, false);
-    const leak = end.machine_leaks.leaks.find((l) => l.where === `tmpdir/cache-${sb.rr.runId}`);
+    const leak = end.machine_leaks.leaks.find((l) => l.where === 'tmpdir/stray-cache');
     assert.ok(leak?.cleaned, JSON.stringify(end.machine_leaks));
     assert.equal(fs.existsSync(stray), false);
     assert.equal(fs.readdirSync(sb.rr.dirs.leaks).length, 1);
+    const byName = end.machine_leaks.leaks.find((l) => l.where === `tmpdir/lock-${sb.rr.runId}`);
+    assert.ok(byName && !byName.cleaned, JSON.stringify(end.machine_leaks));
+    assert.ok(fs.existsSync(named), 'a name-only match is never moved');
     assert.ok(fs.existsSync(path.join(sb.rr.root, 'machine-leaks.json')));
+    assert.ok(fs.existsSync(path.join(sb.rr.root, '.ended')));
+    assert.equal(await sb.discard(), false, 'a root with leaks is kept as evidence');
+    assert.ok(fs.existsSync(sb.rr.root));
   } finally { f.done(); }
 });
 
@@ -220,6 +245,8 @@ test('end(): a run that stays inside its roots has an empty leak audit', async (
     assert.equal(end.machine_leaks.clean, true, JSON.stringify(end.machine_leaks));
     assert.deepEqual(end.machine_leaks.leaks, []);
     assert.equal(alive(child.pid), false);
+    assert.equal(await sb.discard(), true);
+    assert.equal(fs.existsSync(sb.rr.root), false);
   } finally { f.done(); }
 });
 
@@ -245,6 +272,9 @@ test('retention: keeps only the result JSON, timeline, recording, app database a
     put(path.join(rr.dirs.frames, 'f_1.jpg'));
     put(path.join(rr.projects, 'app', 'src', 'index.js'));
     put(path.join(W, 'events.json'));
+    put(path.join(W, 'ro', 'deep', 'x.txt'));
+    fs.chmodSync(path.join(W, 'ro', 'deep'), 0o500);
+    fs.chmodSync(path.join(W, 'ro'), 0o500);
     const stats = retain(rr);
     const left = [];
     const walk = (d) => { for (const n of fs.readdirSync(d)) { const p = path.join(d, n); if (fs.lstatSync(p).isDirectory()) walk(p); else left.push(path.relative(rr.root, p)); } };
@@ -286,6 +316,47 @@ test('startup sweep: removes old unused run roots, keeps retained, recent and in
     try { holder?.kill('SIGKILL'); } catch {}
     f.done();
   }
+});
+
+test('retention: never copies the app database through a link', () => {
+  const f = fixture();
+  try {
+    const rr = createRunRoot({ runId: 'links', ...f.bases });
+    const secret = path.join(f.home, 'secret.db');
+    fs.writeFileSync(secret, 'owner data');
+    fs.mkdirSync(path.join(rr.local, 'home'), { recursive: true });
+    fs.symlinkSync(secret, path.join(rr.local, 'home', 'tamma.db'));
+    fs.writeFileSync(path.join(rr.local, 'home', 'tamma.db-wal'), 'wal');
+    // app/ planted as a link to a folder outside the run.
+    const outside = path.join(f.home, 'outside');
+    fs.mkdirSync(outside);
+    fs.symlinkSync(outside, path.join(rr.root, 'app'));
+    retain(rr);
+    assert.equal(fs.existsSync(path.join(rr.root, 'app', 'tamma.db')), false, 'the linked db is not copied');
+    assert.equal(fs.readFileSync(path.join(rr.root, 'app', 'tamma.db-wal'), 'utf8'), 'wal');
+    assert.ok(fs.lstatSync(path.join(rr.root, 'app')).isDirectory());
+    assert.deepEqual(fs.readdirSync(outside), [], 'nothing written through the planted link');
+    assert.equal(fs.readFileSync(secret, 'utf8'), 'owner data');
+  } finally { f.done(); }
+});
+
+test('startup sweep: an ended run waiting for import is kept up to 14 days', () => {
+  const f = fixture();
+  try {
+    const mk = (id, ageH) => {
+      const r = createRunRoot({ runId: id, ...f.bases });
+      fs.writeFileSync(path.join(r.root, '.ended'), 'x');
+      const t = (Date.now() - ageH * 3600 * 1000) / 1000;
+      for (const n of ['.bench-run.json', '.alive', '.ended']) fs.utimesSync(path.join(r.root, n), t, t);
+      return r;
+    };
+    const waiting = mk('waiting', 48);
+    const stale = mk('stale', 15 * 24);
+    const removed = sweepOld(f.bases);
+    assert.ok(fs.existsSync(waiting.root));
+    assert.ok(removed.skipped.some((s) => s.root === waiting.root));
+    assert.ok(removed.includes(stale.root) && !fs.existsSync(stale.root));
+  } finally { f.done(); }
 });
 
 test('write sandbox: a sandboxed program writes inside the run root only, and can still read', { skip: !isMac || !sandboxAvailable() ? 'needs macOS sandbox-exec' : false }, () => {

@@ -51,7 +51,7 @@ export function profileText({ writable = [], protect = [] } = {}) {
 /** Write the profile into the run root and return its path. */
 export function writeProfile(rr, { extraWritable = [] } = {}) {
   const file = path.join(rr.dirs.sandbox, 'write-only-run-root.sb');
-  const protect = [rr.dirs.sandbox, ...['.bench-run.json', '.alive', '.retained', 'machine-leaks.json'].map((n) => path.join(rr.root, n))];
+  const protect = [rr.dirs.sandbox, rr.dirs.leaks, ...['.bench-run.json', '.alive', '.ended', '.retained', 'machine-leaks.json'].map((n) => path.join(rr.root, n))];
   fs.writeFileSync(file, profileText({ writable: [...rr.roots, ...extraWritable], protect }));
   return file;
 }

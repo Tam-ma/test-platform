@@ -4,19 +4,22 @@
 // folder and the project (internal disk) are removed once their database is copied over.
 //
 // A startup sweep removes run roots older than 24 h that were never retained, whose runner has
-// stopped (no fresh heartbeat) and that no process uses (crashed or abandoned runs).
+// stopped (no fresh heartbeat) and that no process uses (crashed or abandoned runs). A run that
+// ended normally but was not retained yet (waiting for judging or import) is kept for 14 days.
 //
 // What is deleted is always <real base>/<id>, recomputed from the bases (never a path read from
 // a file the run could write), and the main root goes last, so an interrupted cleanup can resume.
 import fs from 'node:fs';
 import path from 'node:path';
 import { commandInRoots, cwdMap, listProcesses } from './procs.mjs';
-import { ALIVE, MARKER, RETAINED, defaultBases, insideRoots, loadRunRoot } from './run-root.mjs';
+import { ALIVE, ENDED, MARKER, RETAINED, defaultBases, insideRoots, loadRunRoot } from './run-root.mjs';
 
 /** Files kept, matched on the path relative to the run root: top level, work/, app/, work/judges/. */
 const KEPT_NAME = /^(result[^/]*\.json|s\d+__[^/]+\.json|[^/]*timeline[^/]*\.jsonl?|[^/]+\.mov|judge[^/]*\.(txt|json|md))$/;
 export const KEEP = [
   /^machine-leaks\.json$/,
+  /^leaks\/[^/]+$/, // the files the audit moved out of the way: evidence, kept
+  new RegExp(`^${ENDED.replace('.', '\\.')}$`),
   /^app\/tamma\.db(-wal|-shm)?$/,
   /^work\/judges?\/[^/]+\.(txt|json|md)$/,
 ];
@@ -61,6 +64,8 @@ function sizeOf(p) {
 
 /** Delete everything under dir not kept; returns { kept, removedBytes, errors }. Never follows symlinks. */
 function prune(dir, base = dir, stats = { kept: [], removedBytes: 0, errors: [] }) {
+  // The run's own folders: make each one writable, so a read-only folder (0555) can be emptied.
+  try { if (!fs.lstatSync(dir).isSymbolicLink()) fs.chmodSync(dir, 0o700); } catch {}
   let names = [];
   try { names = fs.readdirSync(dir); } catch (e) { stats.errors.push(`${dir}: ${e.code}`); return stats; }
   for (const name of names) {
@@ -70,7 +75,7 @@ function prune(dir, base = dir, stats = { kept: [], removedBytes: 0, errors: [] 
       const st = fs.lstatSync(full);
       if (st.isDirectory()) {
         // Nothing below these is ever kept: remove them whole.
-        if (/(^|\/)(node_modules|\.git|cache|frames|tmp|home|xdg|sandbox|cargo-target)$/.test(rel) && !rel.startsWith('app')) {
+        if (/(^|\/)(node_modules|\.git|cache|frames|tmp|home|xdg|sandbox|cargo-target)$/.test(rel) && rel !== 'app' && !rel.startsWith('app/') && rel !== 'leaks') {
           stats.removedBytes += sizeOf(full);
           forceRm(full);
           continue;
@@ -104,10 +109,19 @@ function assertRunDir(dir, base, id) {
 export function retain(rrIn) {
   const rr = loadRunRoot(rrIn.root, rrIn.bases);
   fs.writeFileSync(path.join(rr.root, RETAINED), new Date().toISOString() + '\n');
+  // The run could have planted links in app/ or in its data folder: copy only plain files, into a
+  // plain folder, never through a link.
   const appDest = path.join(rr.root, 'app');
+  const isPlain = (p, dir = false) => { try { const st = fs.lstatSync(p); return dir ? st.isDirectory() : st.isFile(); } catch { return false; } };
   for (const n of ['tamma.db', 'tamma.db-wal', 'tamma.db-shm']) {
     for (const src of [path.join(rr.local, 'home', n), path.join(rr.local, 'seat-run', n)]) {
-      if (fs.existsSync(src)) { fs.mkdirSync(appDest, { recursive: true }); fs.copyFileSync(src, path.join(appDest, n)); break; }
+      if (!isPlain(src) || !isPlain(path.dirname(src), true)) continue;
+      try { if (!fs.lstatSync(appDest).isDirectory()) fs.unlinkSync(appDest); } catch {} // a link or file there goes, never what it points to
+      fs.mkdirSync(appDest, { recursive: true });
+      const dest = path.join(appDest, n);
+      try { fs.lstatSync(dest); fs.rmSync(dest, { force: true }); } catch {}
+      fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL);
+      break;
     }
   }
   assertRunDir(rr.local, rr.bases.localBase, rr.localId);
@@ -128,7 +142,7 @@ const mtime = (p) => { try { return fs.statSync(p).mtimeMs; } catch { return 0; 
  * runner has stopped, and that no process uses. Returns the folders removed (or that would be,
  * with dryRun) and the ones skipped with why.
  */
-export function sweepOld({ runsBase, localBase, projectsBase, maxAgeMs = 24 * 3600 * 1000, aliveMs = 10 * 60 * 1000, now = Date.now(), dryRun = false } = {}) {
+export function sweepOld({ runsBase, localBase, projectsBase, maxAgeMs = 24 * 3600 * 1000, aliveMs = 10 * 60 * 1000, endedMaxAgeMs = 14 * 24 * 3600 * 1000, now = Date.now(), dryRun = false } = {}) {
   const bases = { ...defaultBases(), ...Object.fromEntries(Object.entries({ runsBase, localBase, projectsBase }).filter(([, v]) => v)) };
   const removed = [];
   const skipped = [];
@@ -142,8 +156,10 @@ export function sweepOld({ runsBase, localBase, projectsBase, maxAgeMs = 24 * 36
     if (fs.existsSync(path.join(root, RETAINED))) continue;
     let rr;
     try { rr = loadRunRoot(root, bases); } catch (e) { skipped.push({ root, why: String(e.message) }); continue; }
-    const last = Math.max(mtime(path.join(root, ALIVE)), mtime(path.join(root, MARKER)));
+    const last = Math.max(mtime(path.join(root, ALIVE)), mtime(path.join(root, MARKER)), mtime(path.join(root, ENDED)));
     if (now - last < Math.max(maxAgeMs, aliveMs)) continue;
+    // Ended normally, not retained yet: waiting for judging or import.
+    if (fs.existsSync(path.join(root, ENDED)) && now - last < endedMaxAgeMs) { skipped.push({ root, why: 'ended, not retained yet (waiting for judging or import)' }); continue; }
     const busy = rr.roots.find((d) => fs.existsSync(d) && inUse(d, table, cwds));
     if (busy) { skipped.push({ root, why: `in use: ${busy}` }); continue; }
     try {

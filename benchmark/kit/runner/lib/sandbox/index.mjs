@@ -11,14 +11,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { compare, cleanLeaks, defaultScanTargets, leakRecord, snapshot } from './audit.mjs';
 import { killRun, Tracker } from './procs.mjs';
-import { createRunRoot, defaultBases, loadRunRoot, sandboxEnv, touchAlive } from './run-root.mjs';
+import { createRunRoot, defaultBases, ENDED, loadRunRoot, sandboxEnv, touchAlive } from './run-root.mjs';
 import { sandboxAvailable, wrap, writeProfile, writeShims } from './seatbelt.mjs';
 import { retain, sweepOld } from './retention.mjs';
 
 export { retain, sweepOld, defaultBases, loadRunRoot };
 
 /**
- * localId: a short id for the app's data folder (its daemon socket path is limited to 104 bytes).
  * extraRoots: folders outside the run roots that the run uses for its whole life (a test seat's data
  * folder): processes in them are the run's, they are writable, but they are never deleted.
  * adoptParent(row): a parent of a run process that started after the run and matches is the run's
@@ -26,10 +25,10 @@ export { retain, sweepOld, defaultBases, loadRunRoot };
  * runnerChildren: everything this process starts after beginRun is the run's (a runner that runs one
  * run at a time).
  */
-export async function beginRun({ runId, localId = null, bases = {}, scanTargets = defaultScanTargets(), ignore = [], extraRoots = [], extraWritable = [], adoptParent = null, runnerChildren = false, graceMs = 10_000, intervalMs = 2000, requireSandbox = true } = {}) {
+export async function beginRun({ runId, bases = {}, scanTargets = defaultScanTargets(), ignore = [], extraRoots = [], extraWritable = [], adoptParent = null, runnerChildren = false, graceMs = 10_000, intervalMs = 2000, requireSandbox = true } = {}) {
   const haveSandbox = sandboxAvailable();
   if (requireSandbox && !haveSandbox) throw new Error('sandbox: sandbox-exec is not available on this machine; not starting');
-  const rr = createRunRoot({ runId, localId, ...bases });
+  const rr = createRunRoot({ runId, ...bases });
   const extra = extraRoots.filter(Boolean).map((p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } });
   const trackRoots = [...rr.roots, ...extra];
   const before = snapshot(scanTargets);
@@ -76,7 +75,8 @@ export async function beginRun({ runId, localId = null, bases = {}, scanTargets 
         } catch (e) {
           problems.push(`the leak audit failed: ${e.message}`);
         }
-        for (const p of [...new Set([...tracker.errors.slice(0, 5)])]) leaks.push({ kind: 'audit_error', where: 'tracker', detail: p, cleanable: false });
+        // One failed sample is noise (a process exiting under lsof); three in a row means the run was not watched.
+        if (tracker.maxErrorStreak >= 3) for (const p of [...new Set(tracker.errors)].slice(0, 5)) leaks.push({ kind: 'audit_error', where: 'tracker', detail: `${tracker.maxErrorStreak} samples in a row failed: ${p}`, cleanable: false });
         for (const p of problems) leaks.push({ kind: 'audit_error', where: 'audit', detail: p, cleanable: false });
         for (const s of containment.survivors) leaks.push({ kind: 'process', where: `pid ${s.pid}`, detail: `survived SIGKILL: ${s.command.slice(0, 200)}`, cleanable: false });
         const record = {
@@ -86,14 +86,22 @@ export async function beginRun({ runId, localId = null, bases = {}, scanTargets 
           write_sandbox: haveSandbox,
         };
         try { fs.writeFileSync(path.join(rr.root, 'machine-leaks.json'), JSON.stringify(record, null, 2) + '\n'); } catch {}
+        try { fs.writeFileSync(path.join(rr.root, ENDED), new Date().toISOString() + '\n'); } catch {}
         return { containment, machine_leaks: record };
       })();
       return ended;
     },
     retain: () => retain(rr),
-    /** Remove all three roots (a run that never started: nothing to keep). Only when the audit was clean. */
-    discard: () => {
+    /**
+     * Remove all three roots (a run that never started: nothing to keep). Only after end() and only
+     * when its audit was clean; otherwise the root stays as the evidence. Returns true when removed.
+     */
+    discard: async () => {
+      if (!ended) return false;
+      const { machine_leaks } = await ended;
+      if (!machine_leaks.clean) return false;
       for (const d of [rr.projects, rr.local, rr.root]) fs.rmSync(d, { recursive: true, force: true });
+      return true;
     },
   };
   return sb;
