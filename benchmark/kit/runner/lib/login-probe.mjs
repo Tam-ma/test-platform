@@ -44,9 +44,39 @@ const jsonDocs = (text) => {
 
 const DUR = { d: 86_400_000, h: 3_600_000, m: 60_000 };
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+/** How far `zone`'s wall clock is ahead of UTC at instant `ms`, in ms. Throws RangeError for an unknown zone. */
+const zoneOffset = (ms, zone) => {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric' })
+      .formatToParts(new Date(ms)).map((p) => [p.type, Number(p.value)]),
+  );
+  return Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, parts.second) - Math.floor(ms / 1000) * 1000;
+};
+
+/**
+ * The next instant after `now` at which the wall clock in `zone` reads hour:minute, as an ISO (UTC) time,
+ * or null for an unknown zone. A time repeated when the clocks go back is its first occurrence; a time the
+ * clocks skip when they go forward moves forward by the gap (2:30am on that day is 3:30am).
+ */
+function nextWallClock(hour, minute, zone, now) {
+  let offset;
+  try { offset = zoneOffset(now, zone); } catch { return null; }
+  const today = new Date(now + offset); // the zone's calendar date, read with the UTC getters
+  for (let add = 0; add <= 2; add += 1) {
+    const local = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + add, hour, minute);
+    // The zone's offsets either side of that day; on a DST day they differ, on any other day they are the same.
+    const candidates = [...new Set([local - 14 * 3_600_000, local + 14 * 3_600_000].map((t) => local - zoneOffset(t, zone)))].sort((a, b) => a - b);
+    const exact = candidates.find((utc) => utc + zoneOffset(utc, zone) === local);
+    const utc = exact ?? candidates.at(-1);
+    if (utc > now) return new Date(utc).toISOString();
+  }
+  return null;
+}
+
 /**
  * When a refused account gets its limit back, from what the CLI said: "resets in 1d 21h",
- * "Resets in ~20h49m", "try again at Dec 21st, 2026 6:23 PM", or a retry-after in ms. An ISO time, or null when the CLI did not say.
+ * "Resets in ~20h49m", "resets 12am (America/New_York)" (the next time that wall clock comes round in that zone),
+ * "try again at Dec 21st, 2026 6:23 PM", or a retry-after in ms. An ISO time, or null when the CLI did not say.
  */
 export function resetFrom(text, { retryAfterMs = null, now = Date.now() } = {}) {
   if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) return new Date(now + retryAfterMs).toISOString();
@@ -58,6 +88,14 @@ export function resetFrom(text, { retryAfterMs = null, now = Date.now() } = {}) 
   }
   const at = /resets?\s+(?:at|on)\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?)/i.exec(String(text || ''));
   if (at && Number.isFinite(Date.parse(at[1]))) return new Date(Date.parse(at[1])).toISOString();
+  // Claude: "resets 12am (America/New_York)", "resets 3:30pm (Europe/London)": a wall-clock time in a named zone.
+  const wall = /resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(([A-Za-z][\w+-]*(?:\/[\w+-]+)*)\)/i.exec(String(text || ''));
+  if (wall) {
+    const [, hh, mm = '0', ampm, zone] = wall;
+    const hour = (Number(hh) % 12) + (/pm/i.test(ampm) ? 12 : 0);
+    const iso = nextWallClock(hour, Number(mm), zone, now);
+    if (iso) return iso;
+  }
   // Codex: "try again at Dec 21st, 2026 6:23 PM" (local time, no zone).
   const tryAt = /try again (?:at|on)\s+([A-Z][a-z]{2,8})\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\s+(\d{1,2}):(\d{2})\s*([AP]M)?/i.exec(String(text || ''));
   if (tryAt) {
