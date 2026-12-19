@@ -1,0 +1,62 @@
+{
+  "format": "tamma-jev-thresholds/1",
+  "model": "jev-1.14.0",
+  "frozen_on": "2026-12-03",
+  "case_set": {
+    "sha256": "8b67be5b1f0e316384cdb1636a088a48da154ac99bb39541f9628405e0802dda",
+    "cases": 192
+  },
+  "target_precision": 0.95,
+  "min_support": 5,
+  "shuffles": 5,
+  "runs": {
+    "abstract": {
+      "context_mode": "abstract",
+      "thresholds": {
+        "P5": {
+          "review_again": 0.98
+        },
+        "P6": {
+          "retry_once": 0.97
+        },
+        "P7": {
+          "notify": 0.53
+        }
+      }
+    },
+    "full": {
+      "context_mode": "full",
+      "thresholds": {
+        "P1": {
+          "answer": 0.99,
+          "propose_work": 0.99,
+          "settings": 0.97
+        },
+        "P2": {
+          "clarify": 0.97
+        },
+        "P3": {
+          "large": 0.65,
+          "small": 0.99
+        },
+        "P5": {
+          "accept_nits": 1.0,
+          "review_again": 0.97
+        },
+        "P6": {
+          "retry_once": 1.0
+        },
+        "P7": {
+          "notify": 0.51
+        },
+        "jev": {
+          "answer": 0.92
+        }
+      }
+    }
+  },
+  "other_points": {
+    "abstract": {},
+    "full": {}
+  }
+}

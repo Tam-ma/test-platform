@@ -1,0 +1,35 @@
+{
+  "_about": "DRY RUNS ONLY. A stand-in in the exact shape the Jev eval harness writes (tamma-jev-eval run --live --thresholds-out, format tamma-jev-thresholds/1, tamma-desktop #213). The numbers are not fitted: real runs refuse to start until config/jev-thresholds.json comes from a live harness run. Action names are the harness's own (crates/tamma-jev-eval/src/points.rs at v0.1.22).",
+  "format": "tamma-jev-thresholds/1",
+  "model": "stand-in",
+  "frozen_on": "2026-12-03",
+  "case_set": { "sha256": "stand-in", "cases": 0 },
+  "target_precision": 0.95,
+  "min_support": 5,
+  "shuffles": 5,
+  "runs": {
+    "abstract": {
+      "context_mode": "abstract",
+      "thresholds": {
+        "P3": { "small": 0.9, "large": 0.9 },
+        "P4": { "ask": 0.8, "refuse": 0.9 },
+        "P5": { "review_again": 0.85, "accept_nits": 0.9 },
+        "P6": { "retry_once": 0.85, "ask": 0.85, "stop": 0.9 },
+        "P7": { "notify": 0.8, "quiet": 0.8 },
+        "jev": { "answer": 0.8 }
+      }
+    },
+    "full": {
+      "context_mode": "full",
+      "thresholds": {
+        "P3": { "small": 0.85, "large": 0.85 },
+        "P4": { "ask": 0.75, "refuse": 0.85 },
+        "P5": { "review_again": 0.8, "accept_nits": 0.85 },
+        "P6": { "retry_once": 0.8, "ask": 0.8, "stop": 0.85 },
+        "P7": { "notify": 0.75, "quiet": 0.75 },
+        "jev": { "answer": 0.75 }
+      }
+    }
+  },
+  "other_points": { "abstract": {}, "full": {} }
+}
