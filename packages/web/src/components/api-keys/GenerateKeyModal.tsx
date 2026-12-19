@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { ChevronLeft, ChevronRight, CheckCircle2, Info } from 'lucide-react';
+import { ChevronLeft, ChevronRight, CircleCheck, Info } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import { Badge } from '@/components/ui/Badge';
 import { SCOPE_DESCRIPTIONS, EXPIRATION_OPTIONS, type APIKeyScope, type CreateAPIKeyRequest } from '@/types/api-key.types';
@@ -111,7 +111,7 @@ export const GenerateKeyModal: React.FC<GenerateKeyModalProps> = ({
                       : 'border-gray-300 bg-white text-gray-400'
                   }`}
                 >
-                  {s < step ? <CheckCircle2 className="w-5 h-5" /> : s}
+                  {s < step ? <CircleCheck className="w-5 h-5" /> : s}
                 </div>
                 {s < 4 && (
                   <div

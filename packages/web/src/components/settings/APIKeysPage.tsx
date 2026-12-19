@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useMemo } from 'react';
-import { Search, Plus, MoreVertical, Trash2, Eye } from 'lucide-react';
+import { Search, Plus, EllipsisVertical, Trash2, Eye } from 'lucide-react';
 import { format } from 'date-fns';
 import { useAPIKeys } from '@/hooks/useAPIKeys';
 import { StatusBadge, Badge } from '@/components/ui/Badge';

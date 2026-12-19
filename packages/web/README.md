@@ -1,6 +1,6 @@
 # Tamma Test Platform - Web Frontend
 
-Frontend application for the Tamma Test Platform built with Next.js 15, React 19, and TypeScript.
+Frontend application for the Tamma Test Platform built with Next.js 16, React 19, and TypeScript.
 
 ## Features
 
@@ -37,7 +37,7 @@ Complete password management implementation including:
 
 ## Tech Stack
 
-- **Framework**: Next.js 15 (App Router)
+- **Framework**: Next.js 16 (App Router)
 - **React**: React 19
 - **TypeScript**: 5.3+
 - **Styling**: Tailwind CSS 4 (theme in `src/styles/globals.css`)
