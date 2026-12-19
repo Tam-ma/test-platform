@@ -1,7 +1,8 @@
-// One-turn login probe for the CLIs a run depends on outside the app: the person agent and the
-// judges. A login that cannot answer (signed out, payment past due, out of quota) stops the run
-// before the app starts, as a setup problem with the CLI's own error, instead of a run that ends
-// `not_started` or unjudged after the app has run.
+// One-turn login probe for the CLIs a run depends on: the person agent, the judges, and the account
+// the app's orchestrator runs on (probed through the same CLI the app drives). A login that cannot
+// answer (signed out, payment past due, out of quota) stops the run before the app starts, as a
+// setup problem with the CLI's own error and, when the CLI says, when the limit resets, instead of a
+// run that ends `not_started` or unjudged after the app has run.
 import os from 'node:os';
 import { cleanEnv, expandHome } from './app.mjs';
 import { mask, run } from './util.mjs';
@@ -18,6 +19,8 @@ export function probeCommand(who) {
   const base = String(bin).split('/').pop();
   if (base === 'codex') return { cmd: bin, args: ['exec', '--json', '-m', who.model, '--skip-git-repo-check', '-'], input: PROMPT, kind: 'codex' };
   if (base === 'agy') return { cmd: bin, args: ['--print', PROMPT, '--model', who.model, '--output-format', 'json'], input: undefined, kind: 'agy' };
+  if (base === 'opencode') return { cmd: bin, args: ['run', '-m', who.model, '--format', 'json', '--archived', PROMPT], input: '', kind: 'opencode' };
+  if (base === 'kimi') return { cmd: bin, args: ['-p', PROMPT, '--output-format', 'stream-json', ...(who.model ? ['-m', who.model] : [])], input: '', kind: 'kimi' };
   return {
     cmd: bin,
     args: ['-p', '--model', who.model, '--output-format', 'json', '--max-turns', '1', '--tools', '', '--strict-mcp-config', '--no-session-persistence', '--settings', JSON.stringify({ disableAllHooks: true })],
@@ -38,10 +41,36 @@ const jsonDocs = (text) => {
   return docs;
 };
 
-/** Read one probe's output: { ok, error }. Pure, for tests. */
-export function readProbe(kind, r) {
+const DUR = { d: 86_400_000, h: 3_600_000, m: 60_000 };
+/**
+ * When a refused account gets its limit back, from what the CLI said: "resets in 1d 21h",
+ * "Resets in ~20h49m", or a retry-after in ms. An ISO time, or null when the CLI did not say.
+ */
+export function resetFrom(text, { retryAfterMs = null, now = Date.now() } = {}) {
+  if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) return new Date(now + retryAfterMs).toISOString();
+  const m = /resets?\s+in\s+~?\s*((?:\d+\s*[dhm]\s*)+)/i.exec(String(text || ''));
+  if (m) {
+    let ms = 0;
+    for (const [, n, u] of m[1].matchAll(/(\d+)\s*([dhm])/gi)) ms += Number(n) * DUR[u.toLowerCase()];
+    if (ms > 0) return new Date(now + ms).toISOString();
+  }
+  const at = /resets?\s+(?:at|on)\s+([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?)/i.exec(String(text || ''));
+  if (at && Number.isFinite(Date.parse(at[1]))) return new Date(Date.parse(at[1])).toISOString();
+  return null;
+}
+
+/** Read one probe's output: { ok, error, resets_at? }. Pure, for tests. */
+export function readProbe(kind, r, { now = Date.now() } = {}) {
+  const res = readProbeInner(kind, r);
+  if (res.ok) return res;
+  const resets = resetFrom(`${res.error} ${res.rawError ?? ''}`, { retryAfterMs: res.retryAfterMs, now });
+  return { ok: false, error: res.error, ...(resets ? { resets_at: resets } : {}) };
+}
+
+function readProbeInner(kind, r) {
   const text = `${r.stdout || ''}\n${r.stderr || ''}`;
-  const clip = (s) => mask(String(s || '').replace(/\s+/g, ' ').trim()).slice(0, 400);
+  // Links in provider errors can carry account or workspace ids: never kept.
+  const clip = (s) => mask(String(s || '').replace(/https?:\/\/\S+/g, '<link>').replace(/\s+/g, ' ').trim()).slice(0, 400);
   if (r.error && /ETIMEDOUT|timed out/i.test(r.error)) return { ok: false, error: 'no answer within the probe time limit' };
   if (r.error) return { ok: false, error: clip(r.error) };
   const docs = jsonDocs(r.stdout);
@@ -50,6 +79,23 @@ export function readProbe(kind, r) {
     if (bad) return { ok: false, error: clip(bad.message ?? bad.error?.message ?? JSON.stringify(bad)) };
     const said = docs.some((d) => d.type === 'item.completed' && OK_RE.test(String(d.item?.text ?? '')));
     if (r.status === 0 && said) return { ok: true, error: null };
+    return { ok: false, error: clip(r.stderr || r.stdout || `exit ${r.status}`) };
+  }
+  if (kind === 'opencode') {
+    // JSON events; a refusal is {"type":"error","error":{"type":"provider.go-limit","message":...,"retryAfterMs":...}}.
+    const bad = docs.find((d) => d.type === 'error');
+    if (bad) {
+      const e = bad.error ?? {};
+      return { ok: false, error: clip(`${e.type ? `${e.type}: ` : ''}${e.message ?? JSON.stringify(e)}`), rawError: clip(e.response?.body ?? ''), retryAfterMs: Number(e.retryAfterMs) || null };
+    }
+    const said = docs.some((d) => d.type === 'text' && OK_RE.test(String(d.part?.text ?? d.text ?? '')));
+    if (r.status === 0 && said) return { ok: true, error: null };
+    return { ok: false, error: clip(r.stderr || r.stdout || `exit ${r.status}`) };
+  }
+  if (kind === 'kimi') {
+    const bad = docs.find((d) => d.type === 'error' || d.error);
+    if (bad) return { ok: false, error: clip(bad.message ?? bad.error?.message ?? bad.error ?? JSON.stringify(bad)) };
+    if (r.status === 0 && OK_RE.test(String(r.stdout || ''))) return { ok: true, error: null };
     return { ok: false, error: clip(r.stderr || r.stdout || `exit ${r.status}`) };
   }
   const doc = docs.find((d) => d && typeof d === 'object' && ('result' in d || 'is_error' in d || 'error' in d)) ?? null;
@@ -90,9 +136,29 @@ export function probeLogins({ person, judges = [] }, opts = {}) {
     const p = probeLogin(who, opts);
     const account = who.env?.CLAUDE_CONFIG_DIR ? mask(String(who.env.CLAUDE_CONFIG_DIR)) : '(tool default)';
     probes.push({ role, cli: p.cli, model: who.model, account, ok: p.ok, error: p.error, ms: p.ms, cached: Boolean(p.cached) });
-    if (!p.ok) problems.push(`login probe: the ${role} (${p.cli} / ${who.model}, account ${account}) cannot run: ${p.error}`);
+    probes.at(-1).resets_at = p.resets_at ?? null;
+    if (!p.ok) problems.push(`login probe: the ${role} (${p.cli} / ${who.model}, account ${account}) cannot run: ${p.error}${p.resets_at ? ` (resets ${p.resets_at})` : ''}`);
   };
   one('person agent', person);
   for (const j of judges) one(`judge "${j.name}"`, j);
   return { ok: problems.length === 0, problems, probes };
+}
+
+/** The CLI the app drives for a ranking account's driver, or null when there is no probe for it. */
+const DRIVER_CLI = { claudeAgent: 'claude', codex: 'codex', antigravity: 'agy', opencode: 'opencode', 'acpRegistry:kimi-code': 'kimi' };
+const HOME_ENV = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME' };
+
+/**
+ * Probe the account the app's orchestrator runs on (config/ranking.json account + the chosen model)
+ * with one cheap call through the same CLI. `home` is the account's own sign-in folder (a custom
+ * account_home), or null for the system login. Returns { ok, problem, probe }.
+ */
+export function probeAccount({ account, driver, model, home = null }, opts = {}) {
+  const cli = DRIVER_CLI[driver];
+  if (!cli) return { ok: true, problem: null, probe: { role: 'orchestrator account', account, driver, model, ok: null, error: `no probe for driver "${driver}"` } };
+  const env = home && HOME_ENV[cli] ? { [HOME_ENV[cli]]: home } : {};
+  const p = probeLogin({ cli, model, env }, opts);
+  const probe = { role: 'orchestrator account', account, driver, cli, model, ok: p.ok, error: p.error, resets_at: p.resets_at ?? null, ms: p.ms, cached: Boolean(p.cached) };
+  const problem = p.ok ? null : `account probe: the app's orchestrator account "${account}" (${driver} / ${model}) cannot run: ${p.error}${p.resets_at ? ` (resets ${p.resets_at})` : ''}`;
+  return { ok: p.ok, problem, probe };
 }

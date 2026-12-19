@@ -34,11 +34,10 @@ const TEMP_KEYS = ['TMPDIR', 'TMP', 'TEMP', 'XDG_CACHE_HOME', 'npm_config_cache'
  * Start the run's sandbox. `appPath` is the benchmark app bundle: the process the app runs as is
  * adopted when its daemon shows up in the run's data folder.
  */
-export async function startRunSandbox({ runId, localId, appPath, seatHome = null, settings }) {
+export async function startRunSandbox({ runId, appPath, seatHome = null, settings }) {
   const appExe = path.join(appPath, 'Contents', 'MacOS') + path.sep;
   const sb = await beginRun({
     runId,
-    localId,
     extraRoots: seatHome ? [seatHome] : [],
     ignore: settings.ignore,
     runnerChildren: true,
@@ -57,7 +56,7 @@ const AGENT_TOOLS = ['claude', 'codex', 'opencode', 'agy', 'gemini'];
  */
 export function writeAgentShims(sb, settings, env) {
   const profile = path.join(sb.rr.dirs.sandbox, 'agents.sb');
-  const protect = [sb.rr.dirs.sandbox, ...['.bench-run.json', '.alive', '.retained', 'machine-leaks.json'].map((n) => path.join(sb.rr.root, n))];
+  const protect = [sb.rr.dirs.sandbox, sb.rr.dirs.leaks, ...['.bench-run.json', '.alive', '.ended', '.retained', 'machine-leaks.json'].map((n) => path.join(sb.rr.root, n))];
   fs.writeFileSync(profile, profileText({ writable: [...sb.rr.roots, ...settings.agentWritable], protect }));
   const dirs = String(env.PATH || '').split(':').filter((d) => d && d !== sb.rr.dirs.shims);
   const tools = {};
@@ -97,7 +96,7 @@ export async function finishRunSandbox(sb, { result = null, resultFile = null, l
     try { r = JSON.parse(fs.readFileSync(resultFile, 'utf8')); } catch { r = null; }
     if (r && r.run_id === result.run_id) {
       r.machine_leaks = shown;
-      r.sandbox = { run_root: mask(sb.rr.root), write_sandbox: rec.write_sandbox };
+      r.sandbox = { run_root: mask(sb.rr.root), local_root: mask(sb.rr.local), projects_root: mask(sb.rr.projects), write_sandbox: rec.write_sandbox };
       if (!rec.clean) {
         r.outcome_before_leak_check = r.outcome;
         r.outcome = 'setup_problem';

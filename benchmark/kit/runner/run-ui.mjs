@@ -48,7 +48,8 @@ import { ensureBuilt, prepareXctestrun, startToolServer, stopToolServer } from '
 import { AX_VIDEO_METHOD, ensureAxBuilt, startAxToolServer } from './lib/ui/ax-server.mjs';
 import { appEnvFor, finishRunSandbox, sandboxSettings, startRunSandbox, tempEnvFor, writeAgentShims } from './lib/run-sandbox.mjs';
 import { endOnSignals } from './lib/sandbox/index.mjs';
-import { probeLogins } from './lib/login-probe.mjs';
+import { probeAccount, probeLogins } from './lib/login-probe.mjs';
+import { notStartedFailure } from './lib/not-started.mjs';
 import { ToolClient } from './lib/ui/tool-client.mjs';
 import { VIDEO_METHOD, WindowRecorder } from './lib/ui/recorder.mjs';
 import { ensurePlacer, placeAndCheck, placementAllowed } from './lib/ui/placement.mjs';
@@ -235,8 +236,7 @@ async function oneRun(opts) {
       try {
         const rec = await finishRunSandbox(ctx.sb, { result: started ? out.result : null, resultFile: started ? ctx.resultFile : null, log });
         if (out) out.machineLeaks = rec;
-        if (!started && rec.clean) ctx.sb.discard();
-        else if (!started) log(`  sandbox kept for inspection: ${ctx.sb.rr.root}`);
+        if (!started && !(await ctx.sb.discard())) log(`  sandbox kept for inspection: ${ctx.sb.rr.root}`);
       } catch (e) {
         log(`  ! sandbox end failed: ${e.message}`);
       }
@@ -296,12 +296,13 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     log(`  written: ${file}`);
     return { id, setupProblem: [msg], permissions: [], checked: CHECK, result: null };
   }
-  // The app's data folder name is short: the daemon socket lives in it (104 bytes on macOS).
+  // Without the sandbox, the app's data folder name is short: the daemon socket lives in it (104
+  // bytes on macOS). With it, the sandbox's local root has a short name of its own.
   const shortId = `u${setup.id}${localTask.id}${n}-${Date.now().toString(36)}`;
   let sb = null;
   if (SANDBOX.enabled) {
     try {
-      sb = await startRunSandbox({ runId: `${id}__${stamp}`, localId: shortId, appPath: app.path, seatHome: seatKind ? seatHome(seatKind) : null, settings: SANDBOX });
+      sb = await startRunSandbox({ runId: `${id}__${stamp}`, appPath: app.path, seatHome: seatKind ? seatHome(seatKind) : null, settings: SANDBOX });
     } catch (e) {
       const msg = `sandbox: ${e instanceof Error ? e.message : String(e)}`;
       const file = path.join(BENCH_ROOT, 'logs', `${CHECK ? 'check-ui' : 'setup-problem-ui'}__${id}__${stamp}.json`);
@@ -471,12 +472,18 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
   // ends not_started or unjudged later.
   if (!CHECK) {
     const lp = probeLogins({ person: personBase(), judges: JUDGE ? roles.judges || [] : [] }, { cwd: sb ? sb.rr.dirs.tmp : undefined });
-    result.login_probe = lp.probes;
-    log(`  login probe: ${lp.probes.map((p) => `${p.role} ${p.ok ? 'ok' : 'FAILED'}${p.cached ? ' (cached)' : ''}`).join(', ')}`);
-    if (!lp.ok) {
+    // The app's own orchestrator account answers one cheap call too (an account out of usage makes
+    // the app save the request and start nothing: a wasted run).
+    const acct = ranking.accounts.find((a) => a.account === roles.orchestrator.account);
+    const custom = acct?.account_home && typeof acct.account_home === 'object' && acct.account_home.custom ? expandHome(String(acct.account_home.custom).replace('{BENCH_ROOT}', BENCH_ROOT)) : null;
+    const ap = acct ? probeAccount({ account: acct.account, driver: acct.driver, model: roles.orchestrator.model, home: custom }, { cwd: sb ? sb.rr.dirs.tmp : undefined }) : { ok: true, problem: null, probe: null };
+    result.login_probe = [...lp.probes, ...(ap.probe ? [ap.probe] : [])];
+    log(`  login probe: ${result.login_probe.map((p) => `${p.role} ${p.ok ? 'ok' : p.ok === null ? 'not probed' : 'FAILED'}${p.cached ? ' (cached)' : ''}`).join(', ')}`);
+    if (!lp.ok || !ap.ok) {
       result.outcome = 'setup_problem';
       result.end_reason = 'login_probe_failed';
-      return stopBeforeStart(lp.problems);
+      result.failures.push({ stage: result.login_probe.some((p) => p.ok === false && p.resets_at) ? 'provider_quota' : 'login', reason: 'a login the run needs cannot answer; the app was not started', detail: mask([...lp.problems, ...(ap.problem ? [ap.problem] : [])].join(' | ')).slice(0, 2000), accounts: result.login_probe.filter((p) => p.ok === false).map((p) => ({ role: p.role, account: p.account, model: p.model, error: p.error, resets_at: p.resets_at ?? null })), at: nowIso() });
+      return stopBeforeStart([...lp.problems, ...(ap.problem ? [ap.problem] : [])]);
     }
   }
   fs.mkdirSync(workDir, { recursive: true });
@@ -1075,6 +1082,12 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     // later than the on-time limit, or still going at the ceiling.
     Object.assign(result, slowRecord({ limits, wallTimeS: result.wall_time_s, ceilingReached: Boolean(classification?.ceilingReached) }));
     if (result.too_slow) fail('too_slow', tooSlowReason(result));
+    // A run that never started always says why (typed: provider_quota with each account's state).
+    const ns = notStartedFailure(result, { events, person });
+    if (ns) {
+      result.failures.push(ns);
+      log(`  ! ${ns.stage}: ${ns.reason}${ns.detail ? ` — ${ns.detail.slice(0, 300)}` : ''}`);
+    }
     result.ended_at = nowIso();
     const totalElapsedS = Number((Math.max(0, Date.parse(result.ended_at) - Date.parse(result.started_at)) / 1000).toFixed(1));
     result.active_task_time_s = result.wall_time_s;

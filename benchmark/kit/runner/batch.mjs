@@ -520,8 +520,10 @@ async function main() {
             benchLeftoverStops = 0;
             const why = (text.match(/Fix these first:\n([\s\S]*?)\n\s*written:/)?.[1] ?? text.split('\n').filter((l) => /cannot|refus|not start|error/i.test(l)).slice(0, 4).join(' | ') ?? `exit ${code}`).trim().slice(0, 800);
             const missing = text.match(/cannot run yet\. Missing:\n([\s\S]*?)(\n\S|$)/)?.[1]?.trim();
-            if (/The kit is set up for Tamma Desktop|Test platform unavailable|Task pull failed|Refusing to start|mismatched result|does not match requested/i.test(text) || process.env.BENCH_STOP_ON_REFUSAL === '1') {
-              // A wrong app version (or a gated round) never fixes itself by waiting: stop now.
+            if (/The kit is set up for Tamma Desktop|Test platform unavailable|Task pull failed|Refusing to start|mismatched result|does not match requested|login probe:|account probe:/i.test(text) || process.env.BENCH_STOP_ON_REFUSAL === '1') {
+              // A wrong app version (or a gated round) never fixes itself by waiting: stop now. A login
+              // or account that cannot answer (out of usage until its reset) stops the batch too,
+              // with the CLI's error and reset time, instead of spending runs on it.
               const reason = (missing ?? (why || text.trim().split('\n').slice(-3).join(' '))).replace(/\s*\n\s*/g, ' ').slice(0, 900);
               notifyOnce(`STOPPED batch ${NAME}: ${model} setup ${SETUP} was refused before starting (no AI usage): ${reason}`);
               process.exit(6);

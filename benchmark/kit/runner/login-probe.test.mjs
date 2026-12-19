@@ -2,7 +2,7 @@
 // No real CLI is started: a fake runner returns what each CLI prints.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { probeCommand, probeLogin, probeLogins, readProbe } from './lib/login-probe.mjs';
+import { probeAccount, probeCommand, probeLogin, probeLogins, readProbe, resetFrom } from './lib/login-probe.mjs';
 
 const ok = (stdout, status = 0) => ({ status, stdout, stderr: '', error: null });
 
@@ -58,4 +58,44 @@ test('probeLogins: problems name the role and the error; successes are cached, f
   probeLogin({ cli: 'claude', model: 'x' }, { runner: (c, a, o) => { seenEnv = o.env; return ok(JSON.stringify({ result: 'OK' })); }, useCache: false });
   assert.equal(seenEnv.BENCH_API_KEY, undefined);
   assert.equal(seenEnv.TAMMA_HOME, undefined);
+});
+
+test('opencode: a weekly limit is a refusal with its reset time; links are dropped', () => {
+  const now = Date.parse('2026-12-18T00:00:00Z');
+  const err = { type: 'error', error: { type: 'provider.go-limit', message: 'OpenCode Go weekly usage limit reached. Switch to a free model.', status: 429, response: { body: '{"error":{"message":"usage limit reached (weekly, resets in 1d 21h). See https://example.test/console/wrk_123"}}' }, retryAfterMs: 3_600_000 } };
+  const out = [JSON.stringify({ type: 'step_start' }), JSON.stringify(err)].join('\n');
+  const r = readProbe('opencode', { status: 1, stdout: out, stderr: '', error: null }, { now });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /provider\.go-limit: OpenCode Go weekly usage limit reached/);
+  assert.equal(r.resets_at, '2026-12-18T01:00:00.000Z', 'retryAfterMs wins');
+  assert.doesNotMatch(JSON.stringify(r), /wrk_123|https?:/);
+  const okOut = [JSON.stringify({ type: 'step_start' }), JSON.stringify({ type: 'text', part: { type: 'text', text: 'OK' } })].join('\n');
+  assert.equal(readProbe('opencode', { status: 0, stdout: okOut, stderr: '', error: null }).ok, true);
+  const c = probeCommand({ cli: 'opencode', model: 'opencode-go/glm-5.3' });
+  assert.deepEqual(c.args.slice(0, 5), ['run', '-m', 'opencode-go/glm-5.3', '--format', 'json']);
+  assert.ok(c.args.includes('--archived'));
+});
+
+test('resetFrom: reads "resets in" durations and ISO times', () => {
+  const now = Date.parse('2026-12-18T00:00:00Z');
+  assert.equal(resetFrom('Individual quota reached. Resets in ~20h49m.', { now }), '2026-12-18T20:49:00.000Z');
+  assert.equal(resetFrom('limit (weekly, resets in 1d 21h)', { now }), '2026-12-19T21:00:00.000Z');
+  assert.equal(resetFrom('resets at 2026-12-20T05:00:00Z', { now }), '2026-12-20T05:00:00.000Z');
+  assert.equal(resetFrom('no idea', { now }), null);
+});
+
+test('probeAccount: probes the orchestrator account through the CLI the app drives, with its own sign-in folder', () => {
+  let seen = null;
+  const runner = (cmd, args, o) => { seen = { cmd, args, env: o.env }; return { status: 1, stdout: JSON.stringify({ type: 'error', error: { type: 'provider.go-limit', message: 'weekly usage limit reached', retryAfterMs: 60_000 } }), stderr: '', error: null }; };
+  const r = probeAccount({ account: 'opencode', driver: 'opencode', model: 'opencode-go/kimi-k3.1-pro' }, { runner, useCache: false });
+  assert.equal(seen.cmd, 'opencode');
+  assert.equal(r.ok, false);
+  assert.match(r.problem, /^account probe: the app's orchestrator account "opencode" .*weekly usage limit reached \(resets 20/);
+  assert.ok(r.probe.resets_at);
+  probeAccount({ account: 'claude-2', driver: 'claudeAgent', model: 'sonnet', home: '/x/.claude-p' }, { runner: (cmd, a, o) => { seen = { cmd, env: o.env }; return ok(JSON.stringify({ result: 'OK' })); }, useCache: false });
+  assert.equal(seen.cmd, 'claude');
+  assert.equal(seen.env.CLAUDE_CONFIG_DIR, '/x/.claude-p');
+  const none = probeAccount({ account: 'x', driver: 'mystery', model: 'm' }, { runner: () => { throw new Error('not called'); } });
+  assert.equal(none.ok, true);
+  assert.equal(none.probe.ok, null);
 });
