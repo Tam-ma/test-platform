@@ -31,7 +31,8 @@ export function profileText({ writable = [], writablePatterns = [], protect = []
   const dirs = [...new Set(writable.filter(Boolean).map(res))];
   // Regexes for files that sit next to others (e.g. ~/.claude.json and its lock and temp files).
   const patterns = [...new Set(writablePatterns.filter(Boolean))].map((re) => `(regex #"${String(re).replace(/"/g, '\\"')}")`);
-  const guarded = [...new Set(protect.filter(Boolean).map(res))];
+  // Protected paths both as given and resolved: a link (e.g. a program on PATH) and its target.
+  const guarded = [...new Set(protect.filter(Boolean).flatMap((p) => [path.join(res(path.dirname(path.resolve(p))), path.basename(p)), res(p)]))];
   return [
     '(version 1)',
     '; Tamma benchmark: writes only inside the run root. Reads allowed.',
@@ -94,4 +95,4 @@ export function writeShims(rr, profileFile, tools, { prelude = {}, dir = rr.dirs
   return made;
 }
 
-const shellQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+export const shellQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;

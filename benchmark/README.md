@@ -175,28 +175,38 @@ starts.
 ## Agents under the write sandbox
 
 Every AI agent of a run writes only inside the run root and its own sign-in folders (sessions, token
-refresh, logs). The sign-in folders are derived per CLI (`signinPaths` in
-`kit/runner/lib/run-sandbox.mjs`): `CLAUDE_CONFIG_DIR` (or `~/.claude` and `~/.claude.json*`),
-`CODEX_HOME` (or `~/.codex`), `~/.local/share|state/opencode` and `~/.config/opencode`,
-`~/.kimi-code`, `~/.gemini`. Nothing else outside the run is writable.
+refresh, logs). Each agent has its own profile, so one cannot write another's sign-in. The sign-in
+folders are derived per CLI (`signinPaths` in `kit/runner/lib/run-sandbox.mjs`):
+`CLAUDE_CONFIG_DIR` (or `~/.claude` and `~/.claude.json` with its lock and temp files), `CODEX_HOME`
+(or `~/.codex`), `~/.local/share/opencode` and `~/.local/state/opencode`, `~/.kimi-code` (but not
+its `bin`, which holds the kimi program), `~/.gemini`. Nothing else outside the run is writable:
+not `~/.config/opencode` (its plugins and commands run in later starts outside the sandbox), and
+not the agent programs themselves. The kit never creates a sign-in folder. Keychain items (Claude
+Code's tokens on macOS) are written by `securityd`, not by the agent, so a token refresh works.
 
-- **The person agent and the judges** (`wrap_kit_agents`): the kit starts them under the profile
-  (`sandbox/kit-agents.sb`). The judges' `npm test` runs inside it too. Claude Code's per-command
-  cwd files go to the run (`CLAUDE_CODE_TMPDIR`). The agy judge is not wrapped: it may apply its own
-  Seatbelt profile.
+- **The person agent and the judges** (`wrap_kit_agents`): the kit starts each under its own profile
+  (`sandbox/kit-<name>.sb`). The judges' `npm test` runs inside it too. Claude Code's per-command cwd
+  files go to the run (`CLAUDE_CODE_TMPDIR`). The agy judge is not wrapped: it may apply its own
+  Seatbelt profile. The result lists them in `kit_agent_sandbox`.
 - **The app's agents** (`wrap_agents`): PATH shims in `<local root>/agent-sandbox/bin` (internal
-  disk; the app cannot use the external volume) run opencode and kimi under the profile, and log each
-  start (`agent_sandbox.started` in the result). opencode gets `--standalone`, so it never attaches to
-  a background `opencode serve --service` outside the run.
+  disk; the app cannot use the external volume) run opencode and kimi under their profiles
+  (`agents-<cli>.sb`). A shim starts the program by the path PATH gave (version managers pick the
+  tool from that name) and logs each start with its arguments (`agent_sandbox.started` and
+  `started_clis` in the result). opencode always gets `--standalone` (unless it was given
+  `--standalone` or `--server`), so it never attaches to a background `opencode serve --service`
+  outside the run.
 - **claude, codex and agy inside the app** are not wrapped. Tamma runs every shell command of a claude
   agent through its own `sandbox-exec` profile, and codex and agy apply their own. macOS cannot nest
   two Seatbelt profiles: a process in one cannot apply another (`sandbox_apply: Operation not
   permitted`, even under `(allow default)`). Their commands are confined by those profiles, which do
-  not yet cap writes to the run root. Such runs record `agent_write_sandbox: "app-profile-uncapped"`.
-  The app-side fix is `TAMMA_SANDBOX_WRITE_ROOTS`, which adds the run's roots to Tamma's own
-  profile; once it lands, the kit will set it.
-- The account probe runs the orchestrator's CLI under the same profile as in the run, so a profile
-  that breaks a CLI is caught before the app starts.
+  not yet cap writes to the run root. The app-side fix is `TAMMA_SANDBOX_WRITE_ROOTS`, which adds the
+  run's roots to Tamma's own profile; once it lands, the kit will set it.
+- **`agent_write_sandbox`** in the result says what held the app's agents, from evidence:
+  `run-root` (every agent the app ran started through a shim), `app-profile-uncapped` (it ran
+  claude, codex or agy), `uncapped` (an agent ran outside the shims: an account with its own
+  `binary`, a driver with no known CLI, no shim, or no start in the log), `off` (`wrap_agents` off).
+- The account probe runs the orchestrator's CLI under the same profile and temp folders as in the
+  run, so a profile that breaks a CLI is caught before the app starts.
 
 ## Tests
 

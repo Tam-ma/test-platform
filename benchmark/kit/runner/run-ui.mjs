@@ -46,7 +46,7 @@ import { CLEANUP_BUDGET_MS, createScoringBudget, evaluateBounded, remainingBudge
 import { runUiQualityCheck, UI_QUALITY_MAX_MS } from './lib/ui-quality.mjs';
 import { ensureBuilt, prepareXctestrun, startToolServer, stopToolServer } from './lib/ui/xcui-server.mjs';
 import { AX_VIDEO_METHOD, ensureAxBuilt, startAxToolServer } from './lib/ui/ax-server.mjs';
-import { agentWriteSandbox, appCliWrap, DRIVER_CLI, kitAgentWrap, pointRunnerAtRun, appEnvFor, finishRunSandbox, sandboxSettings, startRunSandbox, tempEnvFor, writeAgentShims } from './lib/run-sandbox.mjs';
+import { agentWriteSandbox, appCliWrap, DRIVER_CLI, kitAgentWrap, startedFrom, pointRunnerAtRun, appEnvFor, finishRunSandbox, sandboxSettings, startRunSandbox, tempEnvFor, writeAgentShims } from './lib/run-sandbox.mjs';
 import { endOnSignals } from './lib/sandbox/index.mjs';
 import { probeAccount, probeLogins } from './lib/login-probe.mjs';
 import { notStartedFailure } from './lib/not-started.mjs';
@@ -502,9 +502,10 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
   // sandbox, their sign-in folders writable. Other kit CLIs (agy) are not wrapped: they may apply
   // their own Seatbelt profile, which macOS cannot nest.
   const kitWrappable = (who) => String(who?.cli || 'claude').split('/').pop() === 'claude';
+  // Each agent has its own profile: one cannot write another's sign-in folder.
   const kitWho = [personBase(), ...(JUDGE ? roles.judges || [] : [])].filter(kitWrappable);
-  const kitWrap = sb ? kitAgentWrap(sb, SANDBOX, kitWho.map((w) => ({ cli: w.cli || 'claude', env: w.env || {} }))) : null;
-  const withKitWrap = (who) => (kitWrap && kitWrappable(who) ? { ...who, wrap: kitWrap } : who);
+  const kitWraps = new Map(kitWho.map((w) => [w.name ?? 'person', sb ? kitAgentWrap(sb, SANDBOX, w.name ?? 'person', { cli: w.cli || 'claude', env: w.env || {} }) : null]));
+  const withKitWrap = (who) => { const w = kitWrappable(who) ? kitWraps.get(who.name ?? 'person') : null; return w ? { ...who, wrap: w } : who; };
   // wrap_agents: shims put the app's wrappable agents under the run's write sandbox.
   let agentShimLog = null;
   const appLaunchEnv = () => {
@@ -517,9 +518,13 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
   // Which app agents started through a shim (under the write sandbox): read before the local root goes.
   const recordAgentStarts = () => {
     if (!agentShimLog || !result.agent_sandbox) return;
-    try { result.agent_sandbox.started = fs.readFileSync(agentShimLog, 'utf8').split('\n').filter(Boolean).slice(-50).map((l) => mask(l)); } catch {}
+    try {
+      const lines = fs.readFileSync(agentShimLog, 'utf8').split('\n').filter(Boolean);
+      result.agent_sandbox.started_clis = startedFrom(lines);
+      result.agent_sandbox.started = lines.slice(-50).map((l) => mask(l).slice(0, 300));
+    } catch {}
   };
-  result.kit_agent_sandbox = { wrapped: kitWrap ? kitWho.map((w) => w.name ?? 'person') : [], not_wrapped: [personBase(), ...(JUDGE ? roles.judges || [] : [])].filter((w) => !kitWrap || !kitWrappable(w)).map((w) => w.name ?? 'person') };
+  result.kit_agent_sandbox = { wrapped: [...kitWraps].filter(([, w]) => w).map(([n]) => n), not_wrapped: [personBase(), ...(JUDGE ? roles.judges || [] : [])].filter((w) => !withKitWrap(w).wrap).map((w) => w.name ?? 'person') };
   const pre = preflight();
   result.video = { method: pre.recording.method };
   if (pre.problems.length || pre.permissions.length) return stopBeforeStart(pre.problems, pre.permissions);
@@ -533,7 +538,9 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     const acct = ranking.accounts.find((a) => a.account === roles.orchestrator.account);
     const custom = acct?.account_home && typeof acct.account_home === 'object' && acct.account_home.custom ? expandHome(String(acct.account_home.custom).replace('{BENCH_ROOT}', BENCH_ROOT)) : null;
     const acctCli = acct ? DRIVER_CLI[acct.driver] : null;
-    const ap = acct ? probeAccount({ account: acct.account, driver: acct.driver, model: roles.orchestrator.model, home: custom, binary: acct.binary ? expandHome(String(acct.binary)) : null }, { cwd: sb ? sb.rr.dirs.tmp : undefined, wrap: acctCli ? appCliWrap(sb, SANDBOX, acctCli, custom && acctCli === 'claude' ? { CLAUDE_CONFIG_DIR: custom } : custom && acctCli === 'codex' ? { CODEX_HOME: custom } : {}) : null }) : { ok: true, problem: null, probe: null };
+    // Under the same profile and temp/cache folders as in the run (claude, codex, agy: none, as in the app).
+    const acctWrap = acctCli ? appCliWrap(sb, SANDBOX, acctCli) : null;
+    const ap = acct ? probeAccount({ account: acct.account, driver: acct.driver, model: roles.orchestrator.model, home: custom, binary: acct.binary ? expandHome(String(acct.binary)) : null }, { cwd: sb ? sb.rr.dirs.tmp : undefined, wrap: acctWrap, env: acctWrap ? tempEnvFor(sb) : {} }) : { ok: true, problem: null, probe: null };
     result.login_probe = [...lp.probes, ...(ap.probe ? [ap.probe] : [])];
     log(`  login probe: ${result.login_probe.map((p) => `${p.role} ${p.ok ? 'ok' : p.ok === null ? 'not probed' : 'FAILED'}${p.cached ? ' (cached)' : ''}`).join(', ')}`);
     if (!lp.ok || !ap.ok) {
@@ -1160,8 +1167,8 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     // claude, codex or agy agent (its commands are confined by its own profile, not capped to the run).
     try {
       const used = new Set([roles.orchestrator.account, ...Object.values(result.stage_models || {}).flatMap((on) => Object.keys(on).map((k) => k.split('/')[0]))]);
-      const clis = [...used].map((a) => DRIVER_CLI[ranking.accounts.find((x) => x.account === a)?.driver]).filter(Boolean);
-      result.agent_write_sandbox = sb ? agentWriteSandbox(SANDBOX, clis) : 'off';
+      const accounts = [...used].map((a) => ranking.accounts.find((x) => x.account === a) ?? { account: a, driver: null });
+      result.agent_write_sandbox = sb ? agentWriteSandbox(SANDBOX, accounts, { wrapped: result.agent_sandbox?.wrapped ?? [], started: result.agent_sandbox?.started_clis ?? [] }) : 'off';
     } catch {
       result.agent_write_sandbox = 'unknown';
     }
