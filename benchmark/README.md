@@ -216,22 +216,32 @@ Code's tokens on macOS) are written by `securityd`, not by the agent, so a token
   the run's local root (it holds the app home, which the app refuses as too broad) and the sign-in
   folders (the CLIs write their sign-ins themselves, outside this sandbox; a root there would only
   let their commands write them). The result records `app_write_roots`.
-- **The write probe**: while the first Claude turn runs, the kit reads the turn's launcher config
-  (`<app home>/sandbox/launchers/<id>.json`) and runs the app's own `tammad tamma-sandbox-exec` with the
-  same policy but its own marker files, so the app's proof that Claude's commands went through the
-  sandbox is never touched. It writes once to the turn's scratch folder (the control: always
-  writable), once to the home folder and once to `/tmp` (both must be blocked), and once to the write
-  root outside the run folder (written only when the app applied the roots), then removes what it
-  wrote. The result records `write_sandbox_probe`. An app without the roots still holds commands to
-  the run folder: Tamma's default policy writes only the turn's worktree and scratch folder.
+- **The write probe**: while the app runs Claude turns, the kit reads each turn's launcher config
+  (`<app home>/sandbox/launchers/<id>.json`, up to 10 turns) and runs the app's own
+  `tammad tamma-sandbox-exec` with the same policy but its own marker files, so the app's proof that
+  Claude's commands went through the sandbox is never touched. A config is used only if it is an
+  owner-only file next to its launcher, names the app's own `tammad`, and has its run folder inside
+  the run; otherwise nothing is run and it counts against the result. Each write reports its own exit
+  status from inside the sandbox, so "blocked" means the command ran and the write failed: a control
+  write to the turn's scratch folder (must be written), one to the home folder and one to `/tmp` (must
+  be blocked), and one to the write root outside the run folder (written only when the app applied
+  the roots). It removes what it wrote, and anything a killed probe left, before the audit. The result
+  records `write_sandbox_probes`. An app without the roots still holds commands to the run folder:
+  Tamma's default policy writes only the turn's worktree and scratch folder. A run whose folder is
+  outside the write roots (its agent could not write its own work) becomes a setup problem.
+- **Seat runs** use the shared seat folder as the app home, so the run folder is not inside the run:
+  the probe refuses it and claude stays `app-profile-uncapped`.
 - **`agent_write_sandbox`** in the result says what held the app's agents, from evidence:
-  `run-root` (every agent the app ran started through a shim, or is claude with the probe showing
-  its commands held inside the run), `app-profile-uncapped` (it ran codex or agy, or claude without
-  that probe), `uncapped` (an agent ran outside the shims: an account with its own `binary`, a driver
-  with no known CLI, no shim, or no start in the log; or the probe wrote outside the run), `off`
-  (`wrap_agents` off). `agent_write_sandbox_gaps` lists what stays open: Claude Code's own file edits
-  (gated by Tamma's permission rules, not the OS sandbox), codex (its sandbox also lets commands write
-  `/tmp`) and agy (no write cap in the app).
+  `run-root` (every agent the app ran started through a shim, or is claude with every usable probe
+  showing its commands held inside the run and no config refused), `app-profile-uncapped` (it ran
+  codex or agy, or claude without that evidence or with its own `binary`), `uncapped` (an agent ran
+  outside the shims: an account with its own `binary`, a driver with no known CLI, no shim, or no
+  start in the log; or a probe wrote outside the run), `off` (`wrap_agents` off).
+  `agent_write_sandbox_gaps` lists what stays open: Claude Code's own file edits (gated by Tamma's
+  permission rules, not the OS sandbox); that the kit relies on the app's own check that each
+  command went through its launcher and trusts the configs it probed (an agent that can write the
+  app home could write one); codex (its sandbox also lets commands write `/tmp`); and agy (no write
+  cap in the app).
 - The account probe runs the orchestrator's CLI under the same profile and temp folders as in the
   run, so a profile that breaks a CLI is caught before the app starts.
 

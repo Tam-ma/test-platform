@@ -241,7 +241,8 @@ async function oneRun(opts) {
   try {
     out = await oneRunInner(opts, ctx, (sb) => { offSignals = endOnSignals(sb, onSignalEnded); restoreEnv = pointRunnerAtRun(sb); });
   } finally {
-    ctx.writeProbe?.stop({ last: false });
+    // Its leftovers go before the audit looks.
+    await ctx.writeProbe?.stop({ last: false });
     restoreEnv();
     if (ctx.sb) {
       // A --check run writes no result: its sandbox goes when its audit is clean, like a run that never started.
@@ -520,8 +521,8 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
       const roots = SANDBOX.appWriteRoots ? appWriteRoots(sb, home) : [];
       if (roots.length) env = { ...env, TAMMA_SANDBOX_WRITE_ROOTS: roots.join(path.delimiter) };
       result.app_write_roots = roots.map((r) => mask(r));
-      ctx.writeProbe?.stop({ last: false });
-      ctx.writeProbe = startLauncherProbe({ appHome: home, roots, runId: id, work: path.join(sb.rr.local, 'write-probe'), log });
+      // One probe per run: a relaunch keeps the one that is watching.
+      ctx.writeProbe ??= startLauncherProbe({ appHome: home, tammad: app.tammad, inside: [sb.rr.local, sb.rr.projects], roots, runId: id, work: path.join(sb.rr.local, 'write-probe'), log });
     }
     if (!(SANDBOX.wrapAgents && sb && sb.sandboxed)) return env;
     const sh = writeAgentShims(sb, SANDBOX, env);
@@ -1177,15 +1178,23 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     // until it has, the result says so, and the import treats a sandboxed run without an audit as a leak.
     if (sb) result.sandbox = { run_root: mask(sb.rr.root), audit: 'pending' };
     recordAgentStarts();
-    const probe = ctx.writeProbe?.stop() ?? null;
+    const probes = (await ctx.writeProbe?.stop()) ?? [];
     ctx.writeProbe = null;
-    if (probe) result.write_sandbox_probe = { ...probe, app_write_roots: probe.app_write_roots?.map((r) => mask(r)) ?? null, run_folder: probe.run_folder ? mask(probe.run_folder) : null };
+    if (sb && sb.sandboxed) result.write_sandbox_probes = probes.map((p) => ({ ...p, app_write_roots: p.app_write_roots?.map((r) => mask(r)) ?? null, run_folder: p.run_folder ? mask(p.run_folder) : null }));
+    // With write roots, the app lets commands write the run folder only when a root holds it: one
+    // that does not is a run whose agent could not write its own work, a setup problem.
+    if (probes.some((p) => p.run_folder_in_roots === false)) {
+      result.outcome_before_setup_check = result.outcome;
+      result.outcome = 'setup_problem';
+      result.setup_problems = [...(result.setup_problems ?? []), "the app's run folder is outside TAMMA_SANDBOX_WRITE_ROOTS: the agent's commands could not write its own work"];
+      if (result.kit_checks) { result.kit_checks.pass_before_setup_check = result.kit_checks.pass; result.kit_checks.pass = false; }
+    }
     // Which agents' writes the run's sandbox capped, from evidence (runner/lib/run-sandbox.mjs
     // agentWriteSandbox): the shims' start log for the wrapped CLIs, the probe for Claude.
     try {
       const used = new Set([roles.orchestrator.account, ...Object.values(result.stage_models || {}).flatMap((on) => Object.keys(on).map((k) => k.split('/')[0]))]);
       const accounts = [...used].map((a) => ranking.accounts.find((x) => x.account === a) ?? { account: a, driver: null });
-      const w = sb ? agentWriteSandbox(SANDBOX, accounts, { wrapped: result.agent_sandbox?.wrapped ?? [], started: result.agent_sandbox?.started_clis ?? [], probe, inside: [sb.rr.local, sb.rr.projects] }) : { value: 'off', gaps: [] };
+      const w = sb ? agentWriteSandbox(SANDBOX, accounts, { wrapped: result.agent_sandbox?.wrapped ?? [], started: result.agent_sandbox?.started_clis ?? [], probes, inside: [sb.rr.local, sb.rr.projects] }) : { value: 'off', gaps: [] };
       result.agent_write_sandbox = w.value;
       result.agent_write_sandbox_gaps = w.gaps;
     } catch {

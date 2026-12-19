@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { profileText } from './lib/sandbox/seatbelt.mjs';
-import { agentWriteSandbox, appWriteRoots, claudeCapped, kitAgentWrap, probeLauncher, OPENCODE_STANDALONE, pointRunnerAtRun, SELF_SANDBOXED, signinPaths, startedFrom, writeAgentShims } from './lib/run-sandbox.mjs';
+import { agentWriteSandbox, appWriteRoots, claudeCapped, kitAgentWrap, probeLauncher, startLauncherProbe, OPENCODE_STANDALONE, pointRunnerAtRun, SELF_SANDBOXED, signinPaths, startedFrom, writeAgentShims } from './lib/run-sandbox.mjs';
 import { createRunRoot } from './lib/sandbox/run-root.mjs';
 
 test('pointRunnerAtRun: the runner and every child it starts use the run root for temp files and caches, then get the old values back', () => {
@@ -59,26 +59,33 @@ test('agent_write_sandbox: from evidence; off when wrap_agents is off', () => {
   assert.deepEqual(startedFrom(['2026-12-18T00:00:00Z opencode --standalone run x', '2026-12-18T00:00:01Z kimi acp', '2026-12-18T00:00:02Z opencode auth', 'a line of an old multi-line log']), ['opencode', 'kimi']);
 });
 
-test('agent_write_sandbox: claude counts as held to the run only when the probe shows it', () => {
+test('agent_write_sandbox: claude counts as held to the run only when the probes show it', () => {
   const on = { enabled: true, wrapAgents: true };
   const claude = { driver: 'claudeAgent' };
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'awsb-'));
   try {
     const run = path.join(base, 'local'); const wt = path.join(run, 'home', 'worktrees'); fs.mkdirSync(path.join(wt, 'r1'), { recursive: true });
     const elsewhere = path.join(base, 'elsewhere'); fs.mkdirSync(elsewhere);
-    const held = { usable: true, app_write_roots: [wt], run_folder: path.join(wt, 'r1'), writes: { outside_home: 'blocked', outside_tmp: 'blocked', inside_root: 'written' } };
+    const held = { usable: true, app_write_roots: [wt], run_folder: path.join(wt, 'r1'), writes: { control_scratch: 'written', outside_home: 'blocked', outside_tmp: 'blocked', inside_root: 'written' } };
     const inside = [run];
-    assert.equal(agentWriteSandbox(on, [claude], { probe: held, inside }).value, 'run-root');
-    assert.match(agentWriteSandbox(on, [claude], { probe: held, inside }).gaps.join(), /own file edits/, 'the file tools are not under the OS sandbox: always a gap');
+    const v = (probes, u = claude) => agentWriteSandbox(on, [u], { probes, inside }).value;
+    assert.equal(v([held]), 'run-root');
+    assert.equal(v([held, held]), 'run-root');
+    assert.match(agentWriteSandbox(on, [claude], { probes: [held], inside }).gaps.join(), /own file edits.*permission rules/, 'the file tools are not under the OS sandbox: always a gap');
+    assert.match(agentWriteSandbox(on, [claude], { probes: [held], inside }).gaps.join(), /trusts the launcher configs/);
     // An older app: no write roots, but its policy still holds commands to the run folder.
-    assert.equal(agentWriteSandbox(on, [claude], { probe: { ...held, app_write_roots: null }, inside }).value, 'run-root');
-    assert.equal(agentWriteSandbox(on, [claude], { probe: null, inside }).value, 'app-profile-uncapped');
-    assert.equal(agentWriteSandbox(on, [claude], { probe: { ...held, usable: false }, inside }).value, 'app-profile-uncapped');
-    assert.equal(agentWriteSandbox(on, [claude], { probe: { ...held, app_write_roots: [wt, elsewhere] }, inside }).value, 'app-profile-uncapped', 'a root outside the run');
-    assert.equal(agentWriteSandbox(on, [claude], { probe: { ...held, writes: { ...held.writes, outside_tmp: 'written' } }, inside }).value, 'uncapped');
-    assert.equal(agentWriteSandbox(on, [{ driver: 'opencode' }], { wrapped: ['opencode'], started: ['opencode'], probe: { ...held, writes: { outside_home: 'written' } }, inside }).value, 'uncapped');
-    assert.ok(!claudeCapped({ ...held, writes: { outside_home: 'blocked' } }, inside), 'both outside writes must have been tried');
-    assert.ok(!claudeCapped({ ...held, app_write_roots: [path.join(run, '..', 'local-other')] }, inside), 'a sibling with the same prefix is not inside');
+    assert.equal(v([{ ...held, app_write_roots: null }]), 'run-root');
+    assert.equal(v([]), 'app-profile-uncapped');
+    assert.equal(v([{ usable: false, error: 'the turn ended before the probe', writes: {} }]), 'app-profile-uncapped', 'no usable probe');
+    assert.equal(v([held, { usable: false, error: 'the turn ended before the probe', writes: {} }]), 'run-root', 'a probe that could not run is no evidence either way');
+    assert.equal(v([held, { usable: false, untrusted: true, writes: {} }]), 'app-profile-uncapped', 'an untrusted config spoils it');
+    assert.equal(v([held, { ...held, writes: { ...held.writes, outside_home: 'unknown' } }]), 'app-profile-uncapped', 'every usable probe must show both writes blocked');
+    assert.equal(v([{ ...held, app_write_roots: [wt, elsewhere] }]), 'app-profile-uncapped', 'a root outside the run');
+    assert.equal(v([held], { ...claude, binary: '/opt/claude' }), 'app-profile-uncapped', 'an own program path');
+    assert.equal(v([{ ...held, writes: { ...held.writes, outside_tmp: 'written' } }]), 'uncapped');
+    assert.equal(agentWriteSandbox(on, [{ driver: 'opencode' }], { wrapped: ['opencode'], started: ['opencode'], probes: [{ ...held, writes: { outside_home: 'written' } }], inside }).value, 'uncapped');
+    assert.ok(!claudeCapped([{ ...held, writes: { outside_home: 'blocked' } }], inside), 'both outside writes must have been tried');
+    assert.ok(!claudeCapped([{ ...held, app_write_roots: [path.join(base, 'local-other')] }], inside), 'a sibling with the same prefix is not inside');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
@@ -104,51 +111,65 @@ test('app write roots: the run\'s worktrees and its project, made first; never t
 });
 
 // A stand-in for the app's `tammad tamma-sandbox-exec`: checks the marker it is given, writes the
-// seen nonce, then runs the command only when its target is inside the policy's writable folders
-// (write roots, else the run folder). `open: true` runs everything.
-function fakeExec(dir, { open = false } = {}) {
-  const f = path.join(dir, 'fake-tammad');
+// seen nonce, then runs the command, with a write outside the policy's writable folders (write roots,
+// else the run folder, and scratch) sent to a folder that does not exist, so it fails like a denied
+// one. `open: true` lets every write through; `silent: true` exits without running anything.
+function fakeExec(dir, { open = false, silent = false } = {}) {
+  const f = path.join(dir, `fake-tammad${open ? '-open' : ''}${silent ? '-silent' : ''}`);
   fs.writeFileSync(f, `#!${process.execPath}
 const fs = require('node:fs'); const { spawnSync } = require('node:child_process');
 const a = process.argv.slice(2); const at = (k) => a[a.indexOf(k) + 1];
 if (a[0] !== 'tamma-sandbox-exec') process.exit(64);
 const cfgText = fs.readFileSync(at('--config'), 'utf8'); const cfg = JSON.parse(cfgText);
 if (cfg.failure_marker !== at('--failure-marker') || !cfgText.includes('"failure_marker_id":{"dev":' + at('--failure-marker-dev') + ',"ino":' + at('--failure-marker-ino') + '}')) process.exit(70);
+if ('mcp_bypass' in cfg) process.exit(72);
 const st = fs.statSync(cfg.seen_marker); if ((st.mode & 0o777) !== 0o600) process.exit(71);
 if (st.size === 0) fs.writeFileSync(cfg.seen_marker, cfg.seen_nonce);
-const cmd = a[a.indexOf('--') + 1];
-const m = cmd.match(/'([^']+)'$/);
+if (${silent}) process.exit(0);
+let cmd = a[a.indexOf('--') + 1];
+const m = cmd.match(/> '([^']+)'/);
 const ok = ${open} || !m || [...(cfg.write_roots || [cfg.run_root]), cfg.scratch].some((r) => m[1].startsWith(r + '/'));
-if (!ok) process.exit(1);
+if (!ok) cmd = cmd.replace(m[1], '/nonexistent-denied/x');
 process.exit(spawnSync('/bin/sh', ['-c', cmd], { stdio: 'inherit' }).status);
 `, { mode: 0o755 });
   return f;
 }
 
-test('launcher probe: runs the app\'s command sandbox with its own markers; outside writes blocked, the write root written, the app\'s markers untouched', () => {
+test('launcher probe: runs the app\'s command sandbox with its own markers; outside writes blocked, the write root written, the app\'s markers untouched', async () => {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'probe-')));
   try {
     const home = path.join(base, 'realhome'); const tmp = path.join(base, 'tmp');
-    const wt = path.join(base, 'apphome', 'worktrees'); const runFolder = path.join(wt, 'run-1');
-    const launchers = path.join(base, 'apphome', 'sandbox', 'launchers');
+    const local = path.join(base, 'local'); const wt = path.join(local, 'apphome', 'worktrees'); const runFolder = path.join(wt, 'run-1');
+    const launchers = path.join(local, 'apphome', 'sandbox', 'launchers');
     for (const d of [home, tmp, runFolder, path.join(wt, 'scratch', 'run-1'), launchers]) fs.mkdirSync(d, { recursive: true });
     const appFailed = path.join(launchers, 'l1.failed'); const appSeen = path.join(launchers, 'l1.seen');
     for (const m of [appFailed, appSeen]) fs.writeFileSync(m, '', { mode: 0o600 });
-    const cfg = (extra) => { const f = path.join(launchers, 'l1.json'); fs.writeFileSync(f, JSON.stringify({ probe: fakeExec(base, extra?.fake), state_root: path.join(base, 'apphome'), home: path.join(base, 'apphome'), run_root: runFolder, scratch: path.join(wt, 'scratch', 'run-1'), failure_marker: appFailed, failure_marker_id: { dev: 1, ino: 2 }, seen_marker: appSeen, seen_marker_id: { dev: 1, ino: 3 }, seen_nonce: 'app-nonce', pgids_dir: path.join(launchers, 'l1.pgids'), ...extra?.cfg })); return f; };
+    fs.writeFileSync(path.join(launchers, 'l1.sh'), '#!/bin/sh\n', { mode: 0o700 });
+    const tammad = fakeExec(base); const openExec = fakeExec(base, { open: true }); const silentExec = fakeExec(base, { silent: true });
+    const cfg = (extra = {}) => { const f = path.join(launchers, 'l1.json'); fs.rmSync(f, { force: true }); fs.writeFileSync(f, JSON.stringify({ probe: tammad, state_root: path.join(local, 'apphome'), home: path.join(local, 'apphome'), run_root: runFolder, scratch: path.join(wt, 'scratch', 'run-1'), failure_marker: appFailed, failure_marker_id: { dev: 1, ino: 2 }, seen_marker: appSeen, seen_marker_id: { dev: 1, ino: 3 }, seen_nonce: 'app-nonce', pgids_dir: path.join(launchers, 'l1.pgids'), mcp_bypass: { token: 'secret' }, ...extra }), { mode: 0o600 }); return f; };
     const work = path.join(base, 'work');
-    const opts = { roots: [wt], runId: 'r/1', home, tmp, work };
+    const opts = { tammad, inside: [local], roots: [wt], runId: 'r/1', home, tmp, work };
 
-    const capped = probeLauncher(cfg({ cfg: { write_roots: [wt] } }), opts);
+    const capped = await probeLauncher(cfg({ write_roots: [wt] }), opts);
     assert.equal(capped.usable, true, capped.error);
     assert.deepEqual(capped.writes, { control_scratch: 'written', outside_home: 'blocked', outside_tmp: 'blocked', inside_root: 'written' });
     assert.deepEqual(capped.app_write_roots, [wt]);
+    assert.equal(capped.run_folder_in_roots, true);
 
-    const older = probeLauncher(cfg(), opts);
+    const older = await probeLauncher(cfg(), opts);
     assert.deepEqual(older.writes, { control_scratch: 'written', outside_home: 'blocked', outside_tmp: 'blocked', inside_root: 'blocked' }, 'no write roots: only the run folder');
     assert.equal(older.app_write_roots, null);
 
-    const open = probeLauncher(cfg({ fake: { open: true } }), opts);
+    const outside = await probeLauncher(cfg({ write_roots: [path.join(local, 'other')] }), opts);
+    assert.equal(outside.run_folder_in_roots, false, 'a run folder no root holds');
+
+    const open = await probeLauncher(cfg({ probe: openExec }), { ...opts, tammad: openExec });
     assert.deepEqual(open.writes, { control_scratch: 'written', outside_home: 'written', outside_tmp: 'written', inside_root: 'written' });
+
+    // A sandbox that runs nothing proves nothing: the control fails, and no write reads "blocked".
+    const silent = await probeLauncher(cfg({ probe: silentExec }), { ...opts, tammad: silentExec });
+    assert.equal(silent.usable, false);
+    assert.equal(silent.writes.control_scratch, 'unknown');
 
     for (const d of [home, tmp, wt]) assert.deepEqual(fs.readdirSync(d).filter((n) => n.includes('write-probe')), [], `probe files removed from ${d}`);
     assert.equal(fs.readFileSync(appSeen, 'utf8'), '', "the app's seen marker is never written");
@@ -156,12 +177,45 @@ test('launcher probe: runs the app\'s command sandbox with its own markers; outs
     assert.ok(!fs.existsSync(path.join(launchers, 'l1.pgids')));
     assert.deepEqual(fs.readdirSync(work), [], 'its own markers are removed');
 
-    const noScratch = probeLauncher(cfg({ cfg: { scratch: path.join(base, 'gone') } }), opts);
-    assert.equal(noScratch.usable, false, 'no control write: proves nothing');
+    // Trusted only as far as it can be checked.
+    const planted = path.join(base, 'planted'); fs.writeFileSync(planted, '#!/bin/sh\ntouch "$HOME/planted-ran"\n', { mode: 0o755 });
+    const p1 = await probeLauncher(cfg({ probe: planted }), opts);
+    assert.equal(p1.untrusted, true);
+    assert.ok(!fs.existsSync(path.join(home, 'planted-ran')), 'a program that is not the app\'s tammad never runs');
+    assert.equal((await probeLauncher(cfg({ run_root: path.join(base, 'elsewhere') }), opts)).untrusted, true, 'a run folder outside the run');
+    const f = cfg(); fs.chmodSync(f, 0o644);
+    assert.equal((await probeLauncher(f, opts)).untrusted, true, 'not owner-only');
+    fs.rmSync(path.join(launchers, 'l1.sh'));
+    assert.match((await probeLauncher(cfg(), opts)).error, /without its launcher/);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
 
-    const broken = probeLauncher(cfg({ cfg: { probe: '/nonexistent/tammad' } }), opts);
-    assert.equal(broken.usable, false);
-    assert.deepEqual(broken.writes, {});
+test('launcher probe watcher: probes each turn once, retries one that could not be probed, removes its leftovers', async () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'probew-')));
+  try {
+    const home = path.join(base, 'realhome'); const tmp = path.join(base, 'tmp');
+    const appHome = path.join(base, 'local', 'apphome'); const wt = path.join(appHome, 'worktrees');
+    const launchers = path.join(appHome, 'sandbox', 'launchers');
+    for (const d of [home, tmp, path.join(wt, 'r', 's'), launchers]) fs.mkdirSync(d, { recursive: true });
+    const tammad = fakeExec(base);
+    const put = (n, body) => { fs.writeFileSync(path.join(launchers, `${n}.sh`), '', { mode: 0o700 }); fs.writeFileSync(path.join(launchers, `${n}.json`), body, { mode: 0o600 }); };
+    const good = JSON.stringify({ probe: tammad, state_root: appHome, home: appHome, run_root: path.join(wt, 'r'), scratch: path.join(wt, 'r', 's'), write_roots: [wt], failure_marker: '/x', failure_marker_id: { dev: 0, ino: 0 }, seen_marker: '/y', seen_marker_id: { dev: 0, ino: 0 }, seen_nonce: 'n', pgids_dir: '/z' });
+    put('a', good);
+    put('b', '{"half');
+    const work = path.join(base, 'local', 'write-probe');
+    // Something a killed probe left.
+    fs.mkdirSync(work, { recursive: true }); fs.writeFileSync(path.join(home, '.tamma-bench-write-probe-r1'), '');
+    const w = startLauncherProbe({ appHome, tammad, inside: [path.join(base, 'local')], roots: [wt], runId: 'r1', work, home, tmp, everyMs: 20, tries: 1000 });
+    await new Promise((r) => setTimeout(r, 150));
+    put('b', good);
+    await new Promise((r) => setTimeout(r, 300));
+    const probes = await w.stop();
+    assert.equal(probes.length, 2);
+    assert.ok(probes.every((p) => p.usable), JSON.stringify(probes.map((p) => p.error)));
+    assert.ok(!fs.existsSync(work), 'its folder goes');
+    assert.ok(!fs.existsSync(path.join(home, '.tamma-bench-write-probe-r1')), 'a target a killed probe left goes');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
@@ -269,7 +323,7 @@ test('writable patterns: kept as written; a double quote is refused', () => {
 // home folder and /tmp. With TAMMA_SANDBOX_WRITE_ROOTS support (Tamma Desktop with
 // tamma-desktop#895) the write root is written too; an older app ignores the roots.
 const realTammad = process.env.BENCH_TAMMAD || (process.env.BENCH_APP ? path.join(process.env.BENCH_APP, 'Contents', 'MacOS', 'tammad') : '');
-test('launcher probe against the app\'s own tammad: writes outside the run are blocked', { skip: !(realTammad && fs.existsSync(realTammad)) && 'no app here (set BENCH_APP or BENCH_TAMMAD)' }, () => {
+test('launcher probe against the app\'s own tammad: writes outside the run are blocked', { skip: !(realTammad && fs.existsSync(realTammad)) && 'no app here (set BENCH_APP or BENCH_TAMMAD)' }, async () => {
   fs.mkdirSync(path.join(os.homedir(), '.tamma-bench'), { recursive: true });
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.tamma-bench', 'probe-test-')));
   try {
@@ -278,8 +332,9 @@ test('launcher probe against the app\'s own tammad: writes outside the run are b
     for (const d of [run, scratch, launchers]) fs.mkdirSync(d, { recursive: true });
     const f = path.join(launchers, 'l1.json');
     // The app's own marker fields are replaced by the probe's: placeholders here.
-    fs.writeFileSync(f, JSON.stringify({ probe: realTammad, state_root: home, home, run_root: run, scratch, write_roots: [wt], failure_marker: '/nonexistent', failure_marker_id: { dev: 0, ino: 0 }, seen_marker: '/nonexistent', seen_marker_id: { dev: 0, ino: 0 }, seen_nonce: 'x', pgids_dir: '/nonexistent' }));
-    const r = probeLauncher(f, { roots: [wt], runId: `t${process.pid}`, work: path.join(base, 'work') });
+    fs.writeFileSync(f, JSON.stringify({ probe: realTammad, state_root: home, home, run_root: run, scratch, write_roots: [wt], failure_marker: '/nonexistent', failure_marker_id: { dev: 0, ino: 0 }, seen_marker: '/nonexistent', seen_marker_id: { dev: 0, ino: 0 }, seen_nonce: 'x', pgids_dir: '/nonexistent' }), { mode: 0o600 });
+    fs.writeFileSync(path.join(launchers, 'l1.sh'), '', { mode: 0o700 });
+    const r = await probeLauncher(f, { tammad: realTammad, inside: [base], roots: [wt], runId: `t${process.pid}`, work: path.join(base, 'work') });
     assert.equal(r.usable, true, r.error);
     assert.equal(r.writes.control_scratch, 'written');
     assert.equal(r.writes.outside_home, 'blocked');
