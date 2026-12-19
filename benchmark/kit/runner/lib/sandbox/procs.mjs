@@ -130,10 +130,12 @@ function selfAndAncestors(table) {
  * runStart: ms; orphans started before it are never the run's.
  * adoptParent(row): a parent that started after the run and matches is the run's too (the app,
  * which LaunchServices starts outside the runner's tree, found through its daemon in the roots).
+ * runnerChildren: the runner's own children that started after the run began are the run's (a
+ * runner process that runs one run at a time: everything it starts belongs to that run).
  * Returns { procs, bystanders, adopted } (bystanders: in the roots by cwd or command line, but not
  * the run's; adopted: parents taken in through adoptParent).
  */
-export function runProcesses({ roots = [], tracked = new Map(), runStart = 0, adoptParent = null, table = listProcesses(), cwds = null } = {}) {
+export function runProcesses({ roots = [], tracked = new Map(), runStart = 0, adoptParent = null, runnerChildren = false, table = listProcesses(), cwds = null } = {}) {
   const exclude = selfAndAncestors(table);
   const byPid = new Map(table.map((r) => [r.pid, r]));
   const children = new Map();
@@ -155,6 +157,7 @@ export function runProcesses({ roots = [], tracked = new Map(), runStart = 0, ad
     const r = byPid.get(pid);
     if (r && r.start === start) addTree(pid);
   }
+  if (runnerChildren) for (const c of children.get(process.pid) ?? []) if (byPid.get(c).start >= runStart - 1000) addTree(c);
   const bystanders = [];
   const adopted = [];
   if (roots.length) {
@@ -186,9 +189,10 @@ export function runProcesses({ roots = [], tracked = new Map(), runStart = 0, ad
 
 /** Samples the run's process set (and its listeners and written files) while the run goes. */
 export class Tracker {
-  constructor({ roots = [], intervalMs = 1000, watchDirs = [], runStart = Date.now(), adoptParent = null, onSample = null } = {}) {
+  constructor({ roots = [], intervalMs = 1000, watchDirs = [], runStart = Date.now(), adoptParent = null, runnerChildren = false, onSample = null } = {}) {
     this.roots = roots;
     this.adoptParent = adoptParent;
+    this.runnerChildren = runnerChildren;
     this.watchDirs = watchDirs; // files under these (outside the roots) written by the run are recorded for the audit
     this.written = new Set();
     this.intervalMs = intervalMs;
@@ -215,7 +219,7 @@ export class Tracker {
   sample(table = null) {
     try {
       table ??= listProcesses();
-      const { procs, bystanders, adopted } = runProcesses({ roots: this.roots, tracked: this.tracked, runStart: this.runStart, adoptParent: this.adoptParent, table });
+      const { procs, bystanders, adopted } = runProcesses({ roots: this.roots, tracked: this.tracked, runStart: this.runStart, adoptParent: this.adoptParent, runnerChildren: this.runnerChildren, table });
       for (const a of adopted) this.tracked.set(a.pid, a.start);
       for (const r of procs) {
         const id = identity(r);
@@ -257,7 +261,7 @@ export class Tracker {
     const tracked = new Map(this.tracked);
     const byPid = new Map(table.map((r) => [r.pid, r]));
     for (const s of this.seen.values()) if (byPid.get(s.pid)?.start === s.start) tracked.set(s.pid, s.start);
-    const { procs, bystanders } = runProcesses({ roots: this.roots, tracked, runStart: this.runStart, adoptParent: this.adoptParent, table });
+    const { procs, bystanders } = runProcesses({ roots: this.roots, tracked, runStart: this.runStart, adoptParent: this.adoptParent, runnerChildren: this.runnerChildren, table });
     for (const b of bystanders) this.bystanders.set(b.pid, b.command);
     for (const r of procs) {
       this.bystanders.delete(r.pid);

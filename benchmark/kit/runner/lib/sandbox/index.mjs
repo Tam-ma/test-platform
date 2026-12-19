@@ -23,8 +23,10 @@ export { retain, sweepOld, defaultBases, loadRunRoot };
  * folder): processes in them are the run's, they are writable, but they are never deleted.
  * adoptParent(row): a parent of a run process that started after the run and matches is the run's
  * too (the app, which LaunchServices starts outside the runner's tree, found through its daemon).
+ * runnerChildren: everything this process starts after beginRun is the run's (a runner that runs one
+ * run at a time).
  */
-export async function beginRun({ runId, localId = null, bases = {}, scanTargets = defaultScanTargets(), ignore = [], extraRoots = [], extraWritable = [], adoptParent = null, graceMs = 10_000, intervalMs = 2000, requireSandbox = true } = {}) {
+export async function beginRun({ runId, localId = null, bases = {}, scanTargets = defaultScanTargets(), ignore = [], extraRoots = [], extraWritable = [], adoptParent = null, runnerChildren = false, graceMs = 10_000, intervalMs = 2000, requireSandbox = true } = {}) {
   const haveSandbox = sandboxAvailable();
   if (requireSandbox && !haveSandbox) throw new Error('sandbox: sandbox-exec is not available on this machine; not starting');
   const rr = createRunRoot({ runId, localId, ...bases });
@@ -39,6 +41,7 @@ export async function beginRun({ runId, localId = null, bases = {}, scanTargets 
     intervalMs,
     runStart: start,
     adoptParent,
+    runnerChildren,
     watchDirs: scanTargets.map((t) => t.dir),
     onSample: () => { if (Date.now() - lastBeat > 30_000) { lastBeat = Date.now(); touchAlive(rr); } },
   }).start();

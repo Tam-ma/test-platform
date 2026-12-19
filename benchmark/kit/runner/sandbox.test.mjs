@@ -88,6 +88,14 @@ test('ownership: whole-path matching, pid reuse, run ids as whole tokens', () =>
   const r = runProcesses({ roots: ['/r/proj'], tracked: new Map(), runStart: 4000, table: t2, cwds });
   assert.deepEqual(r.procs.map((x) => x.pid), [602], 'only the orphan started after the run is the run\'s');
   assert.deepEqual(r.bystanders.map((x) => x.pid).sort(), [601, 603]);
+  // runnerChildren: the runner's children started after the run are the run's; older ones are not.
+  const t3 = [
+    { pid: process.pid, ppid: 1, pgid: process.pid, start: 1, command: 'runner', zombie: false },
+    { pid: 700, ppid: process.pid, pgid: 700, start: 5000, command: 'judge', zombie: false },
+    { pid: 701, ppid: 700, pgid: 700, start: 5001, command: 'npm test', zombie: false },
+    { pid: 702, ppid: process.pid, pgid: 702, start: 100, command: 'earlier child', zombie: false },
+  ];
+  assert.deepEqual(runProcesses({ runnerChildren: true, runStart: 4000, table: t3 }).procs.map((x) => x.pid).sort(), [700, 701]);
 });
 
 test('tree kill: stops the tracked child, its grandchild and a detached child whose parent exited', { skip: process.platform === 'win32' }, async () => {
