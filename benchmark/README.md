@@ -53,8 +53,9 @@ Each real run checks, with one cheap call each, that every login it depends on c
 A login that cannot answer (signed out, payment due, out of usage) stops the run before the app
 starts: the run is a `setup_problem` with the CLI's own error and, when the CLI says, the reset time
 (`login_probe` and a `provider_quota` or `login` failure in the setup-problem file). The batch then
-stops with a `STOPPED` notice instead of spending runs on it. Successful probes are reused for 15
-minutes.
+stops with a `STOPPED` notice instead of spending runs on it. A CLI that is not installed is reported
+as not probed, never as a refusal. Each run probes again (one cheap call per login; runs are separate
+processes).
 
 ## A run that did not start always says why
 
@@ -76,7 +77,14 @@ off, see below), `agent_writable` and `ignore`. The result records `machine_leak
 shows runs with setup problems and runs that left files or processes. For the length of a run the
 runner's own TMPDIR and cache variables point into the run root, so everything the kit starts (the
 project's baseline `npm test`, git, npm) writes its temp files there. Before this, the roombook
-project's tests left a `roombook-*` folder in the real `$TMPDIR` on every run.
+project's tests left a `roombook-*` folder in the real `$TMPDIR` on every run. The app and its
+daemon get their temp and cache folders under the run's local root (`<local>/ext/`) on the internal
+disk, because macOS does not let the app use the external volume.
+
+A run stopped by Ctrl-C, SIGTERM or SIGHUP is still stopped and audited; it is written to
+`logs/interrupted-ui__<run>.json` (not a result, so the batch runs it again). A result is written
+with `sandbox.audit: "pending"` and gets the audit right after; the import fails the leak check of a
+sandboxed run whose audit never finished. A `--check` run's sandbox is removed when its audit is clean.
 
 **One root per run.** `beginRun({ runId })` creates:
 

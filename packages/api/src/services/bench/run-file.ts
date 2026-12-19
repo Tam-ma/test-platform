@@ -100,6 +100,8 @@ export const runFileSchema = z.looseObject({
     })
     .nullable()
     .optional(),
+  // Where the run's sandbox was, and whether its leak audit finished ('pending' until it has).
+  sandbox: z.looseObject({ audit: str }).nullable().optional(),
   asked_before_building: bool,
   ambiguity: z
     .looseObject({

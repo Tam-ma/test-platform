@@ -17,19 +17,24 @@ if (!dir || !fs.existsSync(dir)) {
 }
 const runsBase = fs.existsSync(defaultBases().runsBase) ? fs.realpathSync(defaultBases().runsBase) : null;
 let done = 0;
-for (const name of fs.readdirSync(dir).filter((n) => n.endsWith('.json') && !n.includes('.timeline'))) {
+// Results and the attempts the batch set aside (attempts/) both name their run roots.
+const files = [dir, path.join(dir, 'attempts')].filter((d) => fs.existsSync(d)).flatMap((d) => fs.readdirSync(d).filter((n) => n.endsWith('.json') && !n.includes('.timeline')).map((n) => path.join(d, n)));
+for (const file of files) {
   let r;
-  try { r = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')); } catch { continue; }
+  try { r = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { continue; }
   const root = r?.sandbox?.run_root;
   if (!root || !runsBase) continue;
   // Only a root directly under the runs base, by name: never a path taken as given.
   const id = path.basename(root);
   const real = path.join(runsBase, id);
   if (!fs.existsSync(path.join(real, '.bench-run.json'))) continue;
-  if (fs.existsSync(path.join(real, '.retained'))) continue;
+  // `.retained` is written first; a retention cut short (its local or project folder still there) is done again.
+  let rr;
+  try { rr = loadRunRoot(real); } catch (e) { console.error(`skipped ${real}: ${e.message}`); continue; }
+  if (fs.existsSync(path.join(real, '.retained')) && !fs.existsSync(rr.local) && !fs.existsSync(rr.projects)) continue;
   if (args.dry) { console.log(`would retain ${real}`); continue; }
   try {
-    const st = retain(loadRunRoot(real));
+    const st = retain(rr);
     done++;
     console.log(`retained ${real}: kept ${st.kept.length} file(s), removed ${(st.removedBytes / 1e6).toFixed(1)} MB${st.errors.length ? `, ${st.errors.length} error(s): ${st.errors.slice(0, 3).join('; ')}` : ''}`);
   } catch (e) {

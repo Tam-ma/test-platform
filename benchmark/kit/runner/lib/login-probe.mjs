@@ -8,7 +8,6 @@ import { cleanEnv, expandHome } from './app.mjs';
 import { mask, run } from './util.mjs';
 
 const PROMPT = 'Reply with the single word OK.';
-const OK_RE = /\bok\b/i;
 const CACHE_MS = 15 * 60 * 1000;
 const cache = new Map();
 
@@ -16,7 +15,8 @@ const cache = new Map();
 export function probeCommand(who) {
   const cli = who.cli || 'claude';
   const bin = who.bin || cli;
-  const base = String(bin).split('/').pop();
+  // The kind comes from the named CLI; `bin` may be any path to it.
+  const base = String(who.cli || bin).split('/').pop();
   if (base === 'codex') return { cmd: bin, args: ['exec', '--json', '-m', who.model, '--skip-git-repo-check', '-'], input: PROMPT, kind: 'codex' };
   if (base === 'agy') return { cmd: bin, args: ['--print', PROMPT, '--model', who.model, '--output-format', 'json'], input: undefined, kind: 'agy' };
   if (base === 'opencode') return { cmd: bin, args: ['run', '-m', who.model, '--format', 'json', '--archived', PROMPT], input: '', kind: 'opencode' };
@@ -62,7 +62,7 @@ export function resetFrom(text, { retryAfterMs = null, now = Date.now() } = {}) 
 /** Read one probe's output: { ok, error, resets_at? }. Pure, for tests. */
 export function readProbe(kind, r, { now = Date.now() } = {}) {
   const res = readProbeInner(kind, r);
-  if (res.ok) return res;
+  if (res.ok !== false) return { ok: res.ok, error: res.error };
   const resets = resetFrom(`${res.error} ${res.rawError ?? ''}`, { retryAfterMs: res.retryAfterMs, now });
   return { ok: false, error: res.error, ...(resets ? { resets_at: resets } : {}) };
 }
@@ -71,39 +71,44 @@ function readProbeInner(kind, r) {
   const text = `${r.stdout || ''}\n${r.stderr || ''}`;
   // Links in provider errors can carry account or workspace ids: never kept.
   const clip = (s) => mask(String(s || '').replace(/https?:\/\/\S+/g, '<link>').replace(/\s+/g, ' ').trim()).slice(0, 400);
+  // Only the error's type, message and status: never a whole object (headers, cookies, ids).
+  const errText = (e) => (e == null ? '' : typeof e === 'string' ? e : [e.type ?? e.name, e.message ?? e.data?.message, e.status ?? e.statusCode].filter((x) => x != null && x !== '').join(': ') || 'error');
+  if (r.error && /ENOENT/.test(r.error)) return { ok: null, error: 'the CLI is not installed or not on PATH (not probed)' };
   if (r.error && /ETIMEDOUT|timed out/i.test(r.error)) return { ok: false, error: 'no answer within the probe time limit' };
   if (r.error) return { ok: false, error: clip(r.error) };
   const docs = jsonDocs(r.stdout);
+  const answered = (t) => String(t ?? '').trim().length > 0;
   if (kind === 'codex') {
-    const bad = docs.find((d) => d.type === 'error' || d.type === 'turn.failed');
-    if (bad) return { ok: false, error: clip(bad.message ?? bad.error?.message ?? JSON.stringify(bad)) };
-    const said = docs.some((d) => d.type === 'item.completed' && OK_RE.test(String(d.item?.text ?? '')));
-    if (r.status === 0 && said) return { ok: true, error: null };
-    return { ok: false, error: clip(r.stderr || r.stdout || `exit ${r.status}`) };
+    // Codex prints passing notices (reconnecting) as "error" events: only a failed turn or a non-zero exit is a refusal.
+    const failed = docs.find((d) => d.type === 'turn.failed');
+    const said = docs.some((d) => d.type === 'item.completed' && answered(d.item?.text));
+    if (r.status === 0 && said && !failed) return { ok: true, error: null };
+    const bad = failed ?? docs.findLast((d) => d.type === 'error');
+    return { ok: false, error: clip(bad ? errText(bad.error ?? bad) : r.stderr || r.stdout || `exit ${r.status}`) };
   }
   if (kind === 'opencode') {
     // JSON events; a refusal is {"type":"error","error":{"type":"provider.go-limit","message":...,"retryAfterMs":...}}.
     const bad = docs.find((d) => d.type === 'error');
     if (bad) {
       const e = bad.error ?? {};
-      return { ok: false, error: clip(`${e.type ? `${e.type}: ` : ''}${e.message ?? JSON.stringify(e)}`), rawError: clip(e.response?.body ?? ''), retryAfterMs: Number(e.retryAfterMs) || null };
+      return { ok: false, error: clip(errText(e)), rawError: clip(typeof e.response?.body === 'string' ? (/resets?\s+(in|at)[^)",]*/i.exec(e.response.body)?.[0] ?? '') : ''), retryAfterMs: Number(e.retryAfterMs) || null };
     }
-    const said = docs.some((d) => d.type === 'text' && OK_RE.test(String(d.part?.text ?? d.text ?? '')));
+    const said = docs.some((d) => d.type === 'text' && answered(d.part?.text ?? d.text));
     if (r.status === 0 && said) return { ok: true, error: null };
-    return { ok: false, error: clip(r.stderr || r.stdout || `exit ${r.status}`) };
+    return { ok: false, error: clip(r.stderr || `no reply (exit ${r.status})`) };
   }
   if (kind === 'kimi') {
     const bad = docs.find((d) => d.type === 'error' || d.error);
-    if (bad) return { ok: false, error: clip(bad.message ?? bad.error?.message ?? bad.error ?? JSON.stringify(bad)) };
-    if (r.status === 0 && OK_RE.test(String(r.stdout || ''))) return { ok: true, error: null };
+    if (bad) return { ok: false, error: clip(errText(bad.error ?? bad)) };
+    if (r.status === 0 && answered(r.stdout)) return { ok: true, error: null };
     return { ok: false, error: clip(r.stderr || r.stdout || `exit ${r.status}`) };
   }
   const doc = docs.find((d) => d && typeof d === 'object' && ('result' in d || 'is_error' in d || 'error' in d)) ?? null;
-  if (doc?.is_error || doc?.error) return { ok: false, error: clip(doc.result ?? doc.error?.message ?? doc.error ?? text) };
-  if (r.status !== 0) return { ok: false, error: clip(doc?.result ?? (r.stderr || r.stdout) ?? `exit ${r.status}`) };
-  const reply = String(doc?.result ?? doc?.response ?? doc?.text ?? r.stdout ?? '');
-  if (OK_RE.test(reply)) return { ok: true, error: null };
-  return { ok: false, error: clip(`unexpected reply: ${reply || text}`) };
+  if (doc?.is_error || doc?.error) return { ok: false, error: clip(typeof doc.result === 'string' && doc.result ? doc.result : errText(doc.error)) };
+  if (r.status !== 0) return { ok: false, error: clip((typeof doc?.result === 'string' && doc.result) || r.stderr || r.stdout || `exit ${r.status}`) };
+  const reply = doc ? (doc.result ?? doc.response ?? doc.text) : r.stdout;
+  if (answered(typeof reply === 'string' ? reply : '')) return { ok: true, error: null };
+  return { ok: false, error: clip(`no reply: ${text}`) };
 }
 
 /**
@@ -119,7 +124,7 @@ export function probeLogin(who, { cwd = os.tmpdir(), timeoutMs = 120_000, runner
   if (hit && Date.now() - hit.at < CACHE_MS) return { ...hit.result, cached: true };
   const started = Date.now();
   const r = runner(spec.cmd, spec.args, { cwd, env, exactEnv: true, input: spec.input, timeoutMs });
-  const result = { ...readProbe(spec.kind, r), cli: spec.cmd, model: who.model, ms: Date.now() - started };
+  const result = { ...readProbe(spec.kind, r), cli: String(spec.cmd).split('/').pop(), model: who.model, ms: Date.now() - started };
   if (result.ok && useCache) cache.set(key, { at: Date.now(), result });
   return result;
 }
@@ -137,7 +142,7 @@ export function probeLogins({ person, judges = [] }, opts = {}) {
     const account = who.env?.CLAUDE_CONFIG_DIR ? mask(String(who.env.CLAUDE_CONFIG_DIR)) : '(tool default)';
     probes.push({ role, cli: p.cli, model: who.model, account, ok: p.ok, error: p.error, ms: p.ms, cached: Boolean(p.cached) });
     probes.at(-1).resets_at = p.resets_at ?? null;
-    if (!p.ok) problems.push(`login probe: the ${role} (${p.cli} / ${who.model}, account ${account}) cannot run: ${p.error}${p.resets_at ? ` (resets ${p.resets_at})` : ''}`);
+    if (p.ok === false) problems.push(`login probe: the ${role} (${p.cli} / ${who.model}, account ${account}) cannot run: ${p.error}${p.resets_at ? ` (resets ${p.resets_at})` : ''}`);
   };
   one('person agent', person);
   for (const j of judges) one(`judge "${j.name}"`, j);
@@ -153,12 +158,12 @@ const HOME_ENV = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME' };
  * with one cheap call through the same CLI. `home` is the account's own sign-in folder (a custom
  * account_home), or null for the system login. Returns { ok, problem, probe }.
  */
-export function probeAccount({ account, driver, model, home = null }, opts = {}) {
+export function probeAccount({ account, driver, model, home = null, binary = null }, opts = {}) {
   const cli = DRIVER_CLI[driver];
   if (!cli) return { ok: true, problem: null, probe: { role: 'orchestrator account', account, driver, model, ok: null, error: `no probe for driver "${driver}"` } };
   const env = home && HOME_ENV[cli] ? { [HOME_ENV[cli]]: home } : {};
-  const p = probeLogin({ cli, model, env }, opts);
+  const p = probeLogin({ cli, ...(binary ? { bin: binary } : {}), model, env }, opts);
   const probe = { role: 'orchestrator account', account, driver, cli, model, ok: p.ok, error: p.error, resets_at: p.resets_at ?? null, ms: p.ms, cached: Boolean(p.cached) };
-  const problem = p.ok ? null : `account probe: the app's orchestrator account "${account}" (${driver} / ${model}) cannot run: ${p.error}${p.resets_at ? ` (resets ${p.resets_at})` : ''}`;
-  return { ok: p.ok, problem, probe };
+  const problem = p.ok !== false ? null : `account probe: the app's orchestrator account "${account}" (${driver} / ${model}) cannot run: ${p.error}${p.resets_at ? ` (resets ${p.resets_at})` : ''}`;
+  return { ok: p.ok !== false, problem, probe };
 }

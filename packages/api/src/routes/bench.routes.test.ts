@@ -2011,5 +2011,12 @@ describe('/v1/bench ingest (B2)', () => {
     expect(((await cmp.json()) as { data: unknown[] }).data).toEqual([
       expect.objectContaining({ runs: 2, setupProblems: 1, machineLeaks: 1, passed: 1 }),
     ])
+
+    // A sandboxed run whose audit never finished (runner killed in between) fails the check.
+    const unaudited = { ...structuredClone(base), run_id: 's1__orch-astra__task-roombook-move__run-unaudited', outcome: 'done', sandbox: { run_root: '/Volumes/Big/bench-live/runs/x', audit: 'pending' } }
+    expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, unaudited)).status).toBe(201)
+    const [u] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.runKey, unaudited.run_id))
+    const uChecks = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, u!.id))
+    expect(uChecks.find((c) => c.checkId === 'machine_leaks')).toMatchObject({ kind: 'machine_leak', pass: false, detail: 'the leak audit did not finish' })
   })
 })

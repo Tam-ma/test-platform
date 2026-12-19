@@ -12,7 +12,9 @@ test('claude: a reply passes; is_error, a non-zero exit or no reply fail with th
   assert.equal(due.ok, false);
   assert.match(due.error, /past due/);
   assert.match(readProbe('claude', { status: 1, stdout: '', stderr: 'Invalid API key · Please run /login', error: null }).error, /Please run \/login/);
-  assert.equal(readProbe('claude', ok(JSON.stringify({ result: 'I cannot help' }))).ok, false);
+  // Any answer is a working login, whatever the wording.
+  assert.equal(readProbe('claude', ok(JSON.stringify({ result: 'Okay.' }))).ok, true);
+  assert.equal(readProbe('claude', ok(JSON.stringify({ result: '' }))).ok, false);
   assert.match(readProbe('claude', { status: null, stdout: '', stderr: '', error: 'spawnSync claude ETIMEDOUT' }).error, /time limit/);
 });
 
@@ -98,4 +100,21 @@ test('probeAccount: probes the orchestrator account through the CLI the app driv
   const none = probeAccount({ account: 'x', driver: 'mystery', model: 'm' }, { runner: () => { throw new Error('not called'); } });
   assert.equal(none.ok, true);
   assert.equal(none.probe.ok, null);
+});
+
+test('probe reading: passing notices, missing CLIs and error objects', () => {
+  // Codex reconnect notices are "error" events; the turn still answered.
+  const codex = [JSON.stringify({ type: 'error', message: 'Reconnecting... 1/5' }), JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'OK' } })].join('\n');
+  assert.equal(readProbe('codex', ok(codex)).ok, true);
+  assert.equal(readProbe('codex', ok([JSON.stringify({ type: 'turn.failed', error: { message: 'usage limit' } })].join('\n'), 1)).ok, false);
+  // A CLI that is not installed is "not probed", never a refusal that stops the batch.
+  const missing = readProbe('kimi', { status: null, stdout: '', stderr: '', error: 'spawnSync kimi ENOENT' });
+  assert.equal(missing.ok, null);
+  const r = probeAccount({ account: 'k', driver: 'acpRegistry:kimi-code', model: '' }, { runner: () => ({ status: null, stdout: '', stderr: '', error: 'spawnSync kimi ENOENT' }), useCache: false });
+  assert.equal(r.ok, true);
+  assert.equal(r.problem, null);
+  // Only type, message and status of an error object are kept.
+  const odd = readProbe('kimi', ok(JSON.stringify({ error: { name: 'APIError', data: { message: 'denied', headers: { 'x-org-id': 'org_secret', 'set-cookie': 'sid=abc' } }, status: 403 } }), 1));
+  assert.match(odd.error, /APIError: denied: 403/);
+  assert.doesNotMatch(odd.error, /org_secret|sid=abc/);
 });

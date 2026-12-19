@@ -228,10 +228,17 @@ async function oneRun(opts) {
   let out = null;
   let offSignals = () => {};
   let restoreEnv = () => {};
+  // On a signal: the sandbox ends (stop, audit), then the audit goes into the result if it was written,
+  // or into an interrupted record if the run was still going.
+  const onSignalEnded = async (end, sig) => {
+    const sb = ctx.sb;
+    if (!sb || !ctx.result) return;
+    const file = ctx.resultFile && fs.existsSync(ctx.resultFile) ? ctx.resultFile : ctx.writeInterrupted?.(sig);
+    if (file) await finishRunSandbox(sb, { result: ctx.result, resultFile: file, log });
+  };
   try {
-    out = await oneRunInner(opts, ctx, (sb) => { offSignals = endOnSignals(sb); restoreEnv = pointRunnerAtRun(sb); });
+    out = await oneRunInner(opts, ctx, (sb) => { offSignals = endOnSignals(sb, onSignalEnded); restoreEnv = pointRunnerAtRun(sb); });
   } finally {
-    offSignals();
     restoreEnv();
     if (ctx.sb) {
       // A --check run writes no result: its sandbox goes when its audit is clean, like a run that never started.
@@ -239,12 +246,23 @@ async function oneRun(opts) {
       try {
         const rec = await finishRunSandbox(ctx.sb, { result: started ? out.result : null, resultFile: started ? ctx.resultFile : null, log });
         if (out) out.machineLeaks = rec;
-        if (!started && !(await ctx.sb.discard())) log(`  sandbox kept for inspection: ${ctx.sb.rr.root}`);
+        if (!out) {
+          // The runner hit an error after the run began: everything stays as the evidence.
+          log(`  sandbox kept for inspection (runner error): ${ctx.sb.rr.root}`);
+        } else if (!started) {
+          // Logs the setup-problem file names go to BENCH_ROOT/logs before a clean sandbox is removed.
+          try {
+            for (const n of fs.readdirSync(ctx.sb.rr.dirs.work).filter((f) => f.endsWith('.log'))) fs.copyFileSync(path.join(ctx.sb.rr.dirs.work, n), path.join(BENCH_ROOT, 'logs', `${out.id}__${n}`));
+          } catch {}
+          if (!(await ctx.sb.discard())) log(`  sandbox kept for inspection: ${ctx.sb.rr.root}`);
+        }
       } catch (e) {
         log(`  ! sandbox end failed: ${e.message}`);
       }
       currentSb = null;
     }
+    // Signals stay handled until the audit is in the result.
+    offSignals();
   }
   return out;
 }
@@ -437,6 +455,19 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     isolation: { ok: isolation.ok, project_dir: isolation.project_dir, artifact_dir: isolation.artifact_dir },
     artifacts: { work_dir: workDir, data_folder: runFolder, ...(home !== runFolder ? { data_folder_during_run: home } : {}), project_dir: projectDir, events: null, daemon_log: path.join(workDir, 'tammad.log'), tool_server_log: path.join(workDir, 'tool-server.log') },
   };
+  ctx.result = result;
+  // Ctrl-C, SIGTERM or SIGHUP mid-run (endOnSignals): the run is recorded as interrupted next to the
+  // setup-problem files, not as a result, so the batch runs it again.
+  ctx.writeInterrupted = (sig) => {
+    result.failures.push({ stage: 'interrupted', reason: `the runner was stopped (${sig}) before the run ended`, detail: '', at: nowIso() });
+    result.outcome = 'aborted_interrupted';
+    result.end_reason = 'interrupted';
+    result.ended_at = nowIso();
+    const file = path.join(BENCH_ROOT, 'logs', `interrupted-ui__${id}__${stamp}.json`);
+    writeJson(file, result);
+    log(`  interrupted (${sig}): written ${file}`);
+    return file;
+  };
   const fail = (stage, reason, detail = '') => {
     result.failures.push({ stage, reason, detail: mask(String(detail)).slice(0, 2000), at: nowIso() });
     log(`  ! ${stage}: ${reason}${detail ? ` — ${mask(String(detail)).slice(0, 300)}` : ''}`);
@@ -479,7 +510,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     // the app save the request and start nothing: a wasted run).
     const acct = ranking.accounts.find((a) => a.account === roles.orchestrator.account);
     const custom = acct?.account_home && typeof acct.account_home === 'object' && acct.account_home.custom ? expandHome(String(acct.account_home.custom).replace('{BENCH_ROOT}', BENCH_ROOT)) : null;
-    const ap = acct ? probeAccount({ account: acct.account, driver: acct.driver, model: roles.orchestrator.model, home: custom }, { cwd: sb ? sb.rr.dirs.tmp : undefined }) : { ok: true, problem: null, probe: null };
+    const ap = acct ? probeAccount({ account: acct.account, driver: acct.driver, model: roles.orchestrator.model, home: custom, binary: acct.binary ? expandHome(String(acct.binary)) : null }, { cwd: sb ? sb.rr.dirs.tmp : undefined }) : { ok: true, problem: null, probe: null };
     result.login_probe = [...lp.probes, ...(ap.probe ? [ap.probe] : [])];
     log(`  login probe: ${result.login_probe.map((p) => `${p.role} ${p.ok ? 'ok' : p.ok === null ? 'not probed' : 'FAILED'}${p.cached ? ' (cached)' : ''}`).join(', ')}`);
     if (!lp.ok || !ap.ok) {
@@ -1086,11 +1117,18 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     Object.assign(result, slowRecord({ limits, wallTimeS: result.wall_time_s, ceilingReached: Boolean(classification?.ceilingReached) }));
     if (result.too_slow) fail('too_slow', tooSlowReason(result));
     // A run that never started always says why (typed: provider_quota with each account's state).
-    const ns = notStartedFailure(result, { events, person });
-    if (ns) {
-      result.failures.push(ns);
-      log(`  ! ${ns.stage}: ${ns.reason}${ns.detail ? ` — ${ns.detail.slice(0, 300)}` : ''}`);
+    try {
+      const ns = notStartedFailure(result, { events, person });
+      if (ns) {
+        result.failures.push(ns);
+        log(`  ! ${ns.stage}: ${ns.reason}${ns.detail ? ` — ${ns.detail.slice(0, 300)}` : ''}`);
+      }
+    } catch (e) {
+      result.failures.push({ stage: 'not_started', reason: 'the app never started the work; reading why failed', detail: mask(String(e?.message ?? e)).slice(0, 400), at: nowIso() });
     }
+    // The leak audit runs after this file is written (runner/lib/run-sandbox.mjs finishRunSandbox):
+    // until it has, the result says so, and the import treats a sandboxed run without an audit as a leak.
+    if (sb) result.sandbox = { run_root: mask(sb.rr.root), audit: 'pending' };
     result.ended_at = nowIso();
     const totalElapsedS = Number((Math.max(0, Date.parse(result.ended_at) - Date.parse(result.started_at)) / 1000).toFixed(1));
     result.active_task_time_s = result.wall_time_s;

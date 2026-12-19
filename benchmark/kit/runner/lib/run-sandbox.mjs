@@ -85,9 +85,23 @@ export function pointRunnerAtRun(sb) {
   return () => { for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } };
 }
 
-/** The app's (and its daemon's) environment: temp files and caches in the run root, sign-ins where they are. */
+/**
+ * The app's (and its daemon's) environment: temp files and caches in the run, sign-ins where they
+ * are. The app cannot use the external volume (macOS refuses it and what it starts access there:
+ * TCC), so the app's temp and cache folders are under the run's local root on the internal disk
+ * (`<local>/ext/...`), not under the main root on /Volumes/Big. Retention deletes them with it.
+ */
 export function appEnvFor(sb, base) {
-  return sb ? sb.env({ keepHome: true }, base) : base;
+  if (!sb) return base;
+  const e = sb.env({ keepHome: true }, base);
+  const moved = {};
+  for (const [k, v] of Object.entries(e)) {
+    if (k === 'BENCH_RUN_ROOT' || k === 'UIDRIVER_FRAMES_ROOT' || typeof v !== 'string' || !v.startsWith(sb.rr.root + path.sep)) continue;
+    const to = path.join(sb.rr.local, 'ext', path.relative(sb.rr.root, v));
+    fs.mkdirSync(to, { recursive: true });
+    moved[k] = v.endsWith(path.sep) ? to + path.sep : to;
+  }
+  return { ...e, ...moved };
 }
 
 /** Extra env entries for a program the kit starts with its own clean env (person agent, judges). */
@@ -108,12 +122,14 @@ export async function finishRunSandbox(sb, { result = null, resultFile = null, l
   const shown = { ...rec, leaks: rec.leaks.map((l) => ({ ...l, detail: mask(String(l.detail)) })), unattributed: rec.unattributed.map((l) => ({ ...l, detail: mask(String(l.detail)) })), containment: { ...rec.containment, survivors: rec.containment.survivors.map((s) => ({ ...s, command: mask(s.command) })), bystanders: rec.containment.bystanders.map((s) => ({ ...s, command: mask(s.command) })) } };
   log(`  sandbox: ${rec.clean ? 'clean' : `LEAKS (${rec.leaks.length})`} — stopped ${rec.containment.stopped}, force-killed ${rec.containment.force_killed}, unattributed ${rec.unattributed.length}${rec.containment.bystanders.length ? `, bystanders ${rec.containment.bystanders.length}` : ''}`);
   for (const l of rec.leaks) log(`    leak ${l.kind} ${l.where}: ${mask(String(l.detail)).slice(0, 200)}${l.cleaned ? ' (cleaned)' : ''}`);
+  for (const u of rec.unattributed.slice(0, 20)) log(`    unattributed ${u.kind} ${mask(String(u.where))}: ${mask(String(u.detail)).slice(0, 160)}`);
   if (result && resultFile && fs.existsSync(resultFile)) {
     let r;
     try { r = JSON.parse(fs.readFileSync(resultFile, 'utf8')); } catch { r = null; }
-    if (r && r.run_id === result.run_id) {
+    // Once per file: a second call (a signal during the first) changes nothing.
+    if (r && r.run_id === result.run_id && !r.machine_leaks) {
       r.machine_leaks = shown;
-      r.sandbox = { run_root: mask(sb.rr.root), local_root: mask(sb.rr.local), projects_root: mask(sb.rr.projects), write_sandbox: rec.write_sandbox };
+      r.sandbox = { run_root: mask(sb.rr.root), local_root: mask(sb.rr.local), projects_root: mask(sb.rr.projects), write_sandbox: rec.write_sandbox, audit: 'done' };
       if (!rec.clean) {
         r.outcome_before_leak_check = r.outcome;
         r.outcome = 'setup_problem';

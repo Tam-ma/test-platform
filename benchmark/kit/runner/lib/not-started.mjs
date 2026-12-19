@@ -8,13 +8,18 @@ const QUOTA_RE = /usage limit|out of usage|quota|rate.?limit|weekly limit|limit 
 
 const clip = (s, n = 600) => mask(String(s ?? '').replace(/https?:\/\/\S+/g, '<link>').replace(/\s+/g, ' ').trim()).slice(0, n);
 
+const isoOrNull = (v) => {
+  const t = typeof v === 'number' ? v : Date.parse(String(v ?? ''));
+  return v != null && Number.isFinite(t) ? new Date(t).toISOString() : null;
+};
+
 /** Each app account's usage state after the run (from plan_usage_after), for the failure record. */
 export function accountStates(planUsage = []) {
   return (planUsage || []).map((u) => ({
     account: u.account,
     status: u.status ?? null,
     used_pct: typeof u.live_pct === 'number' ? u.live_pct : null,
-    resets_at: u.resets_at ? new Date(typeof u.resets_at === 'number' ? u.resets_at : Date.parse(u.resets_at)).toISOString() : null,
+    resets_at: isoOrNull(u.resets_at),
     ...(u.error ? { error: clip(u.error, 200) } : {}),
   }));
 }

@@ -34,3 +34,9 @@ test('nothing added when a cause is already recorded or the run started', () => 
   assert.equal(notStartedFailure(base({ failures: [{ stage: 'request', reason: 'never sent' }] })), null);
   assert.equal(notStartedFailure({ outcome: 'completed', failures: [] }), null);
 });
+
+test('a reset time that is not a date never throws', () => {
+  const f = notStartedFailure(base({ plan_usage_after: [{ account: 'a', status: 'exhausted', resets_at: 'in 3h' }, { account: 'b', status: 'ok', resets_at: 1797647172527 }] }));
+  assert.equal(f.accounts[0].resets_at, null);
+  assert.match(f.accounts[1].resets_at, /^2026-/);
+});

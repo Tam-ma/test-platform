@@ -495,6 +495,9 @@ function verifyAndDeriveAmbiguity(r: RunFile, taskSlug: string): VerifiedAmbigui
       },
       'machine_leak',
     )
+  } else if (r.sandbox) {
+    // A sandboxed run whose audit never finished (the runner was killed in between): fail closed.
+    addCheck({ id: 'machine_leaks', ok: false, passed: null, total: null, detail: 'the leak audit did not finish' }, 'machine_leak')
   }
 
   const checks = [...byId.values()]
