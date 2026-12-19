@@ -125,7 +125,7 @@ const cause = (r) => {
 };
 
 const head = ['Tool', 'Model', 'Run', 'Outcome', 'Kit pass', 'Hidden checks', 'Asked by', 'Open questions hit', 'Roles', 'Role fallbacks', 'Engine', 'Time', 'Cost (AI / person / judges)', 'Interruptions', 'Said done but failed', 'Server done, not verified', 'Video', 'Failure cause'];
-const esc = (c) => String(c ?? '–').replace(/\|/g, '\\|').replace(/\n/g, ' ');
+const esc = (c) => String(c ?? '–').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n/g, ' ');
 const table = (rows) => [`| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`, ...rows.map((r) => `| ${r.map(esc).join(' | ')} |`)].join('\n');
 
 const out = ['# Per-task comparison', '', `Folders: ${dirs.join(', ')}`, '', 'Asked by: where each clarifying question came from (workflow stage / Orchestrator / agent on its own; see runner/asked-by.mjs). "Open questions hit" is a keyword check against the task\'s open questions. **pass_by_llm_initiative** = passed, and the questions that hit the open questions came only from a model asking on its own.', ''];

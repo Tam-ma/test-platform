@@ -284,7 +284,7 @@
     "desktop_signed_in_paid_seat": "2026-12-04: the benchmark's paid test seat (state/seats/home-paid). Same real round trip on v0.1.37, twice after expiry (ai status: signed_in true, seat_refreshable true, seat_tier pro, device_registered true; `unattended engine full` answered engine full).",
     "jev_api_key": "2026-12-03: real Keychain read plus per-run removal verified (probes/probe-jev-key.mjs): one security -w read into the 0600 batch file, decisions-key --key-file exit 0, run entry stored then removed (jev_key_removed: removed true, no second prompt), owner entry untouched, no batch file left."
   },
-  "_tasks_about": "2026-12-03, round 4 (see tasks/CALIBRATION.md). Three small tasks: tabby-currency (a Cloudflare-only caching bug; setup 0 passed 1 of 3), roombook-move and gridcalc-sort (setup 0 passed 3 of 3; back in the list for engineering-quality, time and cost comparisons). Two big tasks, each a few days of senior work: roombook-platform (approvals, waitlist, quotas, legacy CSV import; a store-reload race) and gridcalc-workbook (workbook tabs, cross-sheet refs, format 3 migration; a skip-run migration bug). The big tasks stay in the list whatever setup 0 scores; their pass rate is reported. Quality is scored next to pass/fail (tasks/_shared/QUALITY.md). The base apps expense-split, sheet-ops and room-recurring are not in the list. Old tasks a, b, c are in tasks/_retired/.",
+  "_tasks_about": "Task list for the benchmark. Task details and calibration notes stay private under tasks/.",
   "_app_version_history": [
     {
       "version": "0.1.24",

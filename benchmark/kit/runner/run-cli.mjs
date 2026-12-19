@@ -149,7 +149,7 @@ function tammaAs(home, words) {
 function cliSurface() {
   const helpOf = (...w) => exec(app.cli, [...w, '--help'], { timeoutMs: 20000 }).out;
   const top = helpOf();
-  const has = (out, word) => new RegExp(`^\\s+${word.replace(/[-]/g, '\\-')}\\s`, 'm').test(out);
+  const has = (out, word) => new RegExp(`^\\s+${word.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&')}\\s`, 'm').test(out);
   const want = {
     'project add': ['project', 'add'],
     run: [null, 'run'],

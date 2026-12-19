@@ -12,6 +12,7 @@ TASK=${1:?task}; IT=${2:?label}
 export BENCH_ROOT=${BENCH_ROOT:?set BENCH_ROOT in $KIT/local.env}
 export BENCH_APP=${BENCH_APP:-$BENCH_ROOT/app/local/TammaDesktop.app}
 export BENCH_CLI=${BENCH_CLI:-$BENCH_ROOT/app/local/cli/tamma}
+export BENCH_KEYS_FILE=${BENCH_KEYS_FILE:?set BENCH_KEYS_FILE in $KIT/local.env}
 for need in config/setups.json config/roles.json config/ranking.json config/ui-driver.json tasks; do
   [ -e "$KIT/$need" ] || { echo "missing $KIT/$need: run benchmark/bin/kit-link.sh" >&2; exit 2; }
 done
@@ -27,7 +28,8 @@ export BENCH_TASKS_DIR=$FROZEN
 RES=$BENCH_ROOT/results-ui-local-$IT
 mkdir -p "$BENCH_ROOT/logs"
 LOG=$BENCH_ROOT/logs/go-ui-local-$IT.log
-API_URL=${BENCH_API_URL:-http://localhost:3187}
+export BENCH_API_URL=${BENCH_API_URL:-http://localhost:3187}
+API_URL=$BENCH_API_URL
 say() { echo "[$(date -u +%FT%TZ)] $*" | tee -a "$LOG"; }
 BUILD=""; [ -n "${BENCH_APP_SRC:-}" ] && BUILD=", local build $(git -C "$BENCH_APP_SRC" rev-parse --short HEAD 2>/dev/null)"
 cd "$KIT"
@@ -40,7 +42,7 @@ say "end UI $TASK (exit $RUN_RC)"
 # bench-ingest persists and reuses $RES/.tp-batch-id so retries report `unchanged` instead of creating new batches.
 mkdir -p "$RES" && touch "$RES/.tp-pending"
 TP=$REPO/packages/api
-TPKEYS=${BENCH_KEYS_FILE:?set BENCH_KEYS_FILE in $KIT/local.env}
+TPKEYS=$BENCH_KEYS_FILE
 if ! curl -s -o /dev/null "$API_URL/"; then
   say "ERROR: TEST PLATFORM NOT RUNNING at $API_URL — run in $RES was NOT imported (retry with import-pending.sh)"
   exit 1
