@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { profileText } from './lib/sandbox/seatbelt.mjs';
 import { agentWriteSandbox, kitAgentWrap, OPENCODE_STANDALONE, pointRunnerAtRun, SELF_SANDBOXED, signinPaths, startedFrom, writeAgentShims } from './lib/run-sandbox.mjs';
 import { createRunRoot } from './lib/sandbox/run-root.mjs';
@@ -56,7 +56,7 @@ test('agent_write_sandbox: from evidence; uncapped when the app ran claude, code
   assert.deepEqual(startedFrom(['2026-12-18T00:00:00Z opencode --standalone run x', '2026-12-18T00:00:01Z kimi acp', '2026-12-18T00:00:02Z opencode auth', 'a line of an old multi-line log']), ['opencode', 'kimi']);
 });
 
-test('agent shims: only CLIs that do not sandbox their own commands; one profile each; opencode runs standalone', () => {
+test('agent shims: only CLIs that do not sandbox their own commands; one profile each; opencode runs standalone', async () => {
   // A quote in the path: every shim line must still work.
   const t = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "shim-o'b-")));
   try {
@@ -103,9 +103,26 @@ test('agent shims: only CLIs that do not sandbox their own commands; one profile
       assert.equal(log.length, 5);
       assert.match(log[4], /^\S+Z opencode --standalone run -- first line second line y+$/);
       assert.ok(log[4].length < 160);
+      // A cut inside a multibyte character keeps the later arguments.
+      run(['run', 'é'.repeat(60), 'after']);
+      assert.match(fs.readFileSync(out.log, 'latin1').trim().split('\n').at(-1), / after$/);
       assert.match(log[0], /^\S+Z opencode --standalone run -m m hi there$/);
       assert.equal(spawnSync(path.join(shims, 'kimi'), ['acp'], { encoding: 'utf8' }).stdout.trim(), 'acp');
       assert.deepEqual(startedFrom(fs.readFileSync(out.log, 'utf8').split('\n').filter(Boolean)), ['opencode', 'kimi']);
+      // Parallel starts: every start is one whole line.
+      fs.rmSync(out.log);
+      await Promise.all(Array.from({ length: 40 }, (_, i) => new Promise((resolve) => {
+        spawn(path.join(shims, 'kimi'), ['acp', `arg${i}`, 'x'.repeat(300)], { stdio: 'ignore' }).on('close', resolve);
+      })));
+      const lines = fs.readFileSync(out.log, 'utf8').trim().split('\n');
+      assert.equal(lines.length, 40);
+      for (const l of lines) assert.match(l, /^\S+Z kimi acp arg\d+ x{80}$/);
+      // An unwritable log: the agent still starts and hears nothing about it.
+      fs.rmSync(out.log);
+      fs.mkdirSync(out.log);
+      const k = spawnSync(path.join(shims, 'kimi'), ['acp'], { encoding: 'utf8' });
+      assert.equal(k.stdout.trim(), 'acp');
+      assert.equal(k.stderr, '');
     }
   } finally { fs.rmSync(t, { recursive: true, force: true }); }
 });
