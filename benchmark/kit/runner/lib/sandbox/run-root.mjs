@@ -3,16 +3,17 @@
 //
 //   <runs base>/<run_id>/          main root (default /Volumes/Big/bench-live/runs): work dir, HOME,
 //                                  TMPDIR, XDG dirs, cargo/npm/pnpm/bun/yarn/pip caches, frames, logs
-//   <local base>/<local_id>/       the app's data folder (TAMMA_HOME). Internal disk: macOS refuses the
+//   <local base>/r<hash>/          the app's data folder (TAMMA_HOME). Internal disk: macOS refuses the
 //                                  benchmark app copy access to an external volume (see
-//                                  config/ui-driver.example.json `_local_root_about`). A short id: the
-//                                  daemon socket lives inside it, and macOS allows 104 bytes for its path.
+//                                  config/ui-driver.example.json `_local_root_about`). A short id, a hash
+//                                  of the run id: the daemon socket lives inside it (104-byte limit).
 //   <projects base>/<run_id>/      the project. A visible folder in the real home, so the person can
 //                                  reach it in the macOS folder dialog.
 //
-// The marker <main root>/.bench-run.json records the ids. What is removed later is always
-// recomputed as <real base>/<id>, never read as a path from the marker (the marker sits in a
-// folder the run can write).
+// Every folder name is computed from the run id alone (safeRunId, localIdFor), so what is removed
+// later is always <real base>/<computed name>, never a name or path read from a file the run could
+// write. The marker <main root>/.bench-run.json only records the run id for people reading it.
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,6 +21,7 @@ import path from 'node:path';
 export const MARKER = '.bench-run.json';
 export const RETAINED = '.retained';
 export const ALIVE = '.alive';
+export const ENDED = '.ended';
 
 export function defaultBases(env = process.env) {
   return {
@@ -29,12 +31,22 @@ export function defaultBases(env = process.env) {
   };
 }
 
-/** A run id safe as one path component; short, because sockets live under the roots. */
+const hash = (s, n) => createHash('sha256').update(String(s)).digest('hex').slice(0, n);
+
+/**
+ * The run's folder name: the run id made safe as one path component, at most 32 characters
+ * (sockets live under TMPDIR in the main root, and macOS allows 104 bytes for a socket path). A
+ * longer id keeps its start and gets a hash of the whole id.
+ */
 export function safeRunId(runId) {
-  const id = String(runId ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '');
+  const raw = String(runId ?? '');
+  const id = raw.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '');
   if (!id) throw new Error('run id is empty');
-  return id.slice(0, 64).replace(/[-.]+$/g, '');
+  return id.length <= 32 ? id : `${id.slice(0, 23).replace(/[-.]+$/g, '')}-${hash(raw, 8)}`;
 }
+
+/** The app data folder's name: a short hash of the run's folder name. */
+export const localIdFor = (folderId) => `r${hash(folderId, 12)}`;
 
 const real = (p) => fs.realpathSync(p);
 
@@ -52,11 +64,11 @@ function resolveBases(bases = {}) {
   return b;
 }
 
-/** The three roots of a run, always <real base>/<id>. */
-export function rootsFor({ runId, localId, bases }) {
+/** The three roots of a run, always <real base>/<name computed from the run id>. */
+export function rootsFor({ runId, bases }) {
   const b = resolveBases(bases);
   const id = safeRunId(runId);
-  const lid = safeRunId(localId || runId);
+  const lid = localIdFor(id);
   return { root: path.join(real(b.runsBase), id), local: path.join(real(b.localBase), lid), projects: path.join(real(b.projectsBase), id), id, lid };
 }
 
@@ -92,13 +104,13 @@ function dirsFor(root, local) {
  * Create the run's roots and its sub-folders. Fails (never falls back to the real HOME or TMPDIR)
  * when a base is missing, e.g. /Volumes/Big not mounted, or when any root already exists.
  */
-export function createRunRoot({ runId, localId = null, runsBase, localBase, projectsBase, now = new Date() } = {}) {
+export function createRunRoot({ runId, runsBase, localBase, projectsBase, now = new Date() } = {}) {
   const b = resolveBases({ runsBase, localBase, projectsBase });
   const runsParent = path.dirname(b.runsBase);
   if (!fs.existsSync(runsParent)) throw new Error(`sandbox: ${runsParent} does not exist (is the volume mounted?); not starting`);
   assertMounted(b.runsBase);
   for (const base of Object.values(b)) fs.mkdirSync(base, { recursive: true, mode: 0o700 });
-  const { root, local, projects, id, lid } = rootsFor({ runId, localId, bases: b });
+  const { root, local, projects, id, lid } = rootsFor({ runId, bases: b });
   // Non-recursive: fails when a root exists (another run, or a folder that is not ours).
   const made = [];
   try {
@@ -112,7 +124,7 @@ export function createRunRoot({ runId, localId = null, runsBase, localBase, proj
   for (const d of Object.values(dirs)) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
 
   const rr = { runId: id, localId: lid, root, local, projects, dirs, roots: [root, local, projects], bases: b, createdAt: now.toISOString(), runnerPid: process.pid };
-  fs.writeFileSync(path.join(root, MARKER), JSON.stringify({ run_id: id, local_id: lid, created_at: rr.createdAt, runner_pid: process.pid, roots: rr.roots }, null, 2) + '\n');
+  fs.writeFileSync(path.join(root, MARKER), JSON.stringify({ run_id: String(runId), folder: id, created_at: rr.createdAt, runner_pid: process.pid, roots: rr.roots }, null, 2) + '\n');
   touchAlive(rr);
   return rr;
 }
@@ -123,18 +135,19 @@ export function touchAlive(rr) {
 }
 
 /**
- * Read a run root back (for cleanup after a crash, or from another process). Only the ids come
- * from the marker; each root is recomputed from the bases and checked.
+ * Read a run root back (for cleanup after a crash, or from another process). Nothing is taken from
+ * the marker but its presence: the folder name is the run's id, and the other roots are computed
+ * from it and the bases.
  */
 export function loadRunRoot(root, bases = {}) {
   const realRoot = real(root);
-  const m = JSON.parse(fs.readFileSync(path.join(realRoot, MARKER), 'utf8'));
+  if (!fs.existsSync(path.join(realRoot, MARKER))) throw new Error(`sandbox: ${realRoot} is not a run root`);
   const id = path.basename(realRoot);
-  if (safeRunId(m.run_id) !== id) throw new Error(`sandbox: marker in ${realRoot} names another run (${m.run_id})`);
+  if (safeRunId(id) !== id) throw new Error(`sandbox: ${realRoot} is not a run folder name`);
   const b = resolveBases({ ...bases, runsBase: path.dirname(realRoot) });
-  const r = rootsFor({ runId: id, localId: m.local_id || id, bases: b });
+  const r = rootsFor({ runId: id, bases: b });
   if (r.root !== realRoot) throw new Error(`sandbox: ${realRoot} is not under ${b.runsBase}`);
-  return { runId: id, localId: r.lid, root: r.root, local: r.local, projects: r.projects, roots: [r.root, r.local, r.projects], bases: b, createdAt: m.created_at, runnerPid: m.runner_pid, dirs: dirsFor(r.root, r.local) };
+  return { runId: id, localId: r.lid, root: r.root, local: r.local, projects: r.projects, roots: [r.root, r.local, r.projects], bases: b, dirs: dirsFor(r.root, r.local) };
 }
 
 /** True when p is one of the roots or inside one (whole path components, after realpath when possible). */

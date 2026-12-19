@@ -14,9 +14,9 @@
 //   - process: a process of the run (same pid and start time) still alive after the stop;
 //   - listener: a port held by a process of the run after the stop;
 //   - file: a new top-level entry outside the run roots that the run is tied to: a run process had
-//     it open for writing or holds it now, its name carries the run id, or it links into the run.
-//     A file (not a folder) the run wrote is moved into <root>/leaks/; a folder is reported and
-//     left in place.
+//     it open for writing or holds it now, it links into the run, or its name carries the run id.
+//     A file (not a folder) the run wrote, holds or links from is moved into <root>/leaks/; a
+//     folder, or an entry tied by its name only, is reported and left in place.
 // Everything else that changed is listed as `unattributed` (the machine is shared: other programs
 // create temp folders and lock files all the time) and never touched.
 import { execFileSync } from 'node:child_process';
@@ -63,13 +63,17 @@ export function snapshot(targets = defaultScanTargets()) {
   return { at: Date.now(), files, listeners: ls, processes: ps, errors };
 }
 
-/** Pids holding p open (for a folder: anything inside it), via lsof. Bounded so a huge tree cannot stall. */
+/**
+ * Pids holding p open (for a folder: anything inside it), via lsof. Bounded so a huge tree cannot
+ * stall. Throws when lsof fails (exit 1 is "nobody").
+ */
 function holders(p, isDir) {
+  const parse = (out) => [...new Set(String(out ?? '').split('\n').filter((l) => l.startsWith('p')).map((l) => Number(l.slice(1))))];
   try {
-    const out = execFileSync(LSOF, ['-Fp', ...(isDir ? ['+D', p] : [p])], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'] });
-    return [...new Set(out.split('\n').filter((l) => l.startsWith('p')).map((l) => Number(l.slice(1))))];
+    return parse(execFileSync(LSOF, ['-Fp', ...(isDir ? ['+D', p] : [p])], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, LC_ALL: 'C', LANG: 'C' } }));
   } catch (e) {
-    return [...new Set(String(e.stdout ?? '').split('\n').filter((l) => l.startsWith('p')).map((l) => Number(l.slice(1))))];
+    if (e.status === 1 && !e.signal && e.code !== 'ETIMEDOUT') return parse(e.stdout);
+    throw new Error(`lsof on ${p} failed (${e.code ?? e.signal ?? `exit ${e.status}`})`);
   }
 }
 
@@ -129,9 +133,13 @@ export function compare(before, after, run, { ignore = [] } = {}) {
       if (st.isSymbolicLink()) { try { target = path.resolve(a.dir, fs.readlinkSync(full)); } catch {} }
       const wroteIt = written.some((p) => p === full);
       const wroteInside = written.some((p) => p.startsWith(full + path.sep));
-      const tied = nameHasRunId(name, run.runId) || (target && insideRoots(target, run.roots)) || wroteIt || wroteInside;
-      if (tied) { leaks.push({ kind: 'file', where, detail: wroteInside ? 'a run process wrote inside it' : 'created by the run', path: full, cleanable: !isDir }); continue; }
-      const held = holders(full, isDir);
+      const linksIn = Boolean(target && insideRoots(target, run.roots));
+      // Moved away only on hard evidence (a run process wrote it, or it links into the run). A name
+      // match alone is reported, never touched: someone else may use the same id.
+      if (wroteIt || wroteInside || linksIn) { leaks.push({ kind: 'file', where, detail: wroteInside ? 'a run process wrote inside it' : linksIn ? 'links into the run' : 'written by the run', path: full, cleanable: !isDir }); continue; }
+      if (nameHasRunId(name, run.runId)) { leaks.push({ kind: 'file', where, detail: 'its name carries the run id (left in place)', path: full, cleanable: false }); continue; }
+      let held;
+      try { held = holders(full, isDir); } catch (e) { leaks.push({ kind: 'audit_error', where, detail: e.message, cleanable: false }); continue; }
       const byRun = held.filter(isRun);
       if (byRun.length) leaks.push({ kind: 'file', where, detail: `held open by run pid ${byRun.join(',')}`, path: full, cleanable: !isDir });
       else if (held.length) unattributed.push({ kind: 'file', where, detail: `held open by pid ${held.join(',')} (not the run's)` });
