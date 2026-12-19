@@ -5,7 +5,7 @@
 //                                  TMPDIR, XDG dirs, cargo/npm/pnpm/bun/yarn/pip caches, frames, logs
 //   <local base>/r<hash>/          the app's data folder (TAMMA_HOME). Internal disk: macOS refuses the
 //                                  benchmark app copy access to an external volume (see
-//                                  config/ui-driver.example.json `_local_root_about`). A short id, a hash
+//                                  config/ui-driver.json `_local_root_about`). A short id, a hash
 //                                  of the run id: the daemon socket lives inside it (104-byte limit).
 //   <projects base>/<run_id>/      the project. A visible folder in the real home, so the person can
 //                                  reach it in the macOS folder dialog.

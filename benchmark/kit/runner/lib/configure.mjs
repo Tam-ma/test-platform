@@ -33,8 +33,11 @@ export function resolveRoles(roles, args = {}) {
   const r = JSON.parse(JSON.stringify(roles));
   if (args['orchestrator-model']) r.orchestrator.model = args['orchestrator-model'];
   if (args['orchestrator-account']) r.orchestrator.account = args['orchestrator-account'];
-  for (const j of r.judges || []) {
-    for (const k of Object.keys(j.env || {})) j.env[k] = expandHome(j.env[k]);
+  // A dry run starts no judge: its sign-in folder (a ${BENCH_...} variable) need not be set.
+  if (!args['dry-run']) {
+    for (const j of r.judges || []) {
+      for (const k of Object.keys(j.env || {})) j.env[k] = expandHome(j.env[k]);
+    }
   }
   return r;
 }

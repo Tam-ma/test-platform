@@ -1,7 +1,7 @@
 {
   "_about": "Setup 0 is plain Claude Code given the request once (the control). Setups 1-9: Tamma AI off / Lite / full x Jev off / on with full context / on with abstract context. Owner, 2026-12-03: Jev must actually decide (act mode, per-run thresholds) and be compared and tested intensively, so full and abstract context are both measured. The orchestrator model is a separate parameter (--orchestrator-model).",
   "app_version": "0.1.63",
-  "_app_version_about": "The release the kit was written against. Recorded only (app.kit_written_for): a run takes the version of the app it runs. Pin one with --app-version or BENCH_APP_VERSION.",
+  "_app_version_about": "The release the kit is written against. The runner refuses an app bundle or a `tamma` tool of another version (tamma --version prints the real version since #218).",
   "hold": {
     "active": false,
     "reason": "Product owner, 2026-11-30: no benchmark runs yet. Jev must be ready, with its API key in place, first.",
@@ -79,8 +79,7 @@
           "from": "config/ui-driver.json \"person\" (same model and account as the UI benchmark person)",
           "max_person_turns": 6,
           "_about": "The same simulated person the Tamma setups get. When Claude Code stops, the person reads its last message and either answers a question about the request with the task's clarification_answer (word for word), says config/policy.json start.nudge_text if it stopped only to ask permission (at most start.max_nudges times), or ends the run when Claude Code says it is done or cannot go on. It never reviews, hints or nudges after 'done'. At most max_person_turns replies per run. Every exchange is in the results as person_exchanges."
-        },
-        "_account_about": "2026-12-12: default Claude login (claude-3 out of weekly usage). Same model (Opus)."
+        }
       },
       "codex": {
         "cli": "codex",
@@ -284,7 +283,6 @@
     "desktop_signed_in_paid_seat": "2026-12-04: the benchmark's paid test seat (state/seats/home-paid). Same real round trip on v0.1.37, twice after expiry (ai status: signed_in true, seat_refreshable true, seat_tier pro, device_registered true; `unattended engine full` answered engine full).",
     "jev_api_key": "2026-12-03: real Keychain read plus per-run removal verified (probes/probe-jev-key.mjs): one security -w read into the 0600 batch file, decisions-key --key-file exit 0, run entry stored then removed (jev_key_removed: removed true, no second prompt), owner entry untouched, no batch file left."
   },
-  "_tasks_about": "Task list for the benchmark. Task details and calibration notes stay private under tasks/.",
   "_app_version_history": [
     {
       "version": "0.1.24",

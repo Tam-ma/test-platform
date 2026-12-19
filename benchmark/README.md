@@ -13,10 +13,18 @@ Runs the Tamma Desktop agent benchmark and imports the results into the test pla
 
 ## Private files
 
-This repository is public. These parts of the kit never go in it, and `kit/.gitignore` keeps them out:
+This repository is public. The kit's config (`kit/config/*.json`: roles, ranking, UI driver, setups)
+is in it, so a config change is reviewed like code. It names no sign-in folder or person: accounts
+have neutral labels (`claude-2`, `claude-3`), and each sign-in folder is a `${BENCH_...}` variable
+that `kit/local.env` sets (`BENCH_KIT_CLAUDE_HOME` for the person agent and the claude judges,
+`BENCH_CLAUDE_HOME_2` and `_3` for the app's extra Claude accounts). An unset variable stops the
+run (a dry run needs none). `local.env` must export them; the go-ui scripts do. Taking a new
+snapshot (`runner/snapshot-ranking.mjs`) writes each account's folder back as the one exported
+`BENCH_<TOOL>_HOME_<n>` variable that names it, and stops before writing if a folder has no such
+variable or an account id is not a neutral label (`--rename "<app name>=claude-4"`).
 
-- `kit/config/roles.json`, `ranking.json`, `ui-driver.json`, `setups.json`: account names and sign-in
-  folders. Each has a sanitized `*.example.json` next to it showing the shape.
+These parts of the kit never go in the repository, and `kit/.gitignore` keeps them out:
+
 - `kit/tasks/`: the tasks, including hidden acceptance tests, reference solutions and clarification answers.
 - `kit/state/`: test seats and other machine state. A seat's sign-in is in the keychain, scoped to the
   seat folder's path, so the seats stay where they are and are linked, never moved or copied.
@@ -28,7 +36,7 @@ Set up once per machine:
 
 ```bash
 cp benchmark/kit/local.env.example benchmark/kit/local.env   # then fill in the paths
-benchmark/bin/kit-link.sh                                     # links $BENCH_PRIVATE_KIT/* into kit/
+benchmark/bin/kit-link.sh                                     # links tasks/, state/, data/ into kit/
 ```
 
 ## Run one benchmark
@@ -211,6 +219,6 @@ Code's tokens on macOS) are written by `securityd`, not by the agent, so a token
 ## Tests
 
 `cd benchmark/kit && node --test runner/*.test.mjs` (CI job "Kit (node tests)"). Tests that need the
-private config skip when it is not linked. `runner/sandbox.test.mjs` covers ownership (whole-path matching, pid
+private tasks skip when they are not linked. `runner/sandbox.test.mjs` covers ownership (whole-path matching, pid
 reuse, bystanders), the tree kill (grandchild and detached child), adopting the app, the audit (stray
 HOME file, listener and process), retention, the startup sweep and the write sandbox (macOS only).
