@@ -59,7 +59,7 @@ e2e/
 
 ### Prerequisites
 
-- Node.js 18+ installed
+- Node.js 22.13+ installed
 - npm or yarn package manager
 - Running backend API (localhost:8787)
 
@@ -456,7 +456,7 @@ jobs:
       - uses: actions/checkout@v3
       - uses: actions/setup-node@v3
         with:
-          node-version: 18
+          node-version: 24
 
       - name: Install dependencies
         run: npm ci

@@ -22,10 +22,10 @@
   "author": "Tamma Team",
   "license": "MIT",
   "devDependencies": {
-    "concurrently": "^9.2.1"
+    "concurrently": "^10.0.5"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=22.13.0"
   },
   "bin": {
     "bench": "benchmark/bin/bench.mjs"
