@@ -19,31 +19,31 @@
     "bench:ingest": "tsx src/cli/bench-ingest.ts"
   },
   "dependencies": {
-    "@hono/zod-validator": "^0.7.4",
+    "@hono/zod-validator": "^0.9.1",
     "@tsndr/cloudflare-worker-jwt": "^3.2.0",
-    "@types/handlebars": "^4.0.40",
+    "@types/handlebars": "^4.1.0",
     "date-fns": "^4.1.0",
     "drizzle-orm": "^0.45.4",
     "express-validator": "^7.3.0",
-    "handlebars": "^4.7.8",
+    "handlebars": "^4.7.10",
     "hono": "^4.13.23",
     "isomorphic-dompurify": "^3.17.0",
     "nanoid": "^5.1.6",
-    "resend": "^6.4.2",
+    "resend": "^6.47.0",
     "slugify": "^1.6.6",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261202.1",
+    "@cloudflare/workers-types": "^5.20261214.1",
     "@types/better-sqlite3": "^7.6.13",
     "better-sqlite3": "^13.2.0",
     "dotenv": "^17.2.3",
     "drizzle-kit": "^0.31.11",
-    "miniflare": "5.20261129.0-beta",
-    "tsx": "^4.20.6",
+    "miniflare": "5.20261210.1",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12",
-    "wrangler": "^4.170.0"
+    "wrangler": "^4.175.0"
   },
   "overrides": {
     "svix": "1.92.2",
