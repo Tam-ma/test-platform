@@ -13,7 +13,7 @@ import { MembershipService } from '../services/membership.service'
 import { parseRole, hasPermission, hasAnyPermission } from '../auth/authorization'
 import { Role, Permission, isRoleHigherOrEqual } from '../auth/permissions'
 
-type Ctx = Context<HonoContext>
+type Ctx = Context<HonoContext, string, {}>
 
 /**
  * Resolves the active-organization context. Must run AFTER requireAuth.

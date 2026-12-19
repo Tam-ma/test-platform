@@ -4,7 +4,13 @@ import { generatedHardTasks } from './generate-hard-tasks'
 
 // First 10 tasks are hand-crafted with full implementations
 // Remaining 40 tasks are template-generated with core structure
-const handCraftedTasks: CreateTestBankTask[] = [
+type HardTask = Omit<CreateTestBankTask, 'language' | 'scenario' | 'testSuite'> & {
+  subcategory: 'typescript'
+  category: 'code-generation'
+  tests: string
+}
+
+export const handCraftedTasks: HardTask[] = [
   // ============================================================================
   // DISTRIBUTED SYSTEMS (10 tasks)
   // ============================================================================
@@ -3598,7 +3604,7 @@ describe('DistributedLockManager', () => {
 ]
 
 // Combine hand-crafted and generated tasks to create full set of 50
-export const typescriptCodeGenHardTasks: CreateTestBankTask[] = [
+export const typescriptCodeGenHardTasks = [
   ...handCraftedTasks,
   ...generatedHardTasks,
 ]
