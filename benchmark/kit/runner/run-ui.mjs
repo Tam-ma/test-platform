@@ -46,7 +46,7 @@ import { CLEANUP_BUDGET_MS, createScoringBudget, evaluateBounded, remainingBudge
 import { runUiQualityCheck, UI_QUALITY_MAX_MS } from './lib/ui-quality.mjs';
 import { ensureBuilt, prepareXctestrun, startToolServer, stopToolServer } from './lib/ui/xcui-server.mjs';
 import { AX_VIDEO_METHOD, ensureAxBuilt, startAxToolServer } from './lib/ui/ax-server.mjs';
-import { pointRunnerAtRun, appEnvFor, finishRunSandbox, sandboxSettings, startRunSandbox, tempEnvFor, writeAgentShims } from './lib/run-sandbox.mjs';
+import { agentWriteSandbox, appCliWrap, DRIVER_CLI, kitAgentWrap, pointRunnerAtRun, appEnvFor, finishRunSandbox, sandboxSettings, startRunSandbox, tempEnvFor, writeAgentShims } from './lib/run-sandbox.mjs';
 import { endOnSignals } from './lib/sandbox/index.mjs';
 import { probeAccount, probeLogins } from './lib/login-probe.mjs';
 import { notStartedFailure } from './lib/not-started.mjs';
@@ -498,6 +498,28 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
   };
 
   // ---- 0. permissions and the tool server, before anything is created ---------------------------
+  // wrap_kit_agents: the person agent and the judges (claude, run by the kit) under the run's write
+  // sandbox, their sign-in folders writable. Other kit CLIs (agy) are not wrapped: they may apply
+  // their own Seatbelt profile, which macOS cannot nest.
+  const kitWrappable = (who) => String(who?.cli || 'claude').split('/').pop() === 'claude';
+  const kitWho = [personBase(), ...(JUDGE ? roles.judges || [] : [])].filter(kitWrappable);
+  const kitWrap = sb ? kitAgentWrap(sb, SANDBOX, kitWho.map((w) => ({ cli: w.cli || 'claude', env: w.env || {} }))) : null;
+  const withKitWrap = (who) => (kitWrap && kitWrappable(who) ? { ...who, wrap: kitWrap } : who);
+  // wrap_agents: shims put the app's wrappable agents under the run's write sandbox.
+  let agentShimLog = null;
+  const appLaunchEnv = () => {
+    if (!(SANDBOX.wrapAgents && sb && sb.sandboxed)) return appEnv(home);
+    const sh = writeAgentShims(sb, SANDBOX, appEnv(home));
+    agentShimLog = sh.log;
+    result.agent_sandbox = { wrapped: sh.wrapped, own_profile_uncapped: sh.uncapped, started: [] };
+    return sh.env;
+  };
+  // Which app agents started through a shim (under the write sandbox): read before the local root goes.
+  const recordAgentStarts = () => {
+    if (!agentShimLog || !result.agent_sandbox) return;
+    try { result.agent_sandbox.started = fs.readFileSync(agentShimLog, 'utf8').split('\n').filter(Boolean).slice(-50).map((l) => mask(l)); } catch {}
+  };
+  result.kit_agent_sandbox = { wrapped: kitWrap ? kitWho.map((w) => w.name ?? 'person') : [], not_wrapped: [personBase(), ...(JUDGE ? roles.judges || [] : [])].filter((w) => !kitWrap || !kitWrappable(w)).map((w) => w.name ?? 'person') };
   const pre = preflight();
   result.video = { method: pre.recording.method };
   if (pre.problems.length || pre.permissions.length) return stopBeforeStart(pre.problems, pre.permissions);
@@ -505,12 +527,13 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
   // that cannot run (signed out, payment due, out of quota) is a setup problem now, not a run that
   // ends not_started or unjudged later.
   if (!CHECK) {
-    const lp = probeLogins({ person: personBase(), judges: JUDGE ? roles.judges || [] : [] }, { cwd: sb ? sb.rr.dirs.tmp : undefined });
+    const lp = probeLogins({ person: withKitWrap(personBase()), judges: JUDGE ? (roles.judges || []).map(withKitWrap) : [] }, { cwd: sb ? sb.rr.dirs.tmp : undefined });
     // The app's own orchestrator account answers one cheap call too (an account out of usage makes
     // the app save the request and start nothing: a wasted run).
     const acct = ranking.accounts.find((a) => a.account === roles.orchestrator.account);
     const custom = acct?.account_home && typeof acct.account_home === 'object' && acct.account_home.custom ? expandHome(String(acct.account_home.custom).replace('{BENCH_ROOT}', BENCH_ROOT)) : null;
-    const ap = acct ? probeAccount({ account: acct.account, driver: acct.driver, model: roles.orchestrator.model, home: custom, binary: acct.binary ? expandHome(String(acct.binary)) : null }, { cwd: sb ? sb.rr.dirs.tmp : undefined }) : { ok: true, problem: null, probe: null };
+    const acctCli = acct ? DRIVER_CLI[acct.driver] : null;
+    const ap = acct ? probeAccount({ account: acct.account, driver: acct.driver, model: roles.orchestrator.model, home: custom, binary: acct.binary ? expandHome(String(acct.binary)) : null }, { cwd: sb ? sb.rr.dirs.tmp : undefined, wrap: acctCli ? appCliWrap(sb, SANDBOX, acctCli, custom && acctCli === 'claude' ? { CLAUDE_CONFIG_DIR: custom } : custom && acctCli === 'codex' ? { CODEX_HOME: custom } : {}) : null }) : { ok: true, problem: null, probe: null };
     result.login_probe = [...lp.probes, ...(ap.probe ? [ap.probe] : [])];
     log(`  login probe: ${result.login_probe.map((p) => `${p.role} ${p.ok ? 'ok' : p.ok === null ? 'not probed' : 'FAILED'}${p.cached ? ' (cached)' : ''}`).join(', ')}`);
     if (!lp.ok || !ap.ok) {
@@ -628,11 +651,11 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     // ---- 2. the tool server (AX by default; XCUITest when tool_server.kind is "xcuitest") -------
     try {
       if (KIND === 'ax') {
-        server = await startAxToolServer({ bin: built.bin, port: ui.tool_server.port, appPath: app.path, launchEnv: SANDBOX.wrapAgents && sb ? writeAgentShims(sb, SANDBOX, appEnv(home)) : appEnv(home), logFile: result.artifacts.tool_server_log });
+        server = await startAxToolServer({ bin: built.bin, port: ui.tool_server.port, appPath: app.path, launchEnv: appLaunchEnv(), logFile: result.artifacts.tool_server_log });
       } else {
         // A per-run copy of the .xctestrun with Xcode's own screen capture turned off.
         runXctestrun = prepareXctestrun(built.xctestrun, `run-${id}-${stamp}`);
-        server = await startToolServer({ xctestrun: runXctestrun, port: ui.tool_server.port, appPath: app.path, launchEnv: SANDBOX.wrapAgents && sb ? writeAgentShims(sb, SANDBOX, appEnv(home)) : appEnv(home), logFile: result.artifacts.tool_server_log, readyTimeoutMs: ui.tool_server.ready_timeout_s * 1000 });
+        server = await startToolServer({ xctestrun: runXctestrun, port: ui.tool_server.port, appPath: app.path, launchEnv: appLaunchEnv(), logFile: result.artifacts.tool_server_log, readyTimeoutMs: ui.tool_server.ready_timeout_s * 1000 });
       }
     } catch (e) {
       if (e.permission) return stopBeforeStart([], [{ what: e.permission.what, app: KIND === 'ax' ? (allowed.app ?? 'the app that runs the runner') : 'Xcode (xcodebuild UI test runner)', pane: e.permission.what === 'automation_mode' ? 'an admin password prompt / automationmodetool (Automation Mode)' : 'System Settings > Privacy & Security > Accessibility', message: e.permission.message }]);
@@ -686,6 +709,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
       }
       const quit = await tools.call('terminate', QUIT, { timeoutMs: 90000 });
       await stopDesktopDaemon(home, () => {});
+      recordAgentStarts();
       result.app_check = { opened: l.ok, connected: Boolean(conn?.ok && conn.result?.found), daemon_on_run_folder: daemonOnFolder, orchestrator_agent: agent, quit: quit.ok ? quit.result : quit.error, tree_file: treeFile };
       log(`  app on the run's folder: ${l.ok ? 'opened' : `did not open (${l.error})`}, ${result.app_check.connected ? 'connected' : 'NOT connected'}, daemon ${daemonOnFolder ? 'on the run folder' : 'NOT on the run folder'}; orchestrator's tool: ${agent ? JSON.stringify(agent) : 'not checked'}; tree -> ${treeFile}`);
       await stopToolServer(server, tools);
@@ -774,6 +798,8 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
       max_resumes: task.limits?.ui_person_max_resumes ?? ui.person.max_resumes,
       // Its temp files and caches go into the run's sandbox; its sign-in stays where it is.
       env: { ...(pb.env || {}), ...tempEnvFor(sb) },
+      // ...and it runs under the run's write sandbox (its sign-in folder writable).
+      ...(withKitWrap(pb).wrap ? { wrap: withKitWrap(pb).wrap } : {}),
     };
     person = await runPerson({ personCfg, mcpCfg, answerServer, prompt, workDir, deadlineMs, stopCheck, log });
     stoppedWaitingMs = Date.now();
@@ -1090,7 +1116,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
             task,
             projectDir,
             baseline,
-            judges: (roles.judges || []).map((j) => ({ ...j, env: { ...(j.env || {}), ...tempEnvFor(sb) } })),
+            judges: (roles.judges || []).map((j) => withKitWrap({ ...j, env: { ...(j.env || {}), ...tempEnvFor(sb) } })),
             workDir,
             enabled: JUDGE && Boolean(workflowId),
             orchestratorSaidDone: result.orchestrator_done.said_done,
@@ -1129,6 +1155,16 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     // The leak audit runs after this file is written (runner/lib/run-sandbox.mjs finishRunSandbox):
     // until it has, the result says so, and the import treats a sandboxed run without an audit as a leak.
     if (sb) result.sandbox = { run_root: mask(sb.rr.root), audit: 'pending' };
+    recordAgentStarts();
+    // Which agents' writes the run's sandbox capped: "app-profile-uncapped" when the app ran a
+    // claude, codex or agy agent (its commands are confined by its own profile, not capped to the run).
+    try {
+      const used = new Set([roles.orchestrator.account, ...Object.values(result.stage_models || {}).flatMap((on) => Object.keys(on).map((k) => k.split('/')[0]))]);
+      const clis = [...used].map((a) => DRIVER_CLI[ranking.accounts.find((x) => x.account === a)?.driver]).filter(Boolean);
+      result.agent_write_sandbox = sb ? agentWriteSandbox(SANDBOX, clis) : 'off';
+    } catch {
+      result.agent_write_sandbox = 'unknown';
+    }
     result.ended_at = nowIso();
     const totalElapsedS = Number((Math.max(0, Date.parse(result.ended_at) - Date.parse(result.started_at)) / 1000).toFixed(1));
     result.active_task_time_s = result.wall_time_s;

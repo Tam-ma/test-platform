@@ -19,7 +19,8 @@ export function probeCommand(who) {
   const base = String(who.cli || bin).split('/').pop();
   if (base === 'codex') return { cmd: bin, args: ['exec', '--json', '-m', who.model, '--skip-git-repo-check', '-'], input: PROMPT, kind: 'codex' };
   if (base === 'agy') return { cmd: bin, args: ['--print', PROMPT, '--model', who.model, '--output-format', 'json'], input: undefined, kind: 'agy' };
-  if (base === 'opencode') return { cmd: bin, args: ['run', '-m', who.model, '--format', 'json', '--archived', PROMPT], input: '', kind: 'opencode' };
+  // --standalone: a private server, never the background `opencode serve --service` (as the app's shim does).
+  if (base === 'opencode') return { cmd: bin, args: ['run', '--standalone', '-m', who.model, '--format', 'json', '--archived', PROMPT], input: '', kind: 'opencode' };
   if (base === 'kimi') return { cmd: bin, args: ['-p', PROMPT, '--output-format', 'stream-json', ...(who.model ? ['-m', who.model] : [])], input: '', kind: 'kimi' };
   return {
     cmd: bin,
@@ -115,15 +116,17 @@ function readProbeInner(kind, r) {
  * Probe one CLI login. `who` is { name?, cli, bin?, model, env? }. The probe runs in its own clean
  * environment (the same one the person agent and judges get) and in `cwd` (a scratch folder).
  */
-export function probeLogin(who, { cwd = os.tmpdir(), timeoutMs = 120_000, runner = run, useCache = true } = {}) {
+export function probeLogin(who, { cwd = os.tmpdir(), timeoutMs = 120_000, runner = run, useCache = true, wrap = null } = {}) {
   const env = cleanEnv(os.tmpdir(), Object.fromEntries(Object.entries(who.env || {}).map(([k, v]) => [k, expandHome(v)])));
   delete env.TAMMA_HOME;
   const spec = probeCommand(who);
-  const key = JSON.stringify([spec.cmd, who.model, who.env || {}]);
+  const key = JSON.stringify([spec.cmd, who.model, who.env || {}, Boolean(wrap)]);
   const hit = useCache ? cache.get(key) : null;
   if (hit && Date.now() - hit.at < CACHE_MS) return { ...hit.result, cached: true };
   const started = Date.now();
-  const r = runner(spec.cmd, spec.args, { cwd, env, exactEnv: true, input: spec.input, timeoutMs });
+  // wrap: the same write sandbox the CLI runs under in the run, so the probe also checks the profile.
+  const [cmd, argv] = wrap ? wrap(spec.cmd, spec.args) : [spec.cmd, spec.args];
+  const r = runner(cmd, argv, { cwd, env, exactEnv: true, input: spec.input, timeoutMs });
   const result = { ...readProbe(spec.kind, r), cli: String(spec.cmd).split('/').pop(), model: who.model, ms: Date.now() - started };
   if (result.ok && useCache) cache.set(key, { at: Date.now(), result });
   return result;
@@ -138,7 +141,7 @@ export function probeLogins({ person, judges = [] }, opts = {}) {
   const problems = [];
   const one = (role, who) => {
     if (!who?.model) return;
-    const p = probeLogin(who, opts);
+    const p = probeLogin(who, { ...opts, wrap: who.wrap ?? null });
     const account = who.env?.CLAUDE_CONFIG_DIR ? mask(String(who.env.CLAUDE_CONFIG_DIR)) : '(tool default)';
     probes.push({ role, cli: p.cli, model: who.model, account, ok: p.ok, error: p.error, ms: p.ms, cached: Boolean(p.cached) });
     probes.at(-1).resets_at = p.resets_at ?? null;

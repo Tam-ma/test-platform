@@ -5,14 +5,20 @@
 //   enabled       true    one sandbox root per run (BENCH_SANDBOX=0 turns it off for a run)
 //   wrap_checks   true    the kit's own checks (evaluation worker: npm test, hidden checks, dev
 //                         servers) run under the write sandbox
-//   wrap_agents   false   the coding agents the app starts run under the write sandbox, through PATH
-//                         shims (needs `agent_writable` for their sign-in folders; see the README)
+//   wrap_agents   true    the coding agents the app starts run under the write sandbox, through PATH
+//                         shims, with their sign-in folders writable. Not for agents whose own
+//                         commands already run in a Seatbelt profile (claude: Tamma's; codex, agy:
+//                         their own): macOS cannot nest two profiles. Those runs record
+//                         agent_write_sandbox "app-profile-uncapped".
+//   wrap_kit_agents true  the person agent and the judges run under the write sandbox, with their
+//                         sign-in folders writable
 //   agent_writable []     folders the agents may write besides the run roots (their sign-ins)
 //   ignore        []      audit entries never counted, as "<label>/<glob>" (e.g. "home/Library/Caches/<bundle id>")
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { beginRun } from './sandbox/index.mjs';
-import { profileText, writeShims } from './sandbox/seatbelt.mjs';
+import { profileText, wrap, writeShims } from './sandbox/seatbelt.mjs';
 import { expandHome } from './app.mjs';
 import { mask } from './util.mjs';
 
@@ -21,7 +27,8 @@ export const sandboxSettings = (ui) => {
   return {
     enabled: process.env.BENCH_SANDBOX !== '0' && s.enabled !== false,
     wrapChecks: s.wrap_checks !== false,
-    wrapAgents: s.wrap_agents === true,
+    wrapAgents: s.wrap_agents !== false,
+    wrapKitAgents: s.wrap_kit_agents !== false,
     agentWritable: (s.agent_writable ?? []).map(expandHome),
     ignore: s.ignore ?? [],
   };
@@ -48,25 +55,111 @@ export async function startRunSandbox({ runId, appPath, seatHome = null, setting
   return sb;
 }
 
-const AGENT_TOOLS = ['claude', 'codex', 'opencode', 'agy', 'gemini'];
+const AGENT_TOOLS = ['claude', 'codex', 'opencode', 'kimi', 'agy', 'gemini'];
+/**
+ * Agents whose own commands already run in a Seatbelt profile when the app drives them: claude
+ * (Tamma runs every shell command it starts through its own sandbox-exec), codex and agy (their own
+ * sandboxes). A process in a Seatbelt profile cannot apply another one (sandbox_apply: Operation
+ * not permitted), so wrapping these would break every command they run.
+ */
+export const SELF_SANDBOXED = new Set(['claude', 'codex', 'agy', 'gemini']);
+
+const esc = (p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * What a CLI writes outside the run for its sign-in, sessions, token refresh and logs:
+ * { dirs, patterns }. `env` is the CLI's own environment (CLAUDE_CONFIG_DIR, CODEX_HOME).
+ */
+export function signinPaths(cli, env = {}, home = os.homedir()) {
+  const h = (p) => path.join(home, p);
+  switch (String(cli).split('/').pop()) {
+    case 'claude':
+      return env.CLAUDE_CONFIG_DIR ? { dirs: [expandHome(env.CLAUDE_CONFIG_DIR)], patterns: [] } : { dirs: [h('.claude')], patterns: [`^${esc(h('.claude.json'))}`] };
+    case 'codex': return { dirs: [env.CODEX_HOME ? expandHome(env.CODEX_HOME) : h('.codex')], patterns: [] };
+    case 'opencode': return { dirs: [h('.local/share/opencode'), h('.local/state/opencode'), h('.config/opencode')], patterns: [] };
+    case 'kimi': return { dirs: [h('.kimi-code')], patterns: [] };
+    case 'agy': case 'gemini': return { dirs: [h('.gemini'), h('.antigravity')], patterns: [] };
+    default: return { dirs: [], patterns: [] };
+  }
+}
+
+/** The app's agent shims and their profile: on the internal disk (the app cannot use /Volumes/Big). */
+export const appAgentDir = (sb) => path.join(sb.rr.local, 'agent-sandbox');
+const protectOf = (sb) => [sb.rr.dirs.sandbox, sb.rr.dirs.leaks, appAgentDir(sb), ...['.bench-run.json', '.alive', '.ended', '.retained', 'machine-leaks.json'].map((n) => path.join(sb.rr.root, n))];
+
+/** Write a profile for these CLIs (run roots + their sign-in paths + agent_writable). Returns its path. */
+function agentProfile(sb, settings, name, clis, dir = sb.rr.dirs.sandbox) {
+  const dirs = [];
+  const patterns = [];
+  for (const { cli, env } of clis) {
+    const p = signinPaths(cli, env || {});
+    dirs.push(...p.dirs);
+    patterns.push(...p.patterns);
+  }
+  for (const d of dirs) { try { fs.mkdirSync(d, { recursive: true }); } catch {} }
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, name);
+  fs.writeFileSync(file, profileText({ writable: [...sb.rr.roots, ...dirs, ...settings.agentWritable], writablePatterns: patterns, protect: protectOf(sb) }));
+  return file;
+}
 
 /**
- * wrap_agents: PATH shims that run each coding agent the app starts under a write sandbox that
- * also allows its sign-in folders (agent_writable). Returns the app env with the shims first on PATH.
+ * wrap_kit_agents: a [cmd, args] wrapper for the person agent and the judges (CLIs the kit starts),
+ * under a profile that allows the run roots and their sign-in folders only. Returns null when off.
+ */
+export function kitAgentWrap(sb, settings, clis) {
+  if (!sb || !settings.wrapKitAgents || !sb.sandboxed) return null;
+  const file = agentProfile(sb, settings, 'kit-agents.sb', clis);
+  return (cmd, args = []) => wrap(file, cmd, args);
+}
+
+/**
+ * wrap_agents: PATH shims that run each coding agent the app starts (except SELF_SANDBOXED ones)
+ * under a profile with the run roots and its sign-in folders writable. opencode gets `--standalone`
+ * on `run`: by default it attaches to a background `opencode serve --service` outside the sandbox
+ * (and outside the run). Returns { env (the app env with the shims first on PATH), wrapped, uncapped }.
  */
 export function writeAgentShims(sb, settings, env) {
-  const profile = path.join(sb.rr.dirs.sandbox, 'agents.sb');
-  const protect = [sb.rr.dirs.sandbox, sb.rr.dirs.leaks, ...['.bench-run.json', '.alive', '.ended', '.retained', 'machine-leaks.json'].map((n) => path.join(sb.rr.root, n))];
-  fs.writeFileSync(profile, profileText({ writable: [...sb.rr.roots, ...settings.agentWritable], protect }));
-  const dirs = String(env.PATH || '').split(':').filter((d) => d && d !== sb.rr.dirs.shims);
+  const home = appAgentDir(sb);
+  const shimDir = path.join(home, 'bin');
+  const dirs = String(env.PATH || '').split(':').filter((d) => d && d !== shimDir);
   const tools = {};
-  for (const t of AGENT_TOOLS) {
+  for (const t of AGENT_TOOLS.filter((x) => !SELF_SANDBOXED.has(x))) {
     const hit = dirs.map((d) => path.join(d, t)).find((p) => { try { fs.accessSync(p, fs.constants.X_OK); return true; } catch { return false; } });
     if (hit) tools[t] = fs.realpathSync(hit);
   }
-  writeShims(sb.rr, profile, tools);
-  return { ...env, PATH: [sb.rr.dirs.shims, ...dirs].join(':') };
+  const profile = agentProfile(sb, settings, 'agents.sb', Object.keys(tools).map((cli) => ({ cli, env })), home);
+  // Each wrapped start is logged (outside the sandbox, before exec): the evidence that the app used the shim.
+  const logLine = (name) => `echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) ${name} $1" >> '${path.join(home, 'started.log')}' 2>/dev/null\n`;
+  const prelude = Object.fromEntries(Object.keys(tools).map((t) => [t, logLine(t) + (t === 'opencode' ? OPENCODE_STANDALONE : '')]));
+  writeShims(sb.rr, profile, tools, { prelude, dir: shimDir });
+  return { env: { ...env, PATH: [shimDir, ...dirs].join(':') }, wrapped: Object.keys(tools), uncapped: [...SELF_SANDBOXED], log: path.join(home, 'started.log') };
 }
+
+/**
+ * A wrapper for one app agent CLI run outside the app (the account probe), under the same rules as
+ * the shims: null when wrap_agents is off or the CLI sandboxes its own commands.
+ */
+export function appCliWrap(sb, settings, cli, env = {}) {
+  if (!sb || !settings.wrapAgents || !sb.sandboxed || SELF_SANDBOXED.has(cli)) return null;
+  const file = agentProfile(sb, settings, `probe-${cli}.sb`, [{ cli, env }]);
+  return (cmd, args = []) => wrap(file, cmd, args);
+}
+
+/** Shell lines: `opencode run ...` becomes `opencode run --standalone ...` unless it is there already. */
+export const OPENCODE_STANDALONE = 'if [ "$1" = run ]; then case " $* " in *" --standalone "*) ;; *) shift; set -- run --standalone "$@";; esac; fi\n';
+
+/**
+ * agent_write_sandbox for the result: "run-root" when every agent the app ran is wrapped,
+ * "app-profile-uncapped" when one of them is a SELF_SANDBOXED CLI (its commands are confined by its
+ * own profile, which does not cap writes to the run root yet), "off" when wrap_agents is off.
+ */
+export function agentWriteSandbox(settings, clisUsed) {
+  if (!settings.enabled || !settings.wrapAgents) return 'off';
+  return clisUsed.some((c) => SELF_SANDBOXED.has(c)) ? 'app-profile-uncapped' : 'run-root';
+}
+
+/** The CLI the app drives for a ranking account's driver. */
+export const DRIVER_CLI = { claudeAgent: 'claude', codex: 'codex', antigravity: 'agy', opencode: 'opencode', 'acpRegistry:kimi-code': 'kimi' };
 
 /**
  * Point this runner process's own temp and cache variables into the run root for the run, so every
@@ -108,7 +201,8 @@ export function appEnvFor(sb, base) {
 export function tempEnvFor(sb) {
   if (!sb) return {};
   const e = sb.env({ keepHome: true }, {});
-  return Object.fromEntries(TEMP_KEYS.filter((k) => e[k] !== undefined).map((k) => [k, e[k]]));
+  // Claude Code keeps per-command cwd files in CLAUDE_CODE_TMPDIR (default /tmp): in the run too.
+  return { ...Object.fromEntries(TEMP_KEYS.filter((k) => e[k] !== undefined).map((k) => [k, e[k]])), CLAUDE_CODE_TMPDIR: sb.rr.dirs.tmp };
 }
 
 /**

@@ -74,7 +74,7 @@ test('opencode: a weekly limit is a refusal with its reset time; links are dropp
   const okOut = [JSON.stringify({ type: 'step_start' }), JSON.stringify({ type: 'text', part: { type: 'text', text: 'OK' } })].join('\n');
   assert.equal(readProbe('opencode', { status: 0, stdout: okOut, stderr: '', error: null }).ok, true);
   const c = probeCommand({ cli: 'opencode', model: 'opencode-go/glm-5.3' });
-  assert.deepEqual(c.args.slice(0, 5), ['run', '-m', 'opencode-go/glm-5.3', '--format', 'json']);
+  assert.deepEqual(c.args.slice(0, 6), ['run', '--standalone', '-m', 'opencode-go/glm-5.3', '--format', 'json']);
   assert.ok(c.args.includes('--archived'));
 });
 
