@@ -88,7 +88,7 @@ for (const [k, rs] of [...groups].sort((a, b) => a[0].localeCompare(b[0]))) {
   rows.push([o, setup, task, rs.length, pct(pass, rs.length), tooSlow, pct(falseDone, rs.length), pct(serverNotVerified, rs.length), rounds.map((x) => x ?? '?').join(', '), `${qCount} asked${whoAsked ? ` by ${whoAsked}` : ''}${qFound ? `; ${qFound} found, not asked` : ''}`, dur(median(rs.map((r) => r.wall_time_s))), Object.entries(share).filter(([, v]) => v > 0).map(([a, v]) => `${a} ${v}`).join(', ') || '0', [...stage].join(', ') || '–']);
   json.push({ orchestrator: o, setup: Number(setup), task, runs: rs.length, pass, too_slow: tooSlow, false_done: falseDone, server_done_not_verified: serverNotVerified, plan_rounds: rounds, questions_asked: qCount, questions_found_not_asked: qFound, asked_by: whoAsked, asked_by_summary: askers, median_time_s: median(rs.map((r) => r.wall_time_s)), subscription_share: share, stage_models: [...stage], files: rs.map((r) => r._file) });
 }
-const esc = (c) => String(c ?? '–').replace(/\|/g, '\\|').replace(/\n/g, ' ');
+const esc = (c) => String(c ?? '–').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n/g, ' ');
 const md = ['# Orchestrator table', '', `Folders: ${dirs.join(', ')}`, '', 'Only the orchestrator (chat role) model varies; stage roles use the app\'s normal ranking. Subscription share: plan usage after minus before for each account, summed over the runs (percentage points of that account\'s window).', '', `| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`, ...rows.map((r) => `| ${r.map(esc).join(' | ')} |`)].join('\n');
 if (args.out) fs.writeFileSync(path.resolve(String(args.out)), `${md}\n`);
 else console.log(md);

@@ -60,7 +60,7 @@ file name, so the same nine setups can be run again per orchestrator model.
 It gives the same request, word for word, to plain Claude Code in a fresh copy of the project,
 and the same simulated person as the Tamma setups answers it:
 - the command is `claude -p --model claude-opus-5-5 --permission-mode acceptEdits` on the
-  claude_msd account folder, then `--resume` on the same session for each reply;
+  configured Claude account folder, then `--resume` on the same session for each reply;
 - Bash is allowed with the same deny list as Tamma's agents, there is no web and no MCP, and
   the tool is stopped at a 40-minute ceiling, which is also its on-time limit (a big task: on
   time within its own `limits.run_timeout_minutes`, stopped at 3 times that; see "Time limits");
@@ -249,7 +249,7 @@ tasks/            PRIVATE, not in this repository (linked in by benchmark/bin/ki
                    time limits, video frame interval)
   CALIBRATION.md   how the tasks were chosen: every candidate and its setup 0 pass count
   _shared/harness/ kit-side helpers for the hidden checks (Playwright lives here; `npm install` once)
-  _shared/workers/ wrangler 4.163.0 (local workerd, offline; `npm install` once). The Cloudflare task's
+  _shared/workers/ wrangler 4.163.0 (local workerd, offline; `npm install` once). A Workers task's
                    template links its node_modules here; nothing ever deploys
   _shared/QUALITY.md the quality-check contract
   _tools/          verify.mjs (untouched fails, reference passes, bad variants fail), verify-quality.mjs

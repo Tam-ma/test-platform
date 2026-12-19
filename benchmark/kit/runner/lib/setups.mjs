@@ -168,7 +168,12 @@ const BRAIN_KEYCHAIN_SERVICE = 'app.tamma.desktop.brain';
 const SEAT_SESSION_ITEM = 'seat-session';
 
 /** Where the test seats' persistent folders live (BENCH_SEATS_DIR only for the selftest). */
-export const seatsDir = () => process.env.BENCH_SEATS_DIR || path.join(KIT_DIR, 'state', 'seats');
+// Resolve links: kit-link.sh links state/ in, and a seat's keychain scope is its real path.
+export const seatsDir = () => {
+  if (process.env.BENCH_SEATS_DIR) return process.env.BENCH_SEATS_DIR;
+  const p = path.join(KIT_DIR, 'state', 'seats');
+  try { return fs.realpathSync(p); } catch { return p; }
+};
 export const SEAT_KINDS = { paid: 'home-paid', free: 'home-free' };
 /** The seat's data folder: a Tamma AI run's data folder is exactly this path. */
 export const seatHome = (kind) => path.join(seatsDir(), SEAT_KINDS[kind]);

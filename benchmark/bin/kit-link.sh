@@ -14,6 +14,10 @@ if [ -z "$SRC" ] || [ ! -d "$SRC" ]; then
   exit 2
 fi
 SRC=${SRC:A}
+if [ "$SRC" = "${KIT:A}" ]; then
+  echo "kit-link: source and target are the same directory ($SRC)" >&2
+  exit 2
+fi
 for rel in config/roles.json config/ranking.json config/ui-driver.json config/setups.json tasks state data \
            runner/ambiguity-scoring.test.mjs runner/check-live-judgment.mjs; do
   if [ ! -e "$SRC/$rel" ]; then echo "kit-link: missing $rel (skipped)"; continue; fi
