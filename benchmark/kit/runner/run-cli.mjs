@@ -17,6 +17,7 @@
 // the numbers. Every result says driver "cli" and goes to its own folder (never mixed with UI
 // results). Results: <BENCH_ROOT>/results-cli/ (or --results-dir):
 //   <run>.json  <run>.timeline.json
+import { appVersionCheck } from './lib/app-version.mjs';
 import './lib/scrub-startup.mjs';
 import { stopStrays } from './lib/strays.mjs';
 import fs from 'node:fs';
@@ -92,11 +93,12 @@ if (unmet.length > 0) {
 }
 const app = resolveApp(args.app);
 app.cli_version = cliVersion(app.cli);
-const WANT_VERSION = String(args['app-version'] ?? process.env.BENCH_APP_VERSION ?? setups.app_version ?? '0.1.22');
-if (app.version !== WANT_VERSION || app.cli_version !== WANT_VERSION) {
-  console.error(`The kit is set up for Tamma Desktop ${WANT_VERSION}; the app at ${app.path} is ${app.version} and its \`tamma --version\` says ${app.cli_version ?? '(no tamma tool)'}. Run: sh runner/get-app.sh v${WANT_VERSION}`);
+const versionCheck = appVersionCheck(app, { pin: args['app-version'] ?? process.env.BENCH_APP_VERSION ?? null, writtenFor: setups.app_version ?? null });
+if (!versionCheck.ok) {
+  console.error(versionCheck.error);
   process.exit(2);
 }
+if (versionCheck.note) console.log(`note: ${versionCheck.note}`);
 if (setup.jev) {
   const t = loadThresholds({ dry: false });
   const bad = t.ok ? jevPointsProblem(t.data, app.version) : null;
@@ -293,7 +295,7 @@ async function oneRun({ taskId, n }) {
     starter_sha256: pulled.starter_sha256,
     task: { id: task.id, slug: task.slug, version: pulled.version, starter_sha256: pulled.starter_sha256, kind: task.kind, project: task.project, title: task.title, request: task.request },
     run_index: n,
-    app: { version: app.version, cli_version: app.cli_version, build: app.build, path: app.path, tammad_sha256: app.tammad_sha256, cli: mask(app.cli), cli_sha256: app.cli_sha256, driven_through: 'the `tamma` command-line tool only (--json, --home on an unattended data folder), by a person agent; no Tamma Desktop window' },
+    app: { version: app.version, cli_version: app.cli_version, version_from: versionCheck.from, kit_written_for: setups.app_version ?? null, build: app.build, path: app.path, tammad_sha256: app.tammad_sha256, cli: mask(app.cli), cli_sha256: app.cli_sha256, driven_through: 'the `tamma` command-line tool only (--json, --home on an unattended data folder), by a person agent; no Tamma Desktop window' },
     policy: { file: path.basename(args.policy || 'config/policy.json'), preset_project_commands: policy.preset_project_commands.enabled, run_timeout_minutes: policy.limits.run_timeout_minutes, on_time_minutes: limits.on_time_minutes, limits_from: limits.source },
     started_at: nowIso(),
     ended_at: null,

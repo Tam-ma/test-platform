@@ -12,11 +12,12 @@
 //   <BENCH_ROOT>/results/s<setup>__orch-<orchestrator model>__task-<task>__run-<n>.json
 //
 // Real runs spend AI usage on the accounts of the ranking. --dry-run and --check never do.
+import { appVersionCheck } from './lib/app-version.mjs';
 import './lib/scrub-startup.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { BENCH_ROOT, KIT_DIR, mask, nowIso, parseArgs, readJson, run as exec, runId, writeJson } from './lib/util.mjs';
-import { cleanEnv, resolveApp, versionAtLeast } from './lib/app.mjs';
+import { cleanEnv, resolveApp } from './lib/app.mjs';
 import { resolveLimits, slowRecord, tooSlowReason } from './lib/limits.mjs';
 import { DaemonClient, replayAll, startDaemon, stopDaemon } from './lib/daemon.mjs';
 import { loadTask, prepareProject, reattachMain } from './lib/project.mjs';
@@ -113,14 +114,15 @@ if (unmet.length > 0 && DRY) {
 
 const app = resolveApp(args.app);
 app.cli_version = cliVersion(app.cli);
-// The kit is written against one release: the app bundle and the `tamma` tool must both be it
-// (`tamma --version` prints the real version since #218).
-const WANT_VERSION = String(args['app-version'] ?? process.env.BENCH_APP_VERSION ?? setups.app_version ?? '0.1.22');
-if (app.version !== WANT_VERSION || app.cli_version !== WANT_VERSION) {
-  console.error(`The kit is set up for Tamma Desktop ${WANT_VERSION}; the app at ${app.path} is ${app.version} and its \`tamma --version\` says ${app.cli_version ?? '(no tamma tool)'}. Run: sh runner/get-app.sh v${WANT_VERSION}`);
+// The run expects the version of the app it runs (bundle and `tamma` tool one release), or the one
+// pinned with --app-version / BENCH_APP_VERSION (lib/app-version.mjs).
+const versionCheck = appVersionCheck(app, { pin: args['app-version'] ?? process.env.BENCH_APP_VERSION ?? null, writtenFor: setups.app_version ?? null });
+if (!versionCheck.ok) {
+  console.error(versionCheck.error);
   process.exit(2);
 }
-if (!versionAtLeast(app.version, '0.1.22')) process.exit(2);
+if (versionCheck.note) console.log(`note: ${versionCheck.note}`);
+const WANT_VERSION = versionCheck.want;
 // Jev setups: the thresholds file may only name points this app version accepts.
 if (setup.jev) {
   const t = loadThresholds({ dry: DRY });
@@ -180,7 +182,7 @@ async function oneRun({ taskId, n }) {
     automation_level: null,
     task: { id: task.id, slug: task.slug, kind: task.kind, project: task.project, title: task.title, request: task.request },
     run_index: n,
-    app: { version: app.version, cli_version: app.cli_version, build: app.build, path: app.path, tammad_sha256: app.tammad_sha256, cli_sha256: app.cli_sha256, driven_through: app.driven_through },
+    app: { version: app.version, cli_version: app.cli_version, version_from: versionCheck.from, kit_written_for: setups.app_version ?? null, build: app.build, path: app.path, tammad_sha256: app.tammad_sha256, cli_sha256: app.cli_sha256, driven_through: app.driven_through },
     run_key: runKey,
     jev: null,
     policy: { file: path.basename(args.policy || 'config/policy.json'), preset_project_commands: policy.preset_project_commands.enabled, run_timeout_minutes: policy.limits.run_timeout_minutes, on_time_minutes: limits.on_time_minutes, limits_from: limits.source },
