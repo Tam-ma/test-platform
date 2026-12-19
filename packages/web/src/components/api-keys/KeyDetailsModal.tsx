@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { format } from 'date-fns';
-import { Edit2, Save, X, Shield, Activity, Info, Trash2 } from 'lucide-react';
+import { Pen, Save, X, Shield, Activity, Info, Trash2 } from 'lucide-react';
 import { Modal } from '@/components/ui/Modal';
 import { StatusBadge, Badge } from '@/components/ui/Badge';
 import { UsageDashboard } from '@/components/api-keys/UsageDashboard';
@@ -107,7 +107,7 @@ export const KeyDetailsModal: React.FC<KeyDetailsModalProps> = ({ isOpen, onClos
               <h3 className="text-lg font-semibold text-gray-900">Key Information</h3>
               {!isEditing && (
                 <button onClick={handleEdit} className="btn-secondary text-sm flex items-center gap-2">
-                  <Edit2 className="w-4 h-4" />
+                  <Pen className="w-4 h-4" />
                   Edit
                 </button>
               )}
