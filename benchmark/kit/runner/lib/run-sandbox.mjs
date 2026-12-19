@@ -68,6 +68,23 @@ export function writeAgentShims(sb, settings, env) {
   return { ...env, PATH: [sb.rr.dirs.shims, ...dirs].join(':') };
 }
 
+/**
+ * Point this runner process's own temp and cache variables into the run root for the run, so every
+ * program the kit starts with the inherited environment (the project's baseline `npm test`, git,
+ * npm) writes its temp files there too, not in the real $TMPDIR. HOME stays (sign-ins). Returns a
+ * function that puts the old values back.
+ */
+export function pointRunnerAtRun(sb) {
+  const e = sb.env({ keepHome: true }, {});
+  const old = {};
+  for (const k of TEMP_KEYS) {
+    if (e[k] === undefined) continue;
+    old[k] = Object.prototype.hasOwnProperty.call(process.env, k) ? process.env[k] : undefined;
+    process.env[k] = e[k];
+  }
+  return () => { for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } };
+}
+
 /** The app's (and its daemon's) environment: temp files and caches in the run root, sign-ins where they are. */
 export function appEnvFor(sb, base) {
   return sb ? sb.env({ keepHome: true }, base) : base;

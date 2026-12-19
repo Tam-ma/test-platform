@@ -46,7 +46,7 @@ import { CLEANUP_BUDGET_MS, createScoringBudget, evaluateBounded, remainingBudge
 import { runUiQualityCheck, UI_QUALITY_MAX_MS } from './lib/ui-quality.mjs';
 import { ensureBuilt, prepareXctestrun, startToolServer, stopToolServer } from './lib/ui/xcui-server.mjs';
 import { AX_VIDEO_METHOD, ensureAxBuilt, startAxToolServer } from './lib/ui/ax-server.mjs';
-import { appEnvFor, finishRunSandbox, sandboxSettings, startRunSandbox, tempEnvFor, writeAgentShims } from './lib/run-sandbox.mjs';
+import { pointRunnerAtRun, appEnvFor, finishRunSandbox, sandboxSettings, startRunSandbox, tempEnvFor, writeAgentShims } from './lib/run-sandbox.mjs';
 import { endOnSignals } from './lib/sandbox/index.mjs';
 import { probeAccount, probeLogins } from './lib/login-probe.mjs';
 import { notStartedFailure } from './lib/not-started.mjs';
@@ -227,12 +227,15 @@ async function oneRun(opts) {
   const ctx = { sb: null, resultFile: null };
   let out = null;
   let offSignals = () => {};
+  let restoreEnv = () => {};
   try {
-    out = await oneRunInner(opts, ctx, (sb) => { offSignals = endOnSignals(sb); });
+    out = await oneRunInner(opts, ctx, (sb) => { offSignals = endOnSignals(sb); restoreEnv = pointRunnerAtRun(sb); });
   } finally {
     offSignals();
+    restoreEnv();
     if (ctx.sb) {
-      const started = Boolean(out?.result && !out.setupProblem && !out.skipped);
+      // A --check run writes no result: its sandbox goes when its audit is clean, like a run that never started.
+      const started = Boolean(out?.result && !out.setupProblem && !out.skipped && !out.checked);
       try {
         const rec = await finishRunSandbox(ctx.sb, { result: started ? out.result : null, resultFile: started ? ctx.resultFile : null, log });
         if (out) out.machineLeaks = rec;

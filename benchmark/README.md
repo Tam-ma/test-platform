@@ -73,7 +73,10 @@ The UI driver (`run-ui.mjs`) uses it for every run. Settings are in `config/ui-d
 sandbox; default on), `wrap_agents` (the app's coding agents run under it through PATH shims; default
 off, see below), `agent_writable` and `ignore`. The result records `machine_leaks` and
 `sandbox.run_root`; the import stores the audit as a `machine_leak` check, and the web compare page
-shows runs with setup problems and runs that left files or processes.
+shows runs with setup problems and runs that left files or processes. For the length of a run the
+runner's own TMPDIR and cache variables point into the run root, so everything the kit starts (the
+project's baseline `npm test`, git, npm) writes its temp files there. Before this, the roombook
+project's tests left a `roombook-*` folder in the real `$TMPDIR` on every run.
 
 **One root per run.** `beginRun({ runId })` creates:
 
