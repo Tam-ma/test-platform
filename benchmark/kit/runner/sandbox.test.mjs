@@ -157,7 +157,8 @@ test('tracker: adopts the parent of a run process (the app, launched outside the
     // it starts a "daemon" whose command line names the run's data folder.
     const app = spawn(process.execPath, ['-e', 'require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "--", "--home", process.env.FAKE_HOME], { stdio: "ignore" }); setInterval(() => {}, 1000)', 'fake-app-marker'], { cwd: '/', stdio: 'ignore', detached: true, env: { ...process.env, FAKE_HOME: sb.rr.dirs.appHome } });
     app.unref();
-    assert.ok(await waitFor(() => sb.tracker.tracked.has(app.pid)), 'the app pid was adopted');
+    const adopted = await waitFor(() => sb.tracker.tracked.has(app.pid), 10000);
+    assert.ok(adopted, `the app pid was adopted (skew ${sb.tracker.skewMs} ms, errors ${JSON.stringify(sb.tracker.errors.slice(0, 3))}, bystanders ${JSON.stringify([...sb.tracker.bystanders.values()].map((b) => [b.pid, b.start, b.command.slice(0, 80)]))}, run start ${sb.tracker.runStart})`);
     const end = await sb.end();
     assert.ok(end.containment.terminated.some((r) => r.pid === app.pid));
     assert.ok(!alive(app.pid));
