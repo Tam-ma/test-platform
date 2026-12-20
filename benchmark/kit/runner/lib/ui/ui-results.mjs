@@ -13,6 +13,7 @@ import {
   taskHasAmbiguity,
 } from '../ambiguity.mjs';
 import { mask } from '../util.mjs';
+import { personWaitSummary, questionFromTranscript, runWaits } from './person-waits.mjs';
 
 const ACTION_TOOLS = new Set(['launch_app', 'move', 'hover', 'click', 'double_click', 'right_click', 'type', 'key', 'scroll', 'drag', 'terminal']);
 
@@ -74,7 +75,7 @@ function recoverQuestionFromTimelineById(timeline, { requestId = null, messageId
  */
 export function neededPersonFromEvents(
   events,
-  { workflowId, projectId, task = null, runId = null, judgments = [], projectDir = null, worktreesDir = null },
+  { workflowId, projectId, task = null, runId = null, judgments = [], projectDir = null, worktreesDir = null, turns = null },
   timeline = [],
 ) {
   const list = [];
@@ -90,10 +91,24 @@ export function neededPersonFromEvents(
   const waitTracker = createWorkflowWaitTracker({ projectId, workflowId });
 
   const resolved = new Map();
+  // Each gate's stage: the WORKFLOW.RUN.WAITING that opened with it (same bookmark) names it.
+  const gateStage = new Map();
   for (const e of events) {
     const ev = e.payload?.event;
-    if (e.type === 'PROVIDER_RUN.TURN.STREAMED' && ev?.type === 'approval_resolved') resolved.set(ev.request_id, ev);
+    if (e.type === 'PROVIDER_RUN.TURN.STREAMED' && ev?.type === 'approval_resolved') resolved.set(ev.request_id, { ...ev, at: e.recorded_at });
+    if (e.type === 'WORKFLOW.RUN.WAITING' && e.payload?.bookmark_id && e.payload?.stage_id) gateStage.set(String(e.payload.bookmark_id), String(e.payload.stage_id));
   }
+  // A person's chat message that answers a question the Orchestrator asked (not a nudge): message id -> the question's entry.
+  const answeredBy = new Map();
+  const claimNextUser = (fromIdx, entry) => {
+    const next = events.slice(fromIdx + 1).find((x) => x.type === 'ORC.MESSAGE.SUBMITTED' && x.payload?.author === 'user' && (!projectId || x.payload?.projectId === projectId));
+    if (!next) return null;
+    const id = next.payload.messageId ?? `${next.recorded_at}`;
+    if (answeredBy.has(id)) return null;
+    answeredBy.set(id, entry);
+    return next;
+  };
+  const waitTimes = (from, to) => (from && to ? { waited_s: Number(((Date.parse(to) - Date.parse(from)) / 1000).toFixed(1)), wait_started_at: from, wait_ended_at: to } : {});
   const pairedOrcMessageIds = new Set();
   let activeWorkflowId = null;
 
@@ -115,14 +130,16 @@ export function neededPersonFromEvents(
 
     if (e.type === 'ORC.TOOL.APPROVAL_REQUIRED' && (!projectId || p.projectId === projectId)) {
       const started = events.slice(i + 1).find((x) => x.type === 'ORC.TOOL.COMPLETED' && x.payload?.proposalId && x.payload?.projectId === p.projectId);
-      timed.push({ at: e.recorded_at, entry: { kind: 'start', action_key: p.actionKey ?? null, title: `Start "${p.flowTitle ?? 'the work'}"?`, answer: started ? 'approve' : 'not approved (no start followed)', source: 'app events' } });
+      timed.push({ at: e.recorded_at, entry: { kind: 'start', action_key: p.actionKey ?? null, title: `Start "${p.flowTitle ?? 'the work'}"?`, answer: started ? 'approve' : 'not approved (no start followed)', ...waitTimes(e.recorded_at, started?.recorded_at), source: 'app events' } });
     } else if ((e.type === 'REQUIREMENTS.RUN.ESCALATED' && (!projectId || p.projectId === projectId)) || (e.type === 'DEVRUN.RUN.ESCALATED' && (p.workId === workflowId || p.workflowId === workflowId))) {
       const next = events.slice(i + 1).find((x) => x.type === 'ORC.MESSAGE.SUBMITTED' && x.payload?.author === 'user' && (!projectId || x.payload?.projectId === projectId));
       const what = e.type.startsWith('REQUIREMENTS') ? 'requirements' : `${p.kind ?? 'coding'}${p.stage ? ` (${p.stage} stage)` : ''}`;
-      timed.push({ at: e.recorded_at, entry: { kind: 'escalation', action_key: e.type, title: `Escalated: ${what} (${p.code ?? 'no code'})`, answer: next ? `said: "${mask(String(next.payload.text ?? '')).slice(0, 200)}"` : 'no reply before the run ended', asked_by: 'workflow', prompted: true, before_building: isTimestampBefore(e.recorded_at, firstCodeMs), source: 'app events' } });
+      const entry = { kind: 'escalation', action_key: e.type, title: `Escalated: ${what} (${p.code ?? 'no code'})`, answer: next ? `said: "${mask(String(next.payload.text ?? '')).slice(0, 200)}"` : 'no reply before the run ended', asked_by: 'workflow', prompted: true, before_building: isTimestampBefore(e.recorded_at, firstCodeMs), ...(p.stage ? { stage: String(p.stage) } : {}), ...waitTimes(e.recorded_at, next?.recorded_at), source: 'app events' };
+      if (next) claimNextUser(i, entry);
+      timed.push({ at: e.recorded_at, entry });
     } else if (e.type === 'TEST_COMMAND.CARD.ASKED' && (!projectId || p.project_id === projectId)) {
       const done = events.slice(i + 1).find((x) => x.type === 'TEST_COMMAND.CARD.ANSWERED' && x.payload?.task_id === p.task_id);
-      timed.push({ at: e.recorded_at, entry: { kind: 'test_command', action_key: 'test_command.card', title: 'Which command checks work in this project?', answer: done ? String(done.payload.answer ?? 'answered') : 'not answered', waited_s: done ? Number(((Date.parse(done.recorded_at) - Date.parse(e.recorded_at)) / 1000).toFixed(1)) : null, source: 'app events' } });
+      timed.push({ at: e.recorded_at, entry: { kind: 'test_command', action_key: 'test_command.card', title: 'Which command checks work in this project?', answer: done ? String(done.payload.answer ?? 'answered') : 'not answered', waited_s: null, ...waitTimes(e.recorded_at, done?.recorded_at), source: 'app events' } });
     } else if (e.type === 'TASK.GATE.OPENED' && inWf(e) && !(p.subject && p.subject.kind === 'test_command')) {
       opened.set(p.task_id, { ...p, at: e.recorded_at });
     } else if (e.type === 'TASK.GATE.RESOLVED' && opened.has(p.task_id)) {
@@ -150,13 +167,16 @@ export function neededPersonFromEvents(
             _matchMeta: { questionId: firstQId, taskId: String(p.task_id), workflowId: gateWfId ? String(gateWfId) : null, rawText: gateText, textHash: gateTextHash, keepKind: true },
           }
         : {};
-      timed.push({ at: e.recorded_at, entry: { kind, action_key: o.action_key ?? null, title: o.title ?? null, answer: p.status ?? null, waited_s: Number(((Date.parse(e.recorded_at) - Date.parse(o.at)) / 1000).toFixed(1)), ...clarMeta, source: 'app events' } });
+      const stage = o.bookmark_id && gateStage.has(String(o.bookmark_id)) ? gateStage.get(String(o.bookmark_id)) : null;
+      timed.push({ at: e.recorded_at, entry: { kind, action_key: o.action_key ?? null, title: o.title ?? null, answer: p.status ?? null, ...waitTimes(o.at, e.recorded_at), ...(stage ? { stage } : {}), ...clarMeta, source: 'app events' } });
     } else if (e.type === 'PROVIDER_RUN.TURN.STREAMED' && ours(p.workflowId)) {
       const ev = p.event || {};
       if (ev.type === 'approval_requested') {
         const r = resolved.get(ev.request_id);
         const answer = r ? `${r.decision?.decision ?? 'answered'}${r.cause && r.cause !== 'operator' ? ` (${r.cause})` : ''}` : 'not answered';
-        timed.push({ at: e.recorded_at, entry: { kind: 'tool_approval', title: `${ev.tool_name ?? 'tool'} (request ${String(ev.request_id ?? '').slice(0, 8)})`, answer, stage: String(p.workflowId ?? ''), source: 'app events' } });
+        // Only an approval the person gave is a wait on the person (not one a policy or timeout settled).
+        const byPerson = r && (!r.cause || r.cause === 'operator');
+        timed.push({ at: e.recorded_at, entry: { kind: 'tool_approval', title: `${ev.tool_name ?? 'tool'} (request ${String(ev.request_id ?? '').slice(0, 8)})`, answer, stage: String(p.workflowId ?? '').startsWith('orc-') ? 'orchestrator' : String(p.workflowId ?? ''), ...(byPerson ? waitTimes(e.recorded_at, r.at) : {}), source: 'app events' } });
       } else if (ev.type === 'user_question_requested') {
         const wf = String(p.workflowId ?? '');
         const isOrc = wf.startsWith('orc-');
@@ -178,11 +198,39 @@ export function neededPersonFromEvents(
             pairedOrcMessageIds.add(msgId);
           }
         }
+        // The transcript of the turn is the source of truth: events.json holds only the question's size.
+        const fromTurn = reqId ? questionFromTranscript(turns?.get?.(p.turnId) ?? null, reqId) : null;
+        if (!qText && fromTurn?.questions?.length) qText = fromTurn.questions.join(' ');
         if (!qText) {
           qText = recoverQuestionFromTimelineById(timeline, {
             requestId: reqId ? String(reqId) : null,
             messageId: msgId ? String(msgId) : null,
           });
+        }
+        const stalled = isOrc ? stalledRun(waitTracker.openWaits()) : null;
+        if (stalled) {
+          // The Orchestrator, woken by a run waiting on it, asks the person how to go on: a question
+          // about the stalled run, not a requirements or clarification question.
+          const entry = {
+            kind: 'stall_question',
+            ...(reqId ? { request_id: String(reqId) } : {}),
+            title: qText ? mask(qText).slice(0, 200) : null,
+            answer: fromTurn?.answered === true ? '(answered in the app; see the timeline)' : fromTurn?.answered === false ? 'the question closed without an answer' : '(see the timeline)',
+            stage: 'orchestrator',
+            stalled_run: stalled,
+            asked_by: 'orchestrator',
+            prompted: false,
+            before_building: isTimestampBefore(e.recorded_at, firstCodeMs),
+            about_ambiguity: false,
+            source: 'app events',
+          };
+          // Closed without an answer in the tool: the person's next chat message is the answer.
+          const reply = fromTurn?.answered === false ? claimNextUser(i, entry) : null;
+          if (reply) entry.answer = `the question closed without an answer; the person answered in the chat: "${mask(String(reply.payload.text ?? '')).slice(0, 160)}"`;
+          const endAt = fromTurn?.answered ? new Date(fromTurn.answered_ms).toISOString() : reply ? reply.recorded_at : fromTurn?.closed_ms ? new Date(fromTurn.closed_ms).toISOString() : null;
+          Object.assign(entry, waitTimes(e.recorded_at, endAt));
+          timed.push({ at: e.recorded_at, entry });
+          return;
         }
         const fromWorkflow =
           waitTracker.hasOpenWait() ||
@@ -190,6 +238,8 @@ export function neededPersonFromEvents(
           /^(?:requirements|clarification)$/i.test(String(p.stage ?? p.stage_id ?? ''));
         const qTextHash = questionTextHash(qText);
         const turnWfId = (!isOrc && wf) ? wf : (activeWorkflowId ?? workflowId ?? null);
+        const qReply = fromTurn?.answered === false ? events.slice(i + 1).find((x) => x.type === 'ORC.MESSAGE.SUBMITTED' && x.payload?.author === 'user' && (!projectId || x.payload?.projectId === projectId)) : null;
+        const qEnd = fromTurn?.answered ? new Date(fromTurn.answered_ms).toISOString() : qReply ? qReply.recorded_at : null;
         timed.push({
           at: e.recorded_at,
           entry: {
@@ -201,6 +251,7 @@ export function neededPersonFromEvents(
             title: qText ? mask(qText).slice(0, 200) : null,
             answer: '(answered in the app; see the timeline)',
             stage: wf,
+            ...waitTimes(e.recorded_at, qEnd),
             asked_by: fromWorkflow ? 'workflow' : isOrc ? 'orchestrator' : 'agent',
             prompted: Boolean(fromWorkflow),
             before_building: isTimestampBefore(e.recorded_at, firstCodeMs),
@@ -215,6 +266,7 @@ export function neededPersonFromEvents(
             source: 'app events',
           },
         });
+        if (qReply) claimNextUser(i, timed.at(-1).entry);
       }
     } else if (e.type === 'ORC.MESSAGE.APPENDED' && p.author === 'orc' && (!projectId || p.projectId === projectId)) {
       if (p.messageId && pairedOrcMessageIds.has(p.messageId)) return;
@@ -223,8 +275,28 @@ export function neededPersonFromEvents(
       const isChatAsk = p.asks === true && msgText.length > 0;
       if (isChatAsk || qs.length > 0) {
         const qText = isChatAsk ? msgText : qs.join(' ');
-        const relayed = waitTracker.hasOpenWait();
+        const stalled = stalledRun(waitTracker.openWaits());
+        const relayed = !stalled && waitTracker.hasOpenWait();
         const nextUser = events.slice(i + 1).find((x) => x.type === 'ORC.MESSAGE.SUBMITTED' && x.payload?.author === 'user' && (!projectId || x.payload?.projectId === projectId));
+        if (stalled) {
+          const entry = {
+            kind: 'stall_question',
+            ...(p.messageId ? { message_id: String(p.messageId) } : {}),
+            title: mask(qText).slice(0, 200),
+            answer: nextUser ? `said: "${mask(String(nextUser.payload.text ?? '')).slice(0, 200)}"` : 'no reply before the run ended',
+            stage: 'orchestrator',
+            stalled_run: stalled,
+            asked_by: 'orchestrator',
+            prompted: false,
+            before_building: isTimestampBefore(e.recorded_at, firstCodeMs),
+            about_ambiguity: false,
+            source: 'app events',
+          };
+          const reply = claimNextUser(i, entry);
+          Object.assign(entry, waitTimes(e.recorded_at, reply?.recorded_at));
+          timed.push({ at: e.recorded_at, entry });
+          return;
+        }
         const qTextHash = questionTextHash(qText);
         const msgWfId = p.workflow_id ?? p.workflowId ?? activeWorkflowId ?? workflowId ?? null;
         timed.push({
@@ -236,6 +308,7 @@ export function neededPersonFromEvents(
             ...(qTextHash ? { question_sha256: qTextHash } : {}),
             title: mask(qText).slice(0, 200),
             answer: nextUser ? `said: "${mask(String(nextUser.payload.text ?? '')).slice(0, 200)}"` : 'no reply before the run ended',
+            ...waitTimes(e.recorded_at, nextUser?.recorded_at),
             asked_by: relayed ? 'workflow' : 'orchestrator',
             prompted: Boolean(relayed),
             before_building: isTimestampBefore(e.recorded_at, firstCodeMs),
@@ -249,6 +322,7 @@ export function neededPersonFromEvents(
             source: 'app events',
           },
         });
+        if (nextUser) claimNextUser(i, timed.at(-1).entry);
       }
     }
   });
@@ -291,16 +365,74 @@ export function neededPersonFromEvents(
     if (!meta.keepKind) entry.kind = about === true ? 'clarification' : 'question';
     delete entry._matchMeta;
   }
-  // Every message the person sent after the request is a nudge or an answer in the chat.
-  for (const m of userMessages.slice(1)) timed.push({ at: m.recorded_at, entry: { kind: 'nudge', title: 'The person wrote to the Orchestrator again', answer: `said: "${mask(String(m.payload.text ?? '')).slice(0, 200)}"`, source: 'app events' } });
+  // The person's waits inside the app's requirements and dev runs: the requirements questions and
+  // approvals the person answered (a wait the Orchestrator answered itself is not the person's).
+  for (const w of runWaits(events, { projectId })) {
+    const req = w.family === 'requirements';
+    const kind = req ? (w.kind === 'plan_decision' ? 'requirements_approval' : 'requirements_question') : 'run_decision';
+    const n = w.questions ?? w.answers;
+    const title = kind === 'requirements_question'
+      ? `Requirements questions${w.round ? ` (round ${w.round})` : ''}: ${n ?? 'some'} question${n === 1 ? '' : 's'}`
+      : kind === 'requirements_approval'
+        ? `Approve the requirements${w.round ? ` (round ${w.round})` : ''}?`
+        : `A ${w.kind ?? 'dev'} run waits on the person (${w.stage ?? 'stage unknown'})`;
+    timed.push({
+      at: w.person_from,
+      entry: {
+        kind,
+        action_key: w.action_key ?? null,
+        title,
+        answer: w.choice ?? 'answered',
+        ...(kind === 'requirements_question' && n ? { questions: n } : {}),
+        run_id: w.run_id,
+        wait_id: w.wait_id,
+        stage: w.stage ?? null,
+        asked_by: 'workflow',
+        prompted: true,
+        before_building: isTimestampBefore(w.person_from, firstCodeMs),
+        ...waitTimes(w.person_from, w.answered_at),
+        source: 'app events',
+      },
+    });
+  }
+  // Every message the person sent after the request: an answer to a question the Orchestrator
+  // asked (in the chat, or one its question tool closed without), else a nudge.
+  for (const m of userMessages.slice(1)) {
+    const said = `said: "${mask(String(m.payload.text ?? '')).slice(0, 200)}"`;
+    const q = answeredBy.get(m.payload.messageId ?? `${m.recorded_at}`);
+    timed.push({ at: m.recorded_at, entry: q ? { kind: 'answer', title: `The person answered the ${q.kind === 'stall_question' ? "Orchestrator's question about the stalled run" : 'question'}`, answer: said, _answers: q, source: 'app events' } : { kind: 'nudge', title: 'The person wrote to the Orchestrator again', answer: said, source: 'app events' } });
+  }
   for (const t of timeline.filter((x) => x.tool === 'terminal' && /^git merge /.test(x.command || ''))) {
     timed.push({ at: t.at, entry: { kind: 'merge_by_hand', action_key: 'completion:ready_to_merge', title: 'Ready to merge — your work is on its branch', answer: t.ok ? `ran "${t.command}" in Terminal` : `"${t.command}" failed`, source: 'timeline' } });
   }
   timed.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  for (const t of timed) add({ at: t.at, ...t.entry });
+  const numberOf = new Map();
+  for (const t of timed) {
+    add({ at: t.at, ...t.entry });
+    numberOf.set(t.entry, list.length);
+  }
+  // An answer names the question it answers by its number in this list.
+  for (const e of list) {
+    if (!e._answers) continue;
+    if (numberOf.has(e._answers)) e.answers_n = numberOf.get(e._answers);
+    delete e._answers;
+  }
   const by_kind = {};
   for (const e of list) by_kind[e.kind] = (by_kind[e.kind] || 0) + 1;
-  return { total: list.length, by_kind, list };
+  const requestAt = userMessages[0]?.recorded_at ?? null;
+  return { total: list.length, by_kind, list, person_waits: personWaitSummary(list, { requestAt }) };
+}
+
+/**
+ * The run a question is about when the Orchestrator asks it while only dev runs (coding or debug)
+ * or lifecycle escalations wait on the Orchestrator: it was woken because that run stalled, and it
+ * asks the person how to go on. A requirements, clarification or gate wait open at the time makes
+ * it a relayed workflow question instead. Null when it is not a stall question.
+ */
+export function stalledRun(openWaits) {
+  if (!openWaits?.length || !openWaits.every((w) => w.kind === 'devrun' || w.kind === 'esc')) return null;
+  const w = openWaits.at(-1);
+  return { kind: w.kind === 'devrun' ? (w.runKind ?? 'dev') : 'escalation', run_id: w.runId || null, wait_id: w.waitId || null, stage: w.stage ?? null };
 }
 
 /** Merge the automatic and reported defects into one list, most useful first. */

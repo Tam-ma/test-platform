@@ -829,7 +829,7 @@ export function createWorkflowWaitTracker({ projectId = null, workflowId = null 
         closeMatching('req', { proj: pProj, runId: pRun });
       } else if (e.type === 'DEVRUN.RUN.WAITING' && p.heldFor === 'orchestrator') {
         const key = `devrun:${pProj}:${pRun}:${pWait || `seq-${idx}`}`;
-        openWaits.set(key, { kind: 'devrun', projectId: pProj, runId: pRun, waitId: pWait, workflowId: pWf });
+        openWaits.set(key, { kind: 'devrun', projectId: pProj, runId: pRun, waitId: pWait, workflowId: pWf, ...(p.kind ? { runKind: String(p.kind) } : {}), ...(p.stage ? { stage: String(p.stage) } : {}) });
       } else if (e.type === 'DEVRUN.RUN.ANSWERED') {
         closeMatching('devrun', { proj: pProj, runId: pRun, waitId: pWait });
       } else if (e.type === 'DEVRUN.RUN.RESUMED' || e.type === 'DEVRUN.RUN.COMPLETED' || e.type === 'DEVRUN.RUN.FAILED' || e.type === 'DEVRUN.RUN.CANCELLED') {
@@ -863,6 +863,10 @@ export function createWorkflowWaitTracker({ projectId = null, workflowId = null 
         if (!projectId || !w.projectId || w.projectId === projectId) return true;
       }
       return false;
+    },
+    /** The open waits in this project: [{ kind: 'req'|'devrun'|'esc'|'clar'|'gate', runId, waitId, workflowId }]. */
+    openWaits() {
+      return [...openWaits.values()].filter((w) => !projectId || !w.projectId || w.projectId === projectId).map((w) => ({ ...w }));
     },
   };
 }
