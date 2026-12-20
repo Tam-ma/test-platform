@@ -183,6 +183,8 @@ The contract for task authors is `tasks/_shared/QUALITY.md`.
 | Too slow (yes/no) | `too_slow`, with `on_time_limit_minutes` and `ceiling_minutes`: the result came later than the on-time limit, or the task was still going at the ceiling. A failure of its own kind; see "Time limits" |
 | AI turns, tokens, estimated cost | the app's own event log: **per role, per sub-agent and per account**, with the account and model each one ran on, and the time each took |
 | Times it needed the person | every answer the runner had to give: start approval, decisions, tool approvals, questions, "needs help". Cross-checked against the app's own count |
+| How long it waited on the person (UI driver) | `needed_person.person_waits`: each wait's `waited_s` (`wait_started_at`..`wait_ended_at`), the total counting each moment once, and the first question's time after the request. Kinds: `requirements_question` and `requirements_approval` (the requirements workflow's waits the person answered; one the Orchestrator settled is not counted), `stall_question` (the Orchestrator asking how to go on about a run that stalled waiting on it; not a requirements question), `answer` (a chat message answering the Orchestrator's question), `nudge` (a chat message answering nothing) |
+| Where the time went (UI driver) | `time_breakdown`: per stage, model time, tool or command time and waiting on the person, from the app's turn transcripts; `wall_clock` splits the run's window once. Agent time adds up turns that ran side by side |
 | Failures | with the stage and the reason the app gave |
 
 Also recorded: the automation level read back from the app, the ranking and what it resolved to,

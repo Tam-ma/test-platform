@@ -58,6 +58,7 @@ import { Observer } from './lib/ui/observer.mjs';
 import { roleFallbacks } from './lib/role-fallbacks.mjs';
 import { buildPersonPrompt, runPerson } from './lib/ui/person.mjs';
 import { buildTimeline, neededPersonFromEvents, personActions, readJsonl, summarizeDefects } from './lib/ui/ui-results.mjs';
+import { timeBreakdown, turnTranscripts } from './lib/ui/person-waits.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const log = (...a) => console.log(...a);
@@ -983,7 +984,9 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     result.artifacts.question_judgments = judgmentsFile;
     result.question_observation = { complete: true, driver: 'ui', observed_events: events.length, judged_questions: judgments.length };
     result.person_actions = personActions(timeline);
-    result.needed_person = neededPersonFromEvents(events, { workflowId, projectId, task, runId: id, judgments, projectDir, worktreesDir: path.join(home, 'worktrees') }, timeline);
+    // The app's turn transcripts: the full text of each question, and each turn's model and tool time.
+    const turns = turnTranscripts(path.join(home, 'turns', projectId || 'default'));
+    result.needed_person = neededPersonFromEvents(events, { workflowId, projectId, task, runId: id, judgments, projectDir, worktreesDir: path.join(home, 'worktrees'), turns }, timeline);
     result.needed_person.cross_check = { app_decisions_resolved: metrics.app_side.decisions_resolved, app_start_approvals: metrics.app_side.start_approvals, app_tool_approvals: metrics.app_side.tool_approval_requests, app_user_questions: metrics.app_side.user_questions };
     result.ui_defects = summarizeDefects(readJsonl(mcpCfg.defects_file));
     writeJson(timelineFile, buildTimeline({ runId: id, timeline, events, video: result.video?.path ?? null, requestAt }));
@@ -1015,6 +1018,10 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     });
     result.timeline = { ...metrics.timeline, person_started_at: new Date(startedMs).toISOString(), person_finished_at: person.finish?.at ?? null, request_sent_after_s: requestAt ? Number(((Date.parse(requestAt) - startedMs) / 1000).toFixed(1)) : null, wall_time_measured_to: activeTime.measured_to };
     result.wall_time_s = activeTime.wall_time_s;
+    // Where the time went, per stage: model time, tool or command time, and waiting on the person.
+    // Over the same window as wall_time_s (the request until done, or until the kit stopped waiting).
+    const windowEnd = requestAt && Number.isFinite(activeTime.wall_time_s) ? new Date(Date.parse(requestAt) + activeTime.wall_time_s * 1000).toISOString() : null;
+    result.time_breakdown = timeBreakdown({ events, turns, waits: result.needed_person.list, from: windowEnd ? requestAt : null, to: windowEnd });
     if (person.quota_refused) fail('person_quota', "the person agent's Claude account is out of usage; the person never acted (config/ui-driver.json person.env picks the account)", `${person.account_folder}: ${person.quota_refused.type ?? ''} limit, ${person.quota_refused.reason ?? ''}, resets ${person.quota_refused.resets_at ?? '?'}`);
     if (!requestAt && !person.quota_refused) fail('request', 'the person never sent the request to the Orchestrator', person.finish?.summary ?? person.sessions.at(-1)?.last_text ?? '');
     if (exhausted && !workflowId) fail('quota', "the orchestrator's account is out of usage; the app suspended its turn", String(exhausted.payload?.detail ?? '').slice(0, 600));
@@ -1225,7 +1232,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
   }
   const t = result.ai?.totals;
   log(`  orchestrator said done: ${result.orchestrator_done.said_done ? 'yes' : `no (${result.outcome})`} | kit checks: ${result.kit_checks.pass ? 'pass' : 'FAIL'} | on time (${result.on_time_limit_minutes} min): ${result.too_slow ? 'NO, too slow: counts as failed' : 'yes'} | judges: ${Object.entries(result.verdicts?.judges || {}).map(([nm, j]) => `${nm}=${j.status === 'judged' ? `${j.task_done ? 'done' : 'NOT done'}/${j.quality}` : j.status}`).join(', ') || '–'}`);
-  log(`  message → done: ${result.wall_time_s ?? '–'}s | AI turns: ${t?.turns ?? '–'} | cost est: ${t?.cost_usd_est ?? '–'} | needed the person: ${result.needed_person.total} | person actions: ${result.person_actions?.count ?? '–'} | UI defects: ${result.ui_defects.length}`);
+  log(`  message → done: ${result.wall_time_s ?? '–'}s | AI turns: ${t?.turns ?? '–'} | cost est: ${t?.cost_usd_est ?? '–'} | needed the person: ${result.needed_person.total} (waited ${result.needed_person.person_waits?.total_s ?? '–'}s) | person actions: ${result.person_actions?.count ?? '–'} | UI defects: ${result.ui_defects.length}`);
   log(`  video: ${result.video?.path ?? '(none)'}\n  timeline: ${result.timeline_file ?? '(none)'}\n  results: ${resultFile}`);
   return { id, result };
 }
