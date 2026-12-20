@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { profileText } from './lib/sandbox/seatbelt.mjs';
-import { agentWriteSandbox, appWriteRoots, claudeCapped, kitAgentWrap, probeLauncher, startLauncherProbe, OPENCODE_STANDALONE, pointRunnerAtRun, SELF_SANDBOXED, signinPaths, startedFrom, writeAgentShims } from './lib/run-sandbox.mjs';
+import { agentWriteSandbox, appWriteRoots, claudeCapped, kitAgentWrap, launcherProbeLine, probeLauncher, startLauncherProbe, OPENCODE_STANDALONE, pointRunnerAtRun, SELF_SANDBOXED, signinPaths, startedFrom, writeAgentShims } from './lib/run-sandbox.mjs';
 import { createRunRoot } from './lib/sandbox/run-root.mjs';
 
 test('pointRunnerAtRun: the runner and every child it starts use the run root for temp files and caches, then get the old values back', () => {
@@ -182,6 +182,11 @@ test('launcher probe: runs the app\'s command sandbox with its own markers; outs
     const p1 = await probeLauncher(cfg({ probe: planted }), opts);
     assert.equal(p1.untrusted, true);
     assert.ok(!fs.existsSync(path.join(home, 'planted-ran')), 'a program that is not the app\'s tammad never runs');
+    // The log line: a refused probe never read the write roots, so it cannot say they are not set.
+    assert.match(launcherProbeLine(p1, 1), /not the app's tammad; app write roots unknown \(config not read\)$/);
+    assert.match(launcherProbeLine(older, 2), /inside_root blocked; app write roots not set$/);
+    assert.match(launcherProbeLine(capped, 3), /inside_root written; app write roots set$/);
+    assert.match(launcherProbeLine(outside, 4), /app write roots set; RUN FOLDER OUTSIDE THE WRITE ROOTS$/);
     assert.equal((await probeLauncher(cfg({ run_root: path.join(base, 'elsewhere') }), opts)).untrusted, true, 'a run folder outside the run');
     const f = cfg(); fs.chmodSync(f, 0o644);
     assert.equal((await probeLauncher(f, opts)).untrusted, true, 'not owner-only');
