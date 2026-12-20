@@ -293,6 +293,16 @@ export async function probeLauncher(configFile, { tammad, inside = [], roots = [
 }
 
 /**
+ * The log line for one launcher probe. A probe refused before it read the config's write roots
+ * (an untrusted or unreadable config) says nothing about them: "unknown", never "not set".
+ */
+export function launcherProbeLine(r, turn) {
+  const what = r.usable ? Object.entries(r.writes).map(([k, v]) => `${k} ${v}`).join(', ') : r.error;
+  const roots = r.app_write_roots ? 'set' : r.run_folder ? 'not set' : 'unknown (config not read)';
+  return `  write sandbox probe (the app's command sandbox, turn ${turn}): ${what}; app write roots ${roots}${r.run_folder_in_roots === false ? '; RUN FOLDER OUTSIDE THE WRITE ROOTS' : ''}`;
+}
+
+/**
  * Probe each Claude turn's launcher config as it appears (up to `max`), retrying one that could not
  * be probed (half written, or the turn ending) a few times. stop() returns the probes, after one
  * last look unless `last` is false, and removes anything a killed probe left behind.
@@ -313,7 +323,7 @@ export function startLauncherProbe({ appHome, tammad, inside, roots, runId, work
       let r;
       try { r = await probeLauncher(path.join(dir, n), { tammad, inside, roots, runId, work, home, tmp }); } catch (e) { r = { usable: false, error: mask(String(e?.message ?? e)).slice(0, 200), writes: {} }; }
       done.set(n, r);
-      if (r.usable || attempts.get(n) >= tries) log(`  write sandbox probe (the app's command sandbox, turn ${done.size}): ${r.usable ? Object.entries(r.writes).map(([k, v]) => `${k} ${v}`).join(', ') : r.error}; app write roots ${r.app_write_roots ? 'set' : 'not set'}${r.run_folder_in_roots === false ? '; RUN FOLDER OUTSIDE THE WRITE ROOTS' : ''}`);
+      if (r.usable || attempts.get(n) >= tries) log(launcherProbeLine(r, done.size));
     }
   };
   const step = () => { if (!busy) busy = tick().finally(() => { busy = null; }); return busy; };

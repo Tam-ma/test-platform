@@ -159,6 +159,13 @@ app.cli_version = cliVersion(app.cli);
   }
   app.release_path = app.path;
   app.path = bench;
+  // The tammad the app runs, and so the program its launcher configs name: the bench copy's.
+  // (app.tammad stays the release copy's, for the kit's own setup daemon; the two are the same build.)
+  app.bench_tammad = path.join(bench, 'Contents', 'MacOS', 'tammad');
+  if (!fs.existsSync(app.bench_tammad)) {
+    console.error(`${bench} has no Contents/MacOS/tammad. Run: sh runner/make-bench-app.sh v${app.version}`);
+    process.exit(2);
+  }
   app.bundle_id = exec('/usr/bin/defaults', ['read', path.join(bench, 'Contents', 'Info.plist'), 'CFBundleIdentifier']).stdout.trim();
   if (app.bundle_id === 'dev.tamma.desktop') {
     console.error(`${bench} still has the person's bundle id. Run: sh runner/make-bench-app.sh v${app.version}`);
@@ -522,7 +529,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
       if (roots.length) env = { ...env, TAMMA_SANDBOX_WRITE_ROOTS: roots.join(path.delimiter) };
       result.app_write_roots = roots.map((r) => mask(r));
       // One probe per run: a relaunch keeps the one that is watching.
-      ctx.writeProbe ??= startLauncherProbe({ appHome: home, tammad: app.tammad, inside: [sb.rr.local, sb.rr.projects], roots, runId: id, work: path.join(sb.rr.local, 'write-probe'), log });
+      ctx.writeProbe ??= startLauncherProbe({ appHome: home, tammad: app.bench_tammad, inside: [sb.rr.local, sb.rr.projects], roots, runId: id, work: path.join(sb.rr.local, 'write-probe'), log });
     }
     if (!(SANDBOX.wrapAgents && sb && sb.sandboxed)) return env;
     const sh = writeAgentShims(sb, SANDBOX, env);
