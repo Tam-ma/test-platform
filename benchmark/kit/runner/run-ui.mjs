@@ -33,7 +33,7 @@ import { configure, rankingId, resolveRoles } from './lib/configure.mjs';
 import { applySetup, brainVersion, cliVersion, prepareTestSeat, finishTestSeat, seatHome, seatKindFor, removeRunJevKey, daemonArgs, findSetup, initUnattended, jevContextRecord, jevPointsProblem, loadThresholds, loadSetups, unattended, unattendedSetup, unmetNeeds, dropOwnerJevKey } from './lib/setups.mjs';
 import { collectMetrics, loadPricing } from './lib/metrics.mjs';
 import { RUN_ENGINE_EVENT, engineRecord, expectedEngine } from './lib/engine.mjs';
-import { stageModels } from './lib/role-fallbacks.mjs';
+import { codingModels, formatCodingModels, roleFallbacks, stageModels } from './lib/role-fallbacks.mjs';
 import { evaluate } from './lib/evaluate.mjs';
 import {
   hasQuestionObservationEvidence,
@@ -55,7 +55,6 @@ import { ToolClient } from './lib/ui/tool-client.mjs';
 import { VIDEO_METHOD, WindowRecorder } from './lib/ui/recorder.mjs';
 import { ensurePlacer, placeAndCheck, placementAllowed } from './lib/ui/placement.mjs';
 import { Observer } from './lib/ui/observer.mjs';
-import { roleFallbacks } from './lib/role-fallbacks.mjs';
 import { buildPersonPrompt, runPerson } from './lib/ui/person.mjs';
 import { buildTimeline, neededPersonFromEvents, personActions, readJsonl, summarizeDefects } from './lib/ui/ui-results.mjs';
 import { timeBreakdown, turnTranscripts } from './lib/ui/person-waits.mjs';
@@ -866,7 +865,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
 
     // ---- 4. read the app's numbers, then close everything (own bounded cleanup window) -----------
     // The run timeout cap governs only the run (person + app work); cleanup gets its own bounded
-    // 3-minute window, and post-run evaluation + judges get a separate 10-minute scoring budget
+    // 3-minute window, and post-run evaluation + judges get a separate 15-minute scoring budget
     // so a slow run still shuts down cleanly and gets scored.
     const cleanupCapMs = Date.now() + CLEANUP_BUDGET_MS;
     const stepCap = (maxMs) => remainingBudgetMs(cleanupCapMs, { minMs: 5_000, maxMs });
@@ -971,6 +970,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     // engine_mismatch is a confound next to the result, never a pass or a fail.
     // Which account/model each kind of work actually ran on (the matrix varies the orchestrator only).
     result.stage_models = stageModels(events);
+    result.coding_models = codingModels({ stageModels: result.stage_models, ai: result.ai, orchestrator: result.orchestrator, setup: result.setup });
     result.all_roles_model = Boolean(args['all-roles-model']);
     result.engine_by_run = engineRecord(events, setup);
     result.engine_mismatch = result.engine_by_run.engine_mismatch;
@@ -1064,7 +1064,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     if (result.setup.jev_key) result.setup.jev_key_removed = removeRunJevKey(home);
   }
 
-  // ---- the kit's own mechanical checks, and the judges (separate 10-min scoring budget) --------
+  // ---- the kit's own mechanical checks, and the judges (separate 15-min scoring budget) --------
   const scoringBudgetEnvMin = Number(process.env.BENCH_SCORING_TIMEOUT_MINUTES);
   const scoringTotalMs = Number.isFinite(scoringBudgetEnvMin) && scoringBudgetEnvMin > 0
     ? scoringBudgetEnvMin * 60_000
@@ -1088,6 +1088,9 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
           };
         } else {
           const evaluation = ev.evaluation;
+          if (ev.qualityTimedOut) {
+            log(`  post-run: engineering quality checks timed out at eval cap; keeping completed pass/fail checks`);
+          }
           result.kit_checks = {
             pass: evaluation.done_correct,
             acceptance: evaluation.acceptance_counts,
@@ -1111,7 +1114,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
           saveCheckpoint();
           const testsCheck = evaluation.checks.find((c) => c.id === 'npm_test_on_main');
           // Post-run UI quality check (jump detection + Astra vision review), bounded to <= 5 min
-          // inside the separate 10-min scoring budget.
+          // inside the separate 15-min scoring budget.
           if (result.video?.playable && result.video?.path && scoring.remainingMs() > 15_000) {
             try {
               const uiqTimeoutMs = Math.min(UI_QUALITY_MAX_MS, scoring.remainingMs());
@@ -1214,6 +1217,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     } catch {
       result.agent_write_sandbox = 'unknown';
     }
+    result.coding_models ??= codingModels({ stageModels: result.stage_models, ai: result.ai, orchestrator: result.orchestrator, setup: result.setup });
     result.ended_at = nowIso();
     const totalElapsedS = Number((Math.max(0, Date.parse(result.ended_at) - Date.parse(result.started_at)) / 1000).toFixed(1));
     result.active_task_time_s = result.wall_time_s;
@@ -1231,8 +1235,9 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     try { fs.rmSync(checkpointFile, { force: true }); } catch {}
   }
   const t = result.ai?.totals;
+  const codingSummary = formatCodingModels(result.coding_models);
   log(`  orchestrator said done: ${result.orchestrator_done.said_done ? 'yes' : `no (${result.outcome})`} | kit checks: ${result.kit_checks.pass ? 'pass' : 'FAIL'} | on time (${result.on_time_limit_minutes} min): ${result.too_slow ? 'NO, too slow: counts as failed' : 'yes'} | judges: ${Object.entries(result.verdicts?.judges || {}).map(([nm, j]) => `${nm}=${j.status === 'judged' ? `${j.task_done ? 'done' : 'NOT done'}/${j.quality}` : j.status}`).join(', ') || '–'}`);
-  log(`  message → done: ${result.wall_time_s ?? '–'}s | AI turns: ${t?.turns ?? '–'} | cost est: ${t?.cost_usd_est ?? '–'} | needed the person: ${result.needed_person.total} (waited ${result.needed_person.person_waits?.total_s ?? '–'}s) | person actions: ${result.person_actions?.count ?? '–'} | UI defects: ${result.ui_defects.length}`);
+  log(`  orchestrator: ${result.orchestrator.account}/${result.orchestrator.model} | coding: ${codingSummary} | message → done: ${result.wall_time_s ?? '–'}s | AI turns: ${t?.turns ?? '–'} | cost est: ${t?.cost_usd_est ?? '–'} | needed the person: ${result.needed_person.total} (waited ${result.needed_person.person_waits?.total_s ?? '–'}s) | person actions: ${result.person_actions?.count ?? '–'} | UI defects: ${result.ui_defects.length}`);
   log(`  video: ${result.video?.path ?? '(none)'}\n  timeline: ${result.timeline_file ?? '(none)'}\n  results: ${resultFile}`);
   return { id, result };
 }

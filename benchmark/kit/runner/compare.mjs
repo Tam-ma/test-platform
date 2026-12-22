@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs, writeJson } from './lib/util.mjs';
 import { askedBy } from './asked-by.mjs';
-import { fallbackCell, roleFallbacks } from './lib/role-fallbacks.mjs';
+import { codingModelsFromResult, fallbackCell, formatCodingModels, roleFallbacks } from './lib/role-fallbacks.mjs';
 import { engineCell, engineRecord } from './lib/engine.mjs';
 import { correctButTooSlow, isTooSlow, passed } from './lib/limits.mjs';
 
@@ -83,9 +83,10 @@ function roles(r) {
 /** Tamma only: roles that ran on another account or model than the chosen one (from the result, else from its events). */
 function fallbacks(r) {
   if (r.setup?.id === 0) return null;
-  if (r.role_fallbacks) return r.role_fallbacks;
+  const hasUndefined = (rf) => (rf?.fallbacks || []).some((x) => /\/undefined$/.test(String(x?.ran_on ?? '')));
+  if (r.role_fallbacks && !hasUndefined(r.role_fallbacks)) return r.role_fallbacks;
   const f = r.artifacts?.events;
-  if (!f || !fs.existsSync(f)) return null;
+  if (!f || !fs.existsSync(f)) return r.role_fallbacks ?? null;
   return roleFallbacks(JSON.parse(fs.readFileSync(f, 'utf8')), { account: r.orchestrator?.account, model: r.orchestrator?.model });
 }
 /** Tamma only: the engine each Tamma AI run used (from the result, else from its events). */
@@ -124,7 +125,7 @@ const cause = (r) => {
   return f ? `${f.stage}: ${String(f.reason).slice(0, 160)}` : String(r.outcome);
 };
 
-const head = ['Tool', 'Model', 'Run', 'Outcome', 'Kit pass', 'Hidden checks', 'Asked by', 'Open questions hit', 'Roles', 'Role fallbacks', 'Engine', 'Time', 'Cost (AI / person / judges)', 'Interruptions', 'Said done but failed', 'Server done, not verified', 'Video', 'Failure cause'];
+const head = ['Tool', 'Model', 'Coding model', 'Run', 'Outcome', 'Kit pass', 'Hidden checks', 'Asked by', 'Open questions hit', 'Roles', 'Role fallbacks', 'Engine', 'Time', 'Cost (AI / person / judges)', 'Interruptions', 'Said done but failed', 'Server done, not verified', 'Video', 'Failure cause'];
 const esc = (c) => String(c ?? '–').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n/g, ' ');
 const table = (rows) => [`| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`, ...rows.map((r) => `| ${r.map(esc).join(' | ')} |`)].join('\n');
 
@@ -139,9 +140,10 @@ for (const t of TASKS) {
     const ab = askedBy(r);
     const c = runCost(r);
     const ro = roles(r);
+    const cm = formatCodingModels(codingModelsFromResult(r));
     const falseDone = saidDone(r) && !r.kit_checks?.pass;
-    rows.push([tool(r), model(r), r.run_index, r.outcome, correctButTooSlow(r) ? 'pass, but TOO SLOW: FAILED' : r.kit_checks?.pass ? 'pass' : isTooSlow(r) ? 'FAIL, and too slow' : 'FAIL', hidden(r), `${ab.asked_by}${ab.pass_by_llm_initiative ? ' **pass_by_llm_initiative**' : ''}`, ab.open_questions_hit, ro.cell, r.setup?.id === 0 ? 'n/a' : fallbackCell(fallbacks(r)), engineCol(r), dur(r.wall_time_s), `${money(c.total)} (${r.antigravity ? 'AI unknown' : money(c.ai)} / ${money(c.person)} / ${money(c.judges)})${quotaUsed(r)}`, interruptions(r), falseDone ? 'YES' : 'no', serverDoneNotVerified(r) ? 'YES' : 'no', r.video?.path ?? r.video?.file ?? (typeof r.video === 'string' ? r.video : '–'), cause(r)]);
-    json.push({ task: t, tool: tool(r), model: model(r), run: r.run_index, file: r._file, outcome: r.outcome, kit_pass: Boolean(r.kit_checks?.pass), too_slow: isTooSlow(r), passed: passed(r), on_time_limit_minutes: r.on_time_limit_minutes ?? null, ceiling_minutes: r.ceiling_minutes ?? null, hidden: hidden(r), asked_by: ab.asked_by, open_questions: ab.open_questions, pass_by_llm_initiative: ab.pass_by_llm_initiative, questions: ab.questions, steps: ab.steps, roles: ro, role_fallbacks: fallbacks(r), engine: engine(r), engine_mismatch: Boolean(engine(r)?.engine_mismatch), wall_time_s: r.wall_time_s, cost: c, interruptions: r.needed_person ?? null, said_done_but_failed: falseDone, server_done_not_verified: serverDoneNotVerified(r), cause: cause(r) });
+    rows.push([tool(r), model(r), cm, r.run_index, r.outcome, correctButTooSlow(r) ? 'pass, but TOO SLOW: FAILED' : r.kit_checks?.pass ? 'pass' : isTooSlow(r) ? 'FAIL, and too slow' : 'FAIL', hidden(r), `${ab.asked_by}${ab.pass_by_llm_initiative ? ' **pass_by_llm_initiative**' : ''}`, ab.open_questions_hit, ro.cell, r.setup?.id === 0 ? 'n/a' : fallbackCell(fallbacks(r)), engineCol(r), dur(r.wall_time_s), `${money(c.total)} (${r.antigravity ? 'AI unknown' : money(c.ai)} / ${money(c.person)} / ${money(c.judges)})${quotaUsed(r)}`, interruptions(r), falseDone ? 'YES' : 'no', serverDoneNotVerified(r) ? 'YES' : 'no', r.video?.path ?? r.video?.file ?? (typeof r.video === 'string' ? r.video : '–'), cause(r)]);
+    json.push({ task: t, tool: tool(r), model: model(r), coding_model: cm, run: r.run_index, file: r._file, outcome: r.outcome, kit_pass: Boolean(r.kit_checks?.pass), too_slow: isTooSlow(r), passed: passed(r), on_time_limit_minutes: r.on_time_limit_minutes ?? null, ceiling_minutes: r.ceiling_minutes ?? null, hidden: hidden(r), asked_by: ab.asked_by, open_questions: ab.open_questions, pass_by_llm_initiative: ab.pass_by_llm_initiative, questions: ab.questions, steps: ab.steps, roles: ro, role_fallbacks: fallbacks(r), engine: engine(r), engine_mismatch: Boolean(engine(r)?.engine_mismatch), wall_time_s: r.wall_time_s, cost: c, interruptions: r.needed_person ?? null, said_done_but_failed: falseDone, server_done_not_verified: serverDoneNotVerified(r), cause: cause(r) });
     const k = `${tool(r)}|${model(r)}`;
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push({ r, c, falseDone, ab });
