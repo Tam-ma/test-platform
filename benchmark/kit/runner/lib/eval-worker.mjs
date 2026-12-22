@@ -4,15 +4,31 @@
 import fs from 'node:fs';
 import { evaluate } from './evaluate.mjs';
 
-const [, , inFile, outFile] = process.argv;
+const [, , inFile, outFile, partialFile] = process.argv;
 if (!inFile || !outFile) {
-  process.stderr.write('usage: eval-worker.mjs <in.json> <out.json>\n');
+  process.stderr.write('usage: eval-worker.mjs <in.json> <out.json> [partial.json]\n');
   process.exit(2);
 }
 
 try {
   const { task, projectDir, baseline, workDir, options } = JSON.parse(fs.readFileSync(inFile, 'utf8'));
-  const evaluation = evaluate(task, projectDir, baseline, workDir, options || {});
+  const evalOpts = {
+    ...(options || {}),
+    ...(partialFile
+      ? {
+          onPassFail: (partial) => {
+            try {
+              const tmp = `${partialFile}.tmp`;
+              fs.writeFileSync(tmp, JSON.stringify({ evaluation: partial }));
+              fs.renameSync(tmp, partialFile);
+            } catch {
+              // best effort
+            }
+          },
+        }
+      : {}),
+  };
+  const evaluation = evaluate(task, projectDir, baseline, workDir, evalOpts);
   fs.writeFileSync(outFile, JSON.stringify({ evaluation }));
 } catch (e) {
   const err = e instanceof Error ? (e.stack || e.message) : String(e);

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BENCH_ROOT, parseArgs, writeJson } from './lib/util.mjs';
 import { JUDGE_HEADINGS, QUALITY_HEADINGS } from './lib/quality.mjs';
+import { codingModelsFromResult, formatCodingModels } from './lib/role-fallbacks.mjs';
 import { correctButTooSlow, isTooSlow, passed } from './lib/limits.mjs';
 
 const args = parseArgs(process.argv.slice(2));
@@ -75,6 +76,11 @@ const rolesCell = (r) => {
   const u = rolesUsed(r);
   const list = u.roles.map((x) => `${x.role} ${x.turns}`).join(', ') || '–';
   return `${u.distinct}: ${list}${u.single_role_run ? ' **single_role_run**' : ''}`;
+};
+const codingModelCell = (r) => formatCodingModels(codingModelsFromResult(r));
+const groupCodingModels = (rs) => {
+  const unique = [...new Set(rs.flatMap((r) => (codingModelsFromResult(r).models || []).map((m) => (m.account ? `${m.account}/${m.model}` : String(m.model)))))];
+  return unique.length ? unique.join(', ') : 'none';
 };
 const saidDone = (r) => r.orchestrator_done?.said_done === true;
 const judge = (r, name) => r.verdicts?.judges?.[name];
@@ -170,8 +176,8 @@ const rowStats = (s) => [
   num(s.needed_person_mean, 1),
 ];
 
-const bySetup = group((r) => `${r.setup?.id}|${r.orchestrator?.model}`).map(([k, rs]) => ({ key: k.split('|'), stats: stats(rs), sample: rs[0] }));
-const byTask = group((r) => `${r.setup?.id}|${r.orchestrator?.model}|${r.task?.id}`).map(([k, rs]) => ({ key: k.split('|'), stats: stats(rs) }));
+const bySetup = group((r) => `${r.setup?.id}|${r.orchestrator?.model}`).map(([k, rs]) => ({ key: k.split('|'), coding_model: groupCodingModels(rs), stats: stats(rs), sample: rs[0] }));
+const byTask = group((r) => `${r.setup?.id}|${r.orchestrator?.model}|${r.task?.id}`).map(([k, rs]) => ({ key: k.split('|'), coding_model: groupCodingModels(rs), stats: stats(rs) }));
 
 // ---- per role, per setup: what each kind of sub-agent cost and how long it took ----------------
 function roleStats() {
@@ -297,13 +303,13 @@ const md = [
   confounds.length ? `## Confounds recorded\n\n${confounds.map((c) => `- ${c}`).join('\n')}\n` : '',
   '## By setup and orchestrator model',
   '',
-  table(['Setup', 'Tamma AI', 'Jev', 'Orchestrator', ...headStats], bySetup.map((g) => [g.key[0], g.sample.setup?.tamma_ai, g.sample.setup?.jev ? 'on' : 'off', g.key[1], ...rowStats(g.stats)])),
+  table(['Setup', 'Tamma AI', 'Jev', 'Orchestrator', 'Coding model', ...headStats], bySetup.map((g) => [g.key[0], g.sample.setup?.tamma_ai, g.sample.setup?.jev ? 'on' : 'off', g.key[1], g.coding_model, ...rowStats(g.stats)])),
   '',
   '"False done" counts runs where the orchestrator said done and at least one judge found the task not done. "Kit checks" are the kit\'s own mechanical checks on main (tests, lint, hidden acceptance tests); they are a reference beside the judges. "Kit checks pass" counts only results that were also on time. "Too slow" counts results that took longer than the on-time limit, or were still going when the kit stopped waiting: each is a failure, even when the work is correct ("correct but late"). The judges\' verdicts are about the work only and are not changed by this.',
   '',
   '## By setup, orchestrator model and task',
   '',
-  table(['Setup', 'Orchestrator', 'Task', ...headStats], byTask.map((g) => [...g.key, ...rowStats(g.stats)])),
+  table(['Setup', 'Orchestrator', 'Coding model', 'Task', ...headStats], byTask.map((g) => [g.key[0], g.key[1], g.coding_model, g.key[2], ...rowStats(g.stats)])),
   '',
   '## By role (sub-agents), per setup',
   '',
@@ -347,10 +353,11 @@ const md = [
   '## Every run',
   '',
   table(
-    ['Setup', 'Orchestrator', 'Task', 'Run', 'Orchestrator said done', ...judgeNames.map((n) => `Judge ${n}`), 'False "done"', 'Judges agree', 'Kit checks', 'Too slow', 'Message → done', 'AI turns', 'Tokens in / out', 'Est. cost', 'Needed the person', 'Roles used (turns)', 'Failures'],
+    ['Setup', 'Orchestrator', 'Coding model', 'Task', 'Run', 'Orchestrator said done', ...judgeNames.map((n) => `Judge ${n}`), 'False "done"', 'Judges agree', 'Kit checks', 'Too slow', 'Message → done', 'AI turns', 'Tokens in / out', 'Est. cost', 'Needed the person', 'Roles used (turns)', 'Failures'],
     runs.map((r) => [
       r.setup?.id,
       r.orchestrator?.model,
+      codingModelCell(r),
       r.task?.id,
       r.run_index,
       saidDone(r) ? 'yes' : `no (${r.outcome})`,
@@ -391,12 +398,12 @@ const md = [
   '',
 ].join('\n');
 
-const csvHead = ['run_id', 'setup', 'tamma_ai', 'jev', 'orchestrator_model', 'ranking_id', 'task', 'run', 'orchestrator_said_done', 'outcome', ...judgeNames.flatMap((n) => [`${n}_task_done`, `${n}_tests_pass`, `${n}_quality`]), 'false_done', 'judges_agreed_on_done', 'kit_checks_pass', 'too_slow', 'passed', 'on_time_limit_minutes', 'ceiling_minutes', 'message_to_done_s', 'ai_turns', 'input_tokens', 'output_tokens', 'cost_usd_est', 'cost_is_partial', 'needed_person', 'distinct_roles', 'roles_used', 'single_role_run', 'failures'];
+const csvHead = ['run_id', 'setup', 'tamma_ai', 'jev', 'orchestrator_model', 'coding_model', 'ranking_id', 'task', 'run', 'orchestrator_said_done', 'outcome', ...judgeNames.flatMap((n) => [`${n}_task_done`, `${n}_tests_pass`, `${n}_quality`]), 'false_done', 'judges_agreed_on_done', 'kit_checks_pass', 'too_slow', 'passed', 'on_time_limit_minutes', 'ceiling_minutes', 'message_to_done_s', 'ai_turns', 'input_tokens', 'output_tokens', 'cost_usd_est', 'cost_is_partial', 'needed_person', 'distinct_roles', 'roles_used', 'single_role_run', 'failures'];
 const csv = [csvHead.join(',')]
   .concat(
     runs.map((r) =>
       [
-        r.run_id, r.setup?.id, r.setup?.tamma_ai, r.setup?.jev, r.orchestrator?.model, r.ranking?.id, r.task?.id, r.run_index, saidDone(r), r.outcome,
+        r.run_id, r.setup?.id, r.setup?.tamma_ai, r.setup?.jev, r.orchestrator?.model, codingModelCell(r), r.ranking?.id, r.task?.id, r.run_index, saidDone(r), r.outcome,
         ...judgeNames.flatMap((n) => (judged(r, n) ? [judge(r, n).task_done, judge(r, n).tests_pass, judge(r, n).quality] : ['', '', ''])),
         r.verdicts?.false_done, r.verdicts?.agreed_on_task_done, r.kit_checks?.pass, isTooSlow(r), passed(r), onTimeLimit(r), r.ceiling_minutes, r.wall_time_s, totals(r).turns, totals(r).input_tokens, totals(r).output_tokens, totals(r).cost_usd_est, totals(r).cost_is_partial, r.needed_person?.total,
         rolesUsed(r).distinct, rolesUsed(r).roles.map((x) => `${x.role}:${x.turns}`).join(' '), rolesUsed(r).single_role_run,
@@ -416,11 +423,11 @@ writeJson(path.join(dir, 'summary.json'), {
   dry_run: isDry,
   runs: runs.length,
   ranking_ids: rankingIds,
-  by_setup: bySetup.map(({ key, stats: s }) => ({ setup: key[0], orchestrator_model: key[1], ...s })),
-  by_task: byTask.map(({ key, stats: s }) => ({ setup: key[0], orchestrator_model: key[1], task: key[2], ...s })),
+  by_setup: bySetup.map(({ key, coding_model, stats: s }) => ({ setup: key[0], orchestrator_model: key[1], coding_model, ...s })),
+  by_task: byTask.map(({ key, coding_model, stats: s }) => ({ setup: key[0], orchestrator_model: key[1], coding_model, task: key[2], ...s })),
   by_role: byRole,
-  too_slow_results: runs.filter(isTooSlow).map((r) => ({ run_id: r.run_id, setup: r.setup?.id, orchestrator_model: r.orchestrator?.model, task: r.task?.id, wall_time_s: r.wall_time_s ?? null, said_done: saidDone(r), on_time_limit_minutes: onTimeLimit(r), ceiling_minutes: r.ceiling_minutes ?? null, kit_checks_pass: Boolean(r.kit_checks?.pass) })),
-  roles_per_run: runs.map((r) => ({ run_id: r.run_id, setup: r.setup?.id, task: r.task?.id, ...rolesUsed(r) })),
+  too_slow_results: runs.filter(isTooSlow).map((r) => ({ run_id: r.run_id, setup: r.setup?.id, orchestrator_model: r.orchestrator?.model, coding_model: codingModelCell(r), task: r.task?.id, wall_time_s: r.wall_time_s ?? null, said_done: saidDone(r), on_time_limit_minutes: onTimeLimit(r), ceiling_minutes: r.ceiling_minutes ?? null, kit_checks_pass: Boolean(r.kit_checks?.pass) })),
+  roles_per_run: runs.map((r) => ({ run_id: r.run_id, setup: r.setup?.id, task: r.task?.id, coding_model: codingModelCell(r), ...rolesUsed(r) })),
   quality_per_run: runs.map((r) => ({ run_id: r.run_id, setup: r.setup?.id, task: r.task?.id, passed: passed(r), kit_checks_pass: Boolean(r.kit_checks?.pass), too_slow: isTooSlow(r), checks: Object.fromEntries(QUALITY_HEADINGS.map((h) => [h, mechShare(r, h)])), judges: Object.fromEntries(JUDGE_HEADINGS.map((h) => [h, judgeScore(r, h)])) })),
   by_account: byAccount.map((u) => ({ ...u, roles: [...u.roles], sources: [...u.sources], cost_usd_est: u.cost_known ? Number(u.cost.toFixed(6)) : null, cost: undefined, cost_known: undefined })),
 });

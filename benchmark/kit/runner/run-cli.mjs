@@ -33,7 +33,7 @@ import { configure, rankingId, resolveRoles } from './lib/configure.mjs';
 import { applySetup, brainVersion, cliVersion, prepareTestSeat, finishTestSeat, seatKindFor, removeRunJevKey, daemonArgs, findSetup, initUnattended, jevContextRecord, jevPointsProblem, loadThresholds, loadSetups, unattended, unattendedSetup, unmetNeeds, dropOwnerJevKey } from './lib/setups.mjs';
 import { collectMetrics, loadPricing } from './lib/metrics.mjs';
 import { engineRecord } from './lib/engine.mjs';
-import { stageModels, roleFallbacks } from './lib/role-fallbacks.mjs';
+import { codingModels, formatCodingModels, roleFallbacks, stageModels } from './lib/role-fallbacks.mjs';
 import { evaluate } from './lib/evaluate.mjs';
 import {
   hasQuestionObservationEvidence,
@@ -652,6 +652,7 @@ async function oneRun({ taskId, n }) {
     result.event_counts = metrics.event_counts;
     result.role_fallbacks = roleFallbacks(events, { account: result.orchestrator.account, model: result.orchestrator.model });
     result.stage_models = stageModels(events);
+    result.coding_models = codingModels({ stageModels: result.stage_models, ai: result.ai, orchestrator: result.orchestrator, setup: result.setup });
     result.all_roles_model = Boolean(args['all-roles-model']);
     result.engine_by_run = engineRecord(events, setup);
     result.engine_mismatch = result.engine_by_run.engine_mismatch;
@@ -789,8 +790,9 @@ async function oneRun({ taskId, n }) {
   };
   writeJson(resultFile, result);
   const t = result.ai?.totals;
+  const codingSummary = formatCodingModels(result.coding_models ?? codingModels({ stageModels: result.stage_models, ai: result.ai, orchestrator: result.orchestrator, setup: result.setup }));
   log(`  orchestrator said done: ${result.orchestrator_done.said_done ? 'yes' : `no (${result.outcome})`} | kit checks: ${result.kit_checks.pass ? 'pass' : 'FAIL'} | on time (${result.on_time_limit_minutes} min): ${result.too_slow ? 'NO, too slow: counts as failed' : 'yes'} | judges: ${Object.entries(result.verdicts?.judges || {}).map(([nm, j]) => `${nm}=${j.status === 'judged' ? `${j.task_done ? 'done' : 'NOT done'}/${j.quality}` : j.status}`).join(', ') || '–'}`);
-  log(`  request → done: ${result.wall_time_s ?? '–'}s | started via: ${result.started_via ?? '–'} | AI turns: ${t?.turns ?? '–'} | cost est: ${t?.cost_usd_est ?? '–'} | needed the person: ${result.needed_person.total} | person actions: ${result.person_actions?.count ?? '–'} | CLI gaps: ${result.cli_gaps.length}`);
+  log(`  orchestrator: ${result.orchestrator.account}/${result.orchestrator.model} | coding: ${codingSummary} | request → done: ${result.wall_time_s ?? '–'}s | started via: ${result.started_via ?? '–'} | AI turns: ${t?.turns ?? '–'} | cost est: ${t?.cost_usd_est ?? '–'} | needed the person: ${result.needed_person.total} | person actions: ${result.person_actions?.count ?? '–'} | CLI gaps: ${result.cli_gaps.length}`);
   log(`  timeline: ${result.timeline_file ?? '(none)'}\n  results: ${resultFile}`);
   return { id, result };
 }

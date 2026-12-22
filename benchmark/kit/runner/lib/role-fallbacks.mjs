@@ -11,8 +11,16 @@
 
 const iso = (ms) => (typeof ms === 'number' ? new Date(ms).toISOString() : null);
 
+const CODING_ROLES = new Set(['developer', 'implementer']);
+
+/** Extract the resolved model name from a PROVIDER_RUN.ROLE.RESOLVED payload. */
+export function resolvedModelOf(p) {
+  return p?.actualModel || p?.resolvedModel || p?.launchedModel || p?.model || p?.requestedModel || null;
+}
+
 function reasonFor(resolved, failovers) {
   const p = resolved.payload || {};
+  const model = resolvedModelOf(p) ?? 'unknown';
   const sameRole = failovers.filter((f) => (f.payload?.role ?? null) === p.role && (!f.payload?.workflowId || !p.workflowId || f.payload.workflowId === p.workflowId) && Number(f.seq) < Number(resolved.seq));
   const last = sameRole[sameRole.length - 1];
   if (last) {
@@ -22,7 +30,7 @@ function reasonFor(resolved, failovers) {
   }
   if (p.reviewer_independence) return `reviewer independence (${p.reviewer_independence}): the reviewer must not use the producer's provider`;
   if (p.fellBack) return `fell back to chain position ${p.rankPosition} (the app recorded no reason event)`;
-  return `the role's chain starts at ${p.accountId}/${p.model} (position ${p.rankPosition}), not the chosen model`;
+  return `the role's chain starts at ${p.accountId}/${model} (position ${p.rankPosition}), not the chosen model`;
 }
 
 /**
@@ -37,10 +45,11 @@ export function roleFallbacks(events, chosen) {
   const groups = new Map();
   for (const e of resolved) {
     const p = e.payload || {};
-    if (p.accountId === chosen.account && p.model === chosen.model) continue;
+    const model = resolvedModelOf(p);
+    if (p.accountId === chosen.account && model === chosen.model) continue;
     const reason = reasonFor(e, failovers);
-    const key = [p.role, p.workRole, p.accountId, p.model, reason].join('|');
-    const g = groups.get(key) ?? { role: p.role, work_role: p.workRole, ran_on: `${p.accountId}/${p.model}`, chain_position: p.rankPosition, fell_back: Boolean(p.fellBack), reason, times: 0, first_at: e.recorded_at, workflows: [] };
+    const key = [p.role, p.workRole, p.accountId, model ?? 'unknown', reason].join('|');
+    const g = groups.get(key) ?? { role: p.role, work_role: p.workRole, ran_on: `${p.accountId}/${model ?? 'unknown'}`, chain_position: p.rankPosition, fell_back: Boolean(p.fellBack), reason, times: 0, first_at: e.recorded_at, workflows: [] };
     g.times += 1;
     if (p.workflowId && !g.workflows.includes(p.workflowId)) g.workflows.push(p.workflowId);
     groups.set(key, g);
@@ -56,11 +65,127 @@ export function stageModels(events) {
   for (const e of list.filter((x) => x.type === 'PROVIDER_RUN.ROLE.RESOLVED')) {
     const p = e.payload || {};
     const role = p.role ?? '?';
-    const on = `${p.accountId}/${p.model}`;
+    const on = `${p.accountId}/${resolvedModelOf(p) ?? 'unknown'}`;
     by[role] = by[role] || {};
     by[role][on] = (by[role][on] || 0) + 1;
   }
   return by;
+}
+
+const isKnownModel = (m) => Boolean(m && m !== 'undefined' && m !== 'unknown' && m !== '(account default)');
+
+function resolveModelFromStage(stageModelsObj, role, account) {
+  const entries = Object.keys(stageModelsObj?.[role] || {});
+  for (const k of entries) {
+    const slash = k.indexOf('/');
+    if (slash < 0) continue;
+    const acct = k.slice(0, slash);
+    const mod = k.slice(slash + 1);
+    if (acct === account && isKnownModel(mod)) return mod;
+  }
+  return null;
+}
+
+/**
+ * Which account(s) and model(s) actually did the coding in a run (as distinct from the
+ * orchestrator, which may be a different model when `--all-roles-model` is off).
+ *
+ * Reads coding roles (`developer`, legacy `implementer`) from `ai.by_role`, enriching
+ * `(account default)` with `stage_models` when available, and falling back to `stage_models`
+ * if `ai.by_role` is absent. For setup 0 (single-agent CLI), reports the agent's own model.
+ */
+export function codingModels({ stageModels: stageModelsObj, ai, orchestrator, setup } = {}) {
+  const orchModel = orchestrator?.model ?? null;
+  if (setup?.id === 0) {
+    const models = orchModel
+      ? [{
+          role: 'agent',
+          account: orchestrator?.account ?? null,
+          model: orchModel,
+          turns: typeof ai?.totals?.turns === 'number' ? ai.totals.turns : null,
+          seconds: typeof ai?.totals?.ai_seconds === 'number' ? ai.totals.ai_seconds : null,
+        }]
+      : [];
+    return {
+      models,
+      summary: formatCodingList(models),
+      same_as_orchestrator: models.length > 0 ? true : null,
+      source: 'setup_0',
+    };
+  }
+
+  const byRole = (ai?.by_role || []).filter((r) => CODING_ROLES.has(r.role) && (Number(r.turns) || 0) > 0);
+  if (byRole.length > 0) {
+    const models = byRole
+      .map((r) => {
+        const model = isKnownModel(r.model) ? r.model : (resolveModelFromStage(stageModelsObj, r.role, r.account) ?? r.model ?? 'unknown');
+        return {
+          role: r.role,
+          account: r.account ?? null,
+          model,
+          turns: Number(r.turns) || 0,
+          seconds: typeof r.seconds === 'number' ? Number(r.seconds.toFixed(1)) : null,
+        };
+      })
+      .sort((a, b) => (b.turns - a.turns) || ((b.seconds ?? 0) - (a.seconds ?? 0)));
+    return {
+      models,
+      summary: formatCodingList(models),
+      same_as_orchestrator: orchModel ? models.every((m) => m.model === orchModel) : null,
+      source: 'ai.by_role',
+    };
+  }
+
+  const fromStage = [];
+  for (const role of CODING_ROLES) {
+    for (const [k, count] of Object.entries(stageModelsObj?.[role] || {})) {
+      const slash = k.indexOf('/');
+      const account = slash >= 0 ? k.slice(0, slash) : null;
+      const model = slash >= 0 ? k.slice(slash + 1) : k;
+      if (!isKnownModel(model)) continue;
+      fromStage.push({ role, account, model, turns: Number(count) || 0, seconds: null });
+    }
+  }
+  if (fromStage.length > 0) {
+    fromStage.sort((a, b) => b.turns - a.turns);
+    return {
+      models: fromStage,
+      summary: formatCodingList(fromStage),
+      same_as_orchestrator: orchModel ? fromStage.every((m) => m.model === orchModel) : null,
+      source: 'stage_models',
+    };
+  }
+
+  return { models: [], summary: 'none', same_as_orchestrator: null, source: 'none' };
+}
+
+function formatCodingList(models) {
+  if (!Array.isArray(models) || models.length === 0) return 'none';
+  return models
+    .map((m) => {
+      const id = m.account ? `${m.account}/${m.model}` : String(m.model);
+      return typeof m.turns === 'number' && m.turns > 0 ? `${id} (${m.turns}t)` : id;
+    })
+    .join(', ');
+}
+
+/** Short human-readable string for logs and summary tables. */
+export function formatCodingModels(cm) {
+  if (!cm) return '–';
+  if (typeof cm === 'string') return cm;
+  if (Array.isArray(cm.models)) return formatCodingList(cm.models);
+  return cm.summary || '–';
+}
+
+/** Read `result.coding_models`, or derive it for older results files that lack the field. */
+export function codingModelsFromResult(r) {
+  if (r?.coding_models && Array.isArray(r.coding_models.models)) return r.coding_models;
+  return codingModels({
+    stageModels: r?.stage_models,
+    ai: r?.ai,
+    orchestrator: r?.orchestrator,
+    setup: r?.setup,
+  });
 }
 
 /** One short cell for a table: "reviewer -> codex/gpt-6.2-sol x4 (quota: ...)". */

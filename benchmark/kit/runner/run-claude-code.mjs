@@ -63,6 +63,7 @@ import { resolveRoles } from './lib/configure.mjs';
 import { evaluate } from './lib/evaluate.mjs';
 import { judgeRun } from './lib/judges.mjs';
 import { estimateCost, loadPricing } from './lib/metrics.mjs';
+import { codingModels, formatCodingModels } from './lib/role-fallbacks.mjs';
 import { findSetup, loadSetups } from './lib/setups.mjs';
 
 const args = parseArgs(process.argv.slice(2));
@@ -801,6 +802,7 @@ async function oneRun({ taskId, n }) {
   Object.assign(result, slowRecord({ limits, wallTimeS: result.wall_time_s, ceilingReached: result.outcome === 'timeout' }));
   if (result.too_slow) result.failures.push({ stage: 'too_slow', reason: tooSlowReason(result), detail: '', at: nowIso() });
   result.ended_at = nowIso();
+  result.coding_models = codingModels({ ai: result.ai, orchestrator: result.orchestrator, setup: result.setup });
   const totalElapsedS = Number((Math.max(0, Date.parse(result.ended_at) - Date.parse(result.started_at)) / 1000).toFixed(1));
   result.active_task_time_s = result.wall_time_s;
   result.time_limit_s = timeLimitS;
@@ -810,7 +812,7 @@ async function oneRun({ taskId, n }) {
   const t = result.ai?.totals;
   const failedChecks = (result.kit_checks.checks || []).filter((c) => !c.ok).map((c) => c.id);
   const ex = result.person_exchanges.filter((x) => x.kind).map((x) => x.kind).join(',') || 'none';
-  log(`  ${id}: ${result.outcome} (${result.end_reason ?? '–'}) in ${result.wall_time_s ?? '–'}s | on time (${result.on_time_limit_minutes} min): ${result.too_slow ? 'NO, too slow: counts as failed' : 'yes'} | kit checks: ${result.kit_checks.pass ? 'PASS' : `FAIL (${failedChecks.join(', ') || 'not run'})`} | turns ${t?.turns ?? '–'} | cost ${t?.cost_usd_est == null ? 'unknown' : `$${t.cost_usd_est.toFixed(2)}`} | person: ${ex} ($${result.person_agent.cost_usd.toFixed(2)})`);
+  log(`  ${id}: ${result.outcome} (${result.end_reason ?? '–'}) in ${result.wall_time_s ?? '–'}s | coding: ${formatCodingModels(result.coding_models)} | on time (${result.on_time_limit_minutes} min): ${result.too_slow ? 'NO, too slow: counts as failed' : 'yes'} | kit checks: ${result.kit_checks.pass ? 'PASS' : `FAIL (${failedChecks.join(', ') || 'not run'})`} | turns ${t?.turns ?? '–'} | cost ${t?.cost_usd_est == null ? 'unknown' : `$${t.cost_usd_est.toFixed(2)}`} | person: ${ex} ($${result.person_agent.cost_usd.toFixed(2)})`);
   return { id, result };
 }
 

@@ -124,17 +124,17 @@ test('judgeRunAsync skips judges when post-run cap is reached and kills a hung j
   }
 });
 
-test('createScoringBudget grants a separate 10-min budget independent of run timeout', () => {
-  assert.equal(SCORING_BUDGET_MS, 10 * 60_000);
+test('createScoringBudget grants a separate 15-min budget independent of run timeout', () => {
+  assert.equal(SCORING_BUDGET_MS, 15 * 60_000);
   assert.equal(SCORING_EVAL_MAX_MS, 5 * 60_000);
   const start = 1_700_000_000_000;
   const budget = createScoringBudget(start);
-  assert.equal(budget.budgetMs, 600_000);
-  assert.equal(budget.deadlineMs, start + 600_000);
-  // At scoring start, eval gets at most 5 min so judges retain at least 5 min.
+  assert.equal(budget.budgetMs, 900_000);
+  assert.equal(budget.deadlineMs, start + 900_000);
+  // At scoring start, eval gets at most 5 min so UI quality and judges retain at least 10 min.
   assert.equal(budget.evalTimeoutMs(start), 300_000);
-  assert.equal(budget.remainingMs(start + 120_000), 480_000);
-  // Once 7 min of scoring have elapsed, eval/remaining clamp to the remaining 3 min.
-  assert.equal(budget.evalTimeoutMs(start + 420_000), 180_000);
-  assert.equal(budget.remainingMs(start + 650_000), 0);
+  assert.equal(budget.remainingMs(start + 120_000), 780_000);
+  // Once 12 min of scoring have elapsed, eval/remaining clamp to the remaining 3 min.
+  assert.equal(budget.evalTimeoutMs(start + 720_000), 180_000);
+  assert.equal(budget.remainingMs(start + 950_000), 0);
 });

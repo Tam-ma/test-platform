@@ -323,9 +323,12 @@ export function evaluate(task, projectDir, baseline, workDir, options = {}) {
   }
 
   result.done_correct = result.checks.every((c) => c.ok);
+  result.evidence_dir = evidenceDir;
+  // Checkpoint pass/fail before engineering quality checks run: quality checks are separate from
+  // pass/fail and a timeout in qualityChecks must never discard completed pass/fail results.
+  if (typeof options.onPassFail === 'function') options.onPassFail(result);
 
   // 6. engineering quality: recorded next to pass/fail, never part of it (runner/lib/quality.mjs).
   if (!options.skipQuality) result.quality = qualityChecks(task, exportDir, workDir);
-  result.evidence_dir = evidenceDir;
   return result;
 }
