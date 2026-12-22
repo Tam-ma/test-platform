@@ -53,15 +53,9 @@ test('agyReadSettings scopes read_file permission to the given directory only', 
   try {
     const copy = path.join(dir, 'judge-neon', 'repo');
     fs.mkdirSync(copy, { recursive: true });
-    const realCopy = fs.realpathSync(copy);
+    const expectedAllow = [...new Set([fs.realpathSync(copy), path.resolve(copy)])].map((p) => `read_file(${p})`);
     const parsed = JSON.parse(agyReadSettings(copy));
-    assert.ok(Array.isArray(parsed.permissions?.allow));
-    assert.ok(parsed.permissions.allow.includes(`read_file(${realCopy})`));
-    for (const rule of parsed.permissions.allow) {
-      assert.match(rule, /^read_file\(.+\)$/);
-      assert.doesNotMatch(rule, /read_file\(\*\)/);
-      assert.ok(!rule.includes(path.dirname(realCopy) + ')'), 'must not grant parent dir');
-    }
+    assert.deepEqual(parsed, { permissions: { allow: expectedAllow } });
     assert.throws(() => agyReadSettings(path.parse(copy).root), /filesystem root/);
     assert.equal(agyReadSettings(null), null);
   } finally {
@@ -74,14 +68,14 @@ test('commandFor passes scoped --settings to agy without skipping permissions an
   try {
     const copy = path.join(dir, 'repo');
     fs.mkdirSync(copy, { recursive: true });
-    const realCopy = fs.realpathSync(copy);
+    const expectedAllow = [...new Set([fs.realpathSync(copy), path.resolve(copy)])].map((p) => `read_file(${p})`);
 
     const agySpec = commandFor({ name: 'neon', cli: 'agy', model: 'gemini-4-neon-high' }, 'judge prompt', { cwd: copy });
     assert.ok(!agySpec.args.includes('--dangerously-skip-permissions'));
     const idx = agySpec.args.indexOf('--settings');
     assert.ok(idx >= 0, 'agy must receive --settings');
     const settings = JSON.parse(agySpec.args[idx + 1]);
-    assert.ok(settings.permissions.allow.includes(`read_file(${realCopy})`));
+    assert.deepEqual(settings.permissions.allow, expectedAllow);
 
     const claudeSpec = commandFor({ name: 'fable', cli: 'claude', model: 'claude-fable-5-2' }, 'judge prompt', { cwd: copy });
     assert.equal(claudeSpec.args.indexOf('--settings'), -1);
@@ -104,14 +98,14 @@ test('judgeRun and judgeRunAsync pass read_file permission for the judge copy on
       const idx = seen.argv.indexOf('--settings');
       assert.ok(idx >= 0, 'missing --settings');
       const settings = JSON.parse(seen.argv[idx + 1]);
-      const realCwd = fs.realpathSync(seen.cwd);
-      assert.ok(realCwd.startsWith(fs.realpathSync(workDir) + path.sep), 'judge cwd must be inside workDir');
-      assert.notEqual(realCwd, fs.realpathSync(repo), 'judge must run in its own copy, not projectDir');
-      assert.ok(settings.permissions.allow.includes(`read_file(${realCwd})`));
-      for (const rule of settings.permissions.allow) {
-        assert.ok(!rule.includes(fs.realpathSync(repo)), 'must not grant read_file on original projectDir');
-        assert.notEqual(rule, `read_file(${fs.realpathSync(workDir)})`, 'must not grant read_file on whole workDir');
-      }
+      const judgeDir = fs.readdirSync(workDir).find((d) => d.startsWith('judge-neon-'));
+      assert.ok(judgeDir, 'expected judge-neon-* copy in workDir');
+      const logicalCopy = path.resolve(path.join(workDir, judgeDir, 'repo'));
+      const realCopy = fs.realpathSync(logicalCopy);
+      assert.equal(fs.realpathSync(seen.cwd), realCopy, 'judge must run in its own cloned copy');
+      assert.notEqual(realCopy, fs.realpathSync(repo), 'judge must run in its own copy, not projectDir');
+      const expectedAllow = [...new Set([realCopy, logicalCopy])].map((p) => `read_file(${p})`);
+      assert.deepEqual(settings.permissions.allow, expectedAllow);
     };
 
     const syncWork = path.join(root, 'work-sync');
