@@ -788,9 +788,10 @@ async function oneRun({ taskId, n }) {
     time_limit_s: timeLimitS,
     total_elapsed_s: totalElapsedS,
   };
+  result.coding_models ??= codingModels({ stageModels: result.stage_models, ai: result.ai, orchestrator: result.orchestrator, setup: result.setup });
   writeJson(resultFile, result);
   const t = result.ai?.totals;
-  const codingSummary = formatCodingModels(result.coding_models ?? codingModels({ stageModels: result.stage_models, ai: result.ai, orchestrator: result.orchestrator, setup: result.setup }));
+  const codingSummary = formatCodingModels(result.coding_models);
   log(`  orchestrator said done: ${result.orchestrator_done.said_done ? 'yes' : `no (${result.outcome})`} | kit checks: ${result.kit_checks.pass ? 'pass' : 'FAIL'} | on time (${result.on_time_limit_minutes} min): ${result.too_slow ? 'NO, too slow: counts as failed' : 'yes'} | judges: ${Object.entries(result.verdicts?.judges || {}).map(([nm, j]) => `${nm}=${j.status === 'judged' ? `${j.task_done ? 'done' : 'NOT done'}/${j.quality}` : j.status}`).join(', ') || '–'}`);
   log(`  orchestrator: ${result.orchestrator.account}/${result.orchestrator.model} | coding: ${codingSummary} | request → done: ${result.wall_time_s ?? '–'}s | started via: ${result.started_via ?? '–'} | AI turns: ${t?.turns ?? '–'} | cost est: ${t?.cost_usd_est ?? '–'} | needed the person: ${result.needed_person.total} | person actions: ${result.person_actions?.count ?? '–'} | CLI gaps: ${result.cli_gaps.length}`);
   log(`  timeline: ${result.timeline_file ?? '(none)'}\n  results: ${resultFile}`);

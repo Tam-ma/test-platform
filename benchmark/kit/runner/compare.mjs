@@ -83,9 +83,10 @@ function roles(r) {
 /** Tamma only: roles that ran on another account or model than the chosen one (from the result, else from its events). */
 function fallbacks(r) {
   if (r.setup?.id === 0) return null;
-  if (r.role_fallbacks) return r.role_fallbacks;
+  const hasUndefined = (rf) => (rf?.fallbacks || []).some((x) => /\/undefined$/.test(String(x?.ran_on ?? '')));
+  if (r.role_fallbacks && !hasUndefined(r.role_fallbacks)) return r.role_fallbacks;
   const f = r.artifacts?.events;
-  if (!f || !fs.existsSync(f)) return null;
+  if (!f || !fs.existsSync(f)) return r.role_fallbacks ?? null;
   return roleFallbacks(JSON.parse(fs.readFileSync(f, 'utf8')), { account: r.orchestrator?.account, model: r.orchestrator?.model });
 }
 /** Tamma only: the engine each Tamma AI run used (from the result, else from its events). */

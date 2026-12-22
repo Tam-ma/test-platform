@@ -76,14 +76,16 @@ const isKnownModel = (m) => Boolean(m && m !== 'undefined' && m !== 'unknown' &&
 
 function resolveModelFromStage(stageModelsObj, role, account) {
   const entries = Object.keys(stageModelsObj?.[role] || {});
+  const matches = new Set();
   for (const k of entries) {
     const slash = k.indexOf('/');
     if (slash < 0) continue;
     const acct = k.slice(0, slash);
     const mod = k.slice(slash + 1);
-    if (acct === account && isKnownModel(mod)) return mod;
+    if (acct === account && isKnownModel(mod)) matches.add(mod);
   }
-  return null;
+  // Enrich only when there is a single unambiguous model for this account in stage_models.
+  return matches.size === 1 ? [...matches][0] : null;
 }
 
 /**
@@ -91,8 +93,9 @@ function resolveModelFromStage(stageModelsObj, role, account) {
  * orchestrator, which may be a different model when `--all-roles-model` is off).
  *
  * Reads coding roles (`developer`, legacy `implementer`) from `ai.by_role`, enriching
- * `(account default)` with `stage_models` when available, and falling back to `stage_models`
- * if `ai.by_role` is absent. For setup 0 (single-agent CLI), reports the agent's own model.
+ * `(account default)` with `stage_models` only when unambiguous, and falling back to
+ * `stage_models` only when `ai.by_role` is absent (never relabelling failed-only attempts as
+ * completed turns). For setup 0 (single-agent CLI), reports the agent's own model.
  */
 export function codingModels({ stageModels: stageModelsObj, ai, orchestrator, setup } = {}) {
   const orchModel = orchestrator?.model ?? null;
@@ -114,26 +117,32 @@ export function codingModels({ stageModels: stageModelsObj, ai, orchestrator, se
     };
   }
 
-  const byRole = (ai?.by_role || []).filter((r) => CODING_ROLES.has(r.role) && (Number(r.turns) || 0) > 0);
-  if (byRole.length > 0) {
-    const models = byRole
-      .map((r) => {
-        const model = isKnownModel(r.model) ? r.model : (resolveModelFromStage(stageModelsObj, r.role, r.account) ?? r.model ?? 'unknown');
-        return {
-          role: r.role,
-          account: r.account ?? null,
-          model,
-          turns: Number(r.turns) || 0,
-          seconds: typeof r.seconds === 'number' ? Number(r.seconds.toFixed(1)) : null,
-        };
-      })
-      .sort((a, b) => (b.turns - a.turns) || ((b.seconds ?? 0) - (a.seconds ?? 0)));
-    return {
-      models,
-      summary: formatCodingList(models),
-      same_as_orchestrator: orchModel ? models.every((m) => m.model === orchModel) : null,
-      source: 'ai.by_role',
-    };
+  const hasByRole = Array.isArray(ai?.by_role);
+  if (hasByRole) {
+    const byRole = ai.by_role.filter((r) => CODING_ROLES.has(r.role) && (Number(r.turns) || 0) > 0);
+    if (byRole.length > 0) {
+      const models = byRole
+        .map((r) => {
+          const model = isKnownModel(r.model) ? r.model : (resolveModelFromStage(stageModelsObj, r.role, r.account) ?? r.model ?? 'unknown');
+          return {
+            role: r.role,
+            account: r.account ?? null,
+            model,
+            turns: Number(r.turns) || 0,
+            seconds: typeof r.seconds === 'number' ? Number(r.seconds.toFixed(1)) : null,
+          };
+        })
+        .sort((a, b) => (b.turns - a.turns) || ((b.seconds ?? 0) - (a.seconds ?? 0)));
+      return {
+        models,
+        summary: formatCodingList(models),
+        same_as_orchestrator: orchModel ? models.every((m) => m.model === orchModel) : null,
+        source: 'ai.by_role',
+      };
+    }
+    // ai.by_role was recorded and had 0 completed coding turns (e.g. run stopped before coding, or
+    // every coding attempt failed): do not fall back to stage_models resolution counts.
+    return { models: [], summary: 'none', same_as_orchestrator: null, source: 'none' };
   }
 
   const fromStage = [];
@@ -143,11 +152,11 @@ export function codingModels({ stageModels: stageModelsObj, ai, orchestrator, se
       const account = slash >= 0 ? k.slice(0, slash) : null;
       const model = slash >= 0 ? k.slice(slash + 1) : k;
       if (!isKnownModel(model)) continue;
-      fromStage.push({ role, account, model, turns: Number(count) || 0, seconds: null });
+      fromStage.push({ role, account, model, turns: null, resolutions: Number(count) || 0, seconds: null });
     }
   }
   if (fromStage.length > 0) {
-    fromStage.sort((a, b) => b.turns - a.turns);
+    fromStage.sort((a, b) => (b.resolutions ?? 0) - (a.resolutions ?? 0));
     return {
       models: fromStage,
       summary: formatCodingList(fromStage),
@@ -164,7 +173,9 @@ function formatCodingList(models) {
   return models
     .map((m) => {
       const id = m.account ? `${m.account}/${m.model}` : String(m.model);
-      return typeof m.turns === 'number' && m.turns > 0 ? `${id} (${m.turns}t)` : id;
+      if (typeof m.turns === 'number' && m.turns > 0) return `${id} (${m.turns}t)`;
+      if (typeof m.resolutions === 'number' && m.resolutions > 0) return `${id} (${m.resolutions}x)`;
+      return id;
     })
     .join(', ');
 }

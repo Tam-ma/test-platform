@@ -210,6 +210,38 @@ export function runAsync(cmd, args = [], opts = {}) {
  * `env` replaces the worker's environment (the run sandbox's: temp files and caches in the run
  * root); `wrap(cmd, args)` returns [cmd, args] that run it under the run's write sandbox.
  */
+function isValidPartialEvaluation(ev) {
+  return Boolean(ev && typeof ev === 'object' && typeof ev.done_correct === 'boolean' && Array.isArray(ev.checks));
+}
+
+async function cleanupRegisteredProcessGroups(pgidsFile) {
+  if (!pgidsFile || !fs.existsSync(pgidsFile)) return;
+  let pgids = [];
+  try {
+    pgids = [...new Set(
+      fs.readFileSync(pgidsFile, 'utf8')
+        .split('\n')
+        .map((s) => Number.parseInt(s.trim(), 10))
+        .filter((n) => Number.isInteger(n) && n > 0),
+    )];
+  } catch {
+    return;
+  }
+  const alive = (pgid) => {
+    try { process.kill(-pgid, 0); return true; } catch { return false; }
+  };
+  let live = pgids.filter(alive);
+  if (live.length === 0) return;
+  for (const pgid of live) killProcessGroup(pgid, 'SIGTERM');
+  const deadline = Date.now() + 800;
+  while (Date.now() < deadline) {
+    live = live.filter(alive);
+    if (live.length === 0) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  for (const pgid of live.filter(alive)) killProcessGroup(pgid, 'SIGKILL');
+}
+
 export async function evaluateBounded({ task, projectDir, baseline, workDir, timeoutMs, skipQuality = false, workerPath = EVAL_WORKER, env = undefined, wrap = null }) {
   if (Number.isFinite(timeoutMs) && timeoutMs <= 0) {
     return { ok: false, timedOut: true, qualityTimedOut: false, error: 'post-run time cap reached before evaluation started', evaluation: null };
@@ -219,24 +251,30 @@ export async function evaluateBounded({ task, projectDir, baseline, workDir, tim
   const inFile = path.join(workDir, `.eval-in-${stamp}.json`);
   const outFile = path.join(workDir, `.eval-out-${stamp}.json`);
   const partialFile = path.join(workDir, `.eval-partial-${stamp}.json`);
+  const pgidsFile = path.join(workDir, `.eval-pgids-${stamp}.txt`);
   fs.writeFileSync(inFile, JSON.stringify({ task, projectDir, baseline, workDir, options: { skipQuality } }));
 
   try {
     const workerArgs = [workerPath, inFile, outFile, partialFile];
     const [cmd, cmdArgs] = wrap ? wrap(process.execPath, workerArgs) : [process.execPath, workerArgs];
+    const workerEnv = env
+      ? { ...env, BENCH_EVAL_PGIDS_FILE: pgidsFile }
+      : { BENCH_EVAL_PGIDS_FILE: pgidsFile };
     const r = await runAsync(cmd, cmdArgs, {
       cwd: workDir,
-      ...(env ? { env, exactEnv: true } : {}),
+      env: workerEnv,
+      ...(env ? { exactEnv: true } : {}),
       timeoutMs,
       killGraceMs: 5000,
     });
     if (r.timedOut) {
+      await cleanupRegisteredProcessGroups(pgidsFile);
       // If pass/fail checks already finished and checkpointed before quality checks timed out,
       // keep the pass/fail result so kit_checks and judges are not discarded.
       if (fs.existsSync(partialFile)) {
         try {
           const partial = JSON.parse(fs.readFileSync(partialFile, 'utf8'));
-          if (partial?.evaluation) {
+          if (isValidPartialEvaluation(partial?.evaluation)) {
             const evaluation = {
               ...partial.evaluation,
               quality: {
@@ -274,9 +312,11 @@ export async function evaluateBounded({ task, projectDir, baseline, workDir, tim
     }
     return { ok: true, timedOut: false, qualityTimedOut: false, error: null, evaluation: parsed.evaluation };
   } finally {
+    await cleanupRegisteredProcessGroups(pgidsFile);
     try { fs.rmSync(inFile, { force: true }); } catch {}
     try { fs.rmSync(outFile, { force: true }); } catch {}
     try { fs.rmSync(partialFile, { force: true }); } catch {}
     try { fs.rmSync(`${partialFile}.tmp`, { force: true }); } catch {}
+    try { fs.rmSync(pgidsFile, { force: true }); } catch {}
   }
 }

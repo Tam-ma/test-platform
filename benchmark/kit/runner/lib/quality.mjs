@@ -64,27 +64,60 @@ export function parseTestResults(output) {
 
 const isTimedOut = (r) => Boolean(r?.timedOut || r?.signal === 'SIGTERM' || r?.signal === 'SIGKILL' || (r?.error && /ETIMEDOUT/i.test(r.error)));
 
-// Run `npm test --silent` inside its own detached process group so hitting timeoutMs kills both
-// `npm` and its `node --test` / HTTP-server grandchildren immediately without leaving strays.
+// Run `npm test --silent` inside its own detached process group so hitting timeoutMs (or receiving
+// SIGTERM from an outer evaluation timeout) kills both `npm` and its `node --test` / HTTP-server
+// grandchildren cleanly without leaving strays. When BENCH_EVAL_PGIDS_FILE is set by the parent
+// supervisor (evaluateBounded), the detached group ID is also recorded there so even an abrupt
+// SIGKILL of the worker cannot orphan the detached group.
 const GROUP_TEST_RUNNER = `
 const { spawn } = require('node:child_process');
+const fs = require('node:fs');
 const timeoutMs = Math.max(1000, Number(process.argv[1]) || 30000);
 const env = { ...process.env, NODE_ENV: 'test' };
 delete env.NODE_TEST_CONTEXT;
 const child = spawn('npm', ['test', '--silent'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'], env });
-let timedOut = false;
+const pgid = child.pid;
+const pgidsFile = process.env.BENCH_EVAL_PGIDS_FILE;
+if (pgidsFile && pgid > 0) {
+  try { fs.appendFileSync(pgidsFile, String(pgid) + '\\n'); } catch {}
+}
+let terminating = false;
+let exitCode = 124;
 let killTimer = null;
 const killGroup = (sig) => {
-  try { process.kill(-child.pid, sig); return; } catch {}
-  try { process.kill(child.pid, sig); } catch {}
+  if (!pgid || pgid <= 0) return;
+  try { process.kill(-pgid, sig); return; } catch {}
+  try { process.kill(pgid, sig); } catch {}
 };
-const timer = setTimeout(() => {
-  timedOut = true;
+const groupAlive = () => {
+  if (!pgid || pgid <= 0) return false;
+  try { process.kill(-pgid, 0); return true; } catch { return false; }
+};
+const terminateGroup = (code) => {
+  if (terminating) return;
+  terminating = true;
+  exitCode = code;
+  clearTimeout(timer);
   killGroup('SIGTERM');
-  killTimer = setTimeout(() => { killGroup('SIGKILL'); process.exit(124); }, 1000);
-  killTimer.unref();
-}, timeoutMs);
+  const deadline = Date.now() + 800;
+  const poll = () => {
+    if (!groupAlive()) {
+      process.exit(exitCode);
+      return;
+    }
+    if (Date.now() >= deadline) {
+      killGroup('SIGKILL');
+      setTimeout(() => process.exit(exitCode), 50);
+      return;
+    }
+    killTimer = setTimeout(poll, 50);
+  };
+  killTimer = setTimeout(poll, 50);
+};
+const timer = setTimeout(() => terminateGroup(124), timeoutMs);
 timer.unref();
+process.on('SIGTERM', () => terminateGroup(143));
+process.on('SIGINT', () => terminateGroup(130));
 child.on('error', (err) => {
   clearTimeout(timer);
   if (killTimer) clearTimeout(killTimer);
@@ -93,8 +126,9 @@ child.on('error', (err) => {
 });
 child.on('exit', (code, signal) => {
   clearTimeout(timer);
-  if (killTimer) clearTimeout(killTimer);
-  if (timedOut) process.exit(124);
+  // During timeout/signal cleanup, stay alive until the entire detached process group is gone
+  // so grandchildren ignoring SIGTERM still get SIGKILLed before we return.
+  if (terminating) return;
   if (signal) process.exit(128);
   process.exit(code ?? 1);
 });
@@ -185,11 +219,13 @@ export function testsCatchBugs(task, exportDir, workDir, { timeoutMs, totalBudge
       for (const v of variants) out.variants.push({ name: v, caught: false, failing_tests: [] });
       return out;
     }
+    let inconclusiveVariants = 0;
     for (const v of variants) {
       const rem = remaining();
       if (rem < 1000) {
         out.timed_out = true;
-        out.note = `${out.note ? `${out.note}; ` : ''}stopped after ${out.variants.length}/${variants.length} known-bad variants (quality tests budget ${Math.round(budgetMs / 1000)}s reached)`;
+        out.measurable = false;
+        out.note = `${out.note ? `${out.note}; ` : ''}not measurable: stopped after ${out.variants.length}/${variants.length} known-bad variants (quality tests budget ${Math.round(budgetMs / 1000)}s reached); scored by the judges only`;
         break;
       }
       const tree = path.join(base, `bad-${v}`);
@@ -203,11 +239,25 @@ export function testsCatchBugs(task, exportDir, workDir, { timeoutMs, totalBudge
       }
       fs.writeFileSync(path.join(base, `bad-${v}.txt`), r.out);
       const results = parseTestResults(r.out);
-      // A test that passed on the reference and now fails, or is gone because the run crashed.
-      const failing = passing.filter((name) => results.get(name) === 'fail' || (!results.has(name) && !r.ok));
+      // A test that passed on the reference and explicitly failed on the variant. Missing tests
+      // only count as a crash catch when the variant exited on its own (never when it timed out).
+      const failing = passing.filter((name) => results.get(name) === 'fail' || (!r.timedOut && !results.has(name) && !r.ok));
       const caught = failing.length > 0;
       if (caught) out.caught++;
-      out.variants.push({ name: v, caught, failing_tests: failing.slice(0, 5), ...(r.timedOut ? { timed_out: true } : {}) });
+      if (r.timedOut) {
+        out.timed_out = true;
+        if (!caught) inconclusiveVariants += 1;
+      }
+      out.variants.push({
+        name: v,
+        caught,
+        failing_tests: failing.slice(0, 5),
+        ...(r.timedOut ? { timed_out: true, ...(!caught ? { inconclusive: true } : {}) } : {}),
+      });
+    }
+    if (inconclusiveVariants > 0 && out.measurable !== false) {
+      out.measurable = false;
+      out.note = `${out.note ? `${out.note}; ` : ''}not measurable: ${inconclusiveVariants} known-bad variant(s) timed out without an explicit test failure; scored by the judges only`;
     }
     return out;
   } finally {

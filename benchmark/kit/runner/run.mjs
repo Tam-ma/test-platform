@@ -473,10 +473,11 @@ async function oneRun({ taskId, n }) {
   Object.assign(result, slowRecord({ limits, wallTimeS: result.wall_time_s, ceilingReached: result.failures.some((f) => f.stage === 'timeout') }));
   if (result.too_slow) result.failures.push({ stage: 'too_slow', reason: tooSlowReason(result), detail: '', at: nowIso() });
   if (DRY && fixture) result.dry_checks = dryChecks(result, fixture);
+  result.coding_models ??= codingModels({ stageModels: result.stage_models, ai: result.ai, orchestrator: result.orchestrator, setup: result.setup });
   result.ended_at = nowIso();
   writeJson(resultFile, result);
   const t = result.ai?.totals;
-  const codingSummary = formatCodingModels(result.coding_models ?? codingModels({ stageModels: result.stage_models, ai: result.ai, orchestrator: result.orchestrator, setup: result.setup }));
+  const codingSummary = formatCodingModels(result.coding_models);
   log(`  orchestrator said done: ${result.orchestrator_done.said_done ? 'yes' : `no (${result.outcome})`} | kit checks: ${result.kit_checks.pass ? 'pass' : 'FAIL'} | on time (${result.on_time_limit_minutes} min): ${result.too_slow ? 'NO, too slow: counts as failed' : 'yes'} | judges: ${Object.entries(result.verdicts?.judges || {}).map(([n, j]) => `${n}=${j.status === 'judged' ? `${j.task_done ? 'done' : 'NOT done'}/${j.quality}` : j.status}`).join(', ') || '–'}`);
   log(`  orchestrator: ${result.orchestrator.account}/${result.orchestrator.model} | coding: ${codingSummary} | message → done: ${result.wall_time_s ?? '–'}s | AI turns: ${t?.turns ?? '–'} | tokens in/out: ${t?.input_tokens ?? '–'}/${t?.output_tokens ?? '–'} | needed the person: ${result.needed_person.total}`);
   for (const r of result.ai?.by_role || []) log(`    ${r.role.padEnd(12)} ${`${r.account} / ${r.model}`.padEnd(40)} turns ${String(r.turns).padStart(2)}  tokens ${r.input_tokens}/${r.output_tokens}  ${r.seconds}s  ${r.cost_usd_est === null ? 'cost unknown' : `$${r.cost_usd_est.toFixed(4)}`}`);
