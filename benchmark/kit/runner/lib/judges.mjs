@@ -162,7 +162,20 @@ export function parseUsage(stdout) {
 // What a judge may do in its copy: read, and run the project's own checks. Nothing else.
 const CLAUDE_ALLOWED = ['Read', 'Grep', 'Glob', 'Bash(npm test*)', 'Bash(npm run lint*)', 'Bash(node --test*)', 'Bash(node scripts/lint.mjs*)', 'Bash(git diff*)', 'Bash(git log*)', 'Bash(git show*)', 'Bash(git status*)', 'Bash(ls*)', 'Bash(cat*)'];
 
-function commandFor(judge, prompt) {
+/** Session-only agy settings granting recursive read_file access to the judge's own copy only. */
+export function agyReadSettings(cwd) {
+  if (!cwd) return null;
+  const resolved = path.resolve(String(cwd));
+  let real = resolved;
+  try { real = fs.realpathSync(resolved); } catch {}
+  const paths = [...new Set([real, resolved])];
+  for (const p of paths) {
+    if (p === path.parse(p).root) throw new Error(`refusing to grant agy read_file on filesystem root: ${p}`);
+  }
+  return JSON.stringify({ permissions: { allow: paths.map((p) => `read_file(${p})`) } });
+}
+
+export function commandFor(judge, prompt, { cwd = null } = {}) {
   const schema = JSON.stringify(VERDICT_SCHEMA);
   switch (judge.cli) {
     case 'claude':
@@ -171,12 +184,14 @@ function commandFor(judge, prompt) {
         args: ['-p', '--model', judge.model, '--output-format', 'json', '--json-schema', schema, '--permission-mode', 'dontAsk', '--allowedTools', CLAUDE_ALLOWED.join(' '), '--strict-mcp-config', '--no-session-persistence', ...(judge.extra_args || [])],
         input: prompt,
       };
-    case 'agy':
+    case 'agy': {
+      const settings = agyReadSettings(cwd);
       return {
         cmd: judge.bin || 'agy',
-        args: ['--print', prompt, '--model', judge.model, '--output-format', 'json', '--json-schema', schema, '--mode', 'auto', ...(judge.extra_args || [])],
+        args: ['--print', prompt, '--model', judge.model, '--output-format', 'json', '--json-schema', schema, '--mode', 'auto', ...(settings ? ['--settings', settings] : []), ...(judge.extra_args || [])],
         input: undefined,
       };
+    }
     default:
       throw new Error(`judge "${judge.name}": unknown cli "${judge.cli}" (use "claude" or "agy")`);
   }
@@ -217,9 +232,9 @@ export function judgeRun({ task, projectDir, baseline, judges, workDir, enabled,
       continue;
     }
     try {
-      const spec = commandFor(judge, prompt);
       const stamp = Date.now().toString(36);
       const cwd = copyForJudge(projectDir, path.join(workDir, `judge-${judge.name}-${stamp}`, 'repo'));
+      const spec = commandFor(judge, prompt, { cwd });
       if (hasEvidence) {
         fs.cpSync(evidenceDir, path.join(cwd, '.judge-evidence'), { recursive: true });
         fs.appendFileSync(path.join(cwd, '.git', 'info', 'exclude'), '\n.judge-evidence/\n');
@@ -297,9 +312,9 @@ export async function judgeRunAsync({
     }
     const timeoutMs = Math.min(configuredMs, remainingMs);
     try {
-      const spec = commandFor(judge, prompt);
       const stamp = Date.now().toString(36);
       const cwd = copyForJudge(projectDir, path.join(workDir, `judge-${judge.name}-${stamp}`, 'repo'));
+      const spec = commandFor(judge, prompt, { cwd });
       if (hasEvidence) {
         fs.cpSync(evidenceDir, path.join(cwd, '.judge-evidence'), { recursive: true });
         fs.appendFileSync(path.join(cwd, '.git', 'info', 'exclude'), '\n.judge-evidence/\n');
