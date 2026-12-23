@@ -108,6 +108,23 @@ and this copy's code hash differs. On `/Volumes/...`, tammad exits at once and D
 7. **Same numbers, checks and judges** as the daemon driver: `collectMetrics`, `evaluate`,
    `judgeRun`.
 
+## Checks before and during a run
+
+- **Prompts:** before any AI usage, the build's daemon runs on an empty folder and must load a prompt
+  for every planning and coding step from the live flow store. By hand:
+  `BENCH_APP=<TammaDesktop.app> node runner/check-prompts.mjs`.
+- **Clean window state:** the bench app keeps its window's storage (the unsent message included) in
+  `~/Library/WebKit/dev.tamma.desktop.bench`, shared by all runs. It is moved into the run's work
+  folder before the person opens the app.
+- **Exact request:** nothing is sent until the message box holds exactly the task's request. If it
+  holds anything else, or the app received something else, the run stops and its result is a
+  `setup_problem` with the reason, never a pass.
+- `node runner/check-clean-start.mjs` plants leftover text in the real app and checks both (no AI
+  calls; needs an unlocked screen).
+- `node runner/amend-results.mjs --dir <results> [--cost] [--invalid "<reason>"]` corrects finished
+  results: works out cost again from the saved events, or marks runs as not valid. The first original
+  is kept as `<file>.before-amend`.
+
 ## Results
 
 `<BENCH_ROOT>/results-ui/<run>.json` (never mixed with `results/`) sits next to `<run>.mov` and

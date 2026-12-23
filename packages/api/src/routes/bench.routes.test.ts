@@ -2019,4 +2019,32 @@ describe('/v1/bench ingest (B2)', () => {
     const uChecks = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, u!.id))
     expect(uChecks.find((c) => c.checkId === 'machine_leaks')).toMatchObject({ kind: 'machine_leak', pass: false, detail: 'the leak audit did not finish' })
   })
+
+  it('counts an invalid run with its reason, and leaves it out of every result and time figure', async () => {
+    const { plainKey } = await key(['bench:ingest', 'bench:read'])
+    const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'invalid-batch' })
+    const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
+    const run = (name: string, over: Record<string, unknown>) => ({
+      schema: 'tamma-benchmark-run/2',
+      driver: 'ui',
+      run_id: `s1__orch-opus__task-roombook-move__run-${name}`,
+      setup: { id: 1, label: 'Tamma' },
+      orchestrator: { account: 'claude-3', model: 'claude-opus-5-5', provider: 'claude' },
+      task: { id: 'roombook-move', slug: 'roombook-move', kind: 'feature', project: 'roombook', title: 'Move', request: 'Move booking' },
+      outcome: 'done',
+      kit_checks: { pass: true, checks: [{ id: 'npm_test_on_main', ok: true, detail: '48/48 pass' }] },
+      too_slow: false,
+      wall_time_s: 100,
+      ...over,
+    })
+    const why = 'invalid: text left over from the run before was sent with the request'
+    const invalid = run('bad', { outcome: 'setup_problem', end_reason: why, wall_time_s: 900, verdicts: { false_done: true } })
+    for (const r of [run('good', {}), invalid]) {
+      expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r)).status).toBe(201)
+    }
+    const cmp = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/comparison`)
+    expect(((await cmp.json()) as { data: unknown[] }).data).toEqual([
+      expect.objectContaining({ runs: 2, setupProblems: 1, setupProblemReasons: why, passed: 1, checksPassed: 1, measuredPasses: 1, falseDone: 0, medianActiveSeconds: 100 }),
+    ])
+  })
 })

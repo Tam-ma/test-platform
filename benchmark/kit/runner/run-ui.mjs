@@ -51,6 +51,9 @@ import { agentWriteSandbox, appCliWrap, appWriteRoots, startLauncherProbe, DRIVE
 import { endOnSignals } from './lib/sandbox/index.mjs';
 import { probeAccount, probeLogins } from './lib/login-probe.mjs';
 import { notStartedFailure } from './lib/not-started.mjs';
+import { clearAppStorage } from './lib/ui/app-storage.mjs';
+import { markRequestMismatch, submittedMismatch } from './lib/ui/request-gate.mjs';
+import { checkPrompts } from './lib/prompt-check.mjs';
 import { ToolClient } from './lib/ui/tool-client.mjs';
 import { VIDEO_METHOD, WindowRecorder } from './lib/ui/recorder.mjs';
 import { ensurePlacer, placeAndCheck, placementAllowed } from './lib/ui/placement.mjs';
@@ -573,6 +576,10 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     }
   }
   fs.mkdirSync(workDir, { recursive: true });
+  // Can this build load the prompts it plans with? On a scratch data folder; no AI usage.
+  result.prompt_check = await checkPrompts({ tammad: app.tammad, home: `${home}-p`, logFile: path.join(workDir, 'prompt-check.log'), env: appEnv(`${home}-p`) }).catch((e) => ({ ok: false, problems: [String(e.message || e)] }));
+  log(`  prompt check: ${result.prompt_check.ok ? `ok (${result.prompt_check.prompts} prompts, ${result.prompt_check.source})` : `FAILED: ${result.prompt_check.problems.join('; ')}`}`);
+  if (!result.prompt_check.ok) return stopBeforeStart([`role prompts: ${result.prompt_check.problems.join('; ')}`]);
   let built;
   let placer;
   try {
@@ -746,6 +753,10 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
       return stopBeforeStart([]);
     }
 
+    // The placement check (and any earlier run) left window state behind: this run starts with none.
+    result.app_storage = await clearAppStorage({ keepIn: path.join(workDir, 'app-storage-before') });
+    log(`  app window storage: ${result.app_storage.cleared.length ? `cleared (${result.app_storage.cleared.join(', ')})` : 'already empty'}`);
+
     // ---- 3. recording, the observer, and the person ---------------------------------------------
     fs.mkdirSync(resultsDir, { recursive: true });
     // A long run (a big task) takes a frame every 1 s instead, to keep the frames folder small.
@@ -798,6 +809,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
       app_path: app.path,
       placer,
       placement_file: path.join(workDir, 'placement.jsonl'),
+      request: task.request,
     };
     // v0.1.24 (#257): Add project has a field for a typed path; the person uses it first and the
     // folder dialog only as the fallback.
@@ -812,6 +824,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     const stopCheck = () => {
       const isoViol = observer.isolationViolation();
       if (isoViol) return isoViol;
+      if (submittedMismatch(observer.events, task.request)) return 'the first message the app received is not the request';
       const ended = observer.workEnded();
       if (!ended) {
         endedSeen = null; // the run was resumed after an end; wait for a new end
@@ -1191,6 +1204,8 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     } catch (e) {
       result.failures.push({ stage: 'not_started', reason: 'the app never started the work; reading why failed', detail: mask(String(e?.message ?? e)).slice(0, 400), at: nowIso() });
     }
+    // A request that was not the task's own text (or was stopped before it was sent) is no result.
+    markRequestMismatch(result, { finish: person?.finish, events, request: task.request });
     // The leak audit runs after this file is written (runner/lib/run-sandbox.mjs finishRunSandbox):
     // until it has, the result says so, and the import treats a sandboxed run without an audit as a leak.
     if (sb) result.sandbox = { run_root: mask(sb.rr.root), audit: 'pending' };

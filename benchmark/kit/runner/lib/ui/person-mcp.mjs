@@ -16,6 +16,7 @@ import { ToolClient } from './tool-client.mjs';
 import { placeAndCheck } from './placement.mjs';
 import { createSecretRedactor, NON_AMBIGUITY_DEFAULT_ANSWER, validateAnswerQuestionArgs } from '../ambiguity.mjs';
 import { scrubBenchSecrets } from '../util.mjs';
+import { COMPOSER_ID, createRequestGate, REQUEST_MISMATCH } from './request-gate.mjs';
 
 const cfg = JSON.parse(fs.readFileSync(process.env.UI_PERSON_CONFIG, 'utf8'));
 fs.mkdirSync(cfg.shots_dir, { recursive: true });
@@ -34,6 +35,20 @@ const hiddenRedactor = createSecretRedactor();
 const minutesLeft = () => Math.max(0, Math.round((cfg.deadline_ms - Date.now()) / 60000));
 const append = (file, obj) => fs.appendFileSync(file, JSON.stringify(hiddenRedactor.redactValue(obj)) + '\n');
 const defect = (d) => append(cfg.defects_file, { at: new Date().toISOString(), ...d });
+
+// Until the request has gone out, nothing is sent from a message box that holds anything else.
+const gate = createRequestGate({
+  request: cfg.request ?? null,
+  readComposer: async () => {
+    const r = await (await getClient()).call('value', { target: { id: COMPOSER_ID } }, { timeoutMs: 30000 });
+    if (!r.ok) throw new Error(`the message box could not be read: ${r.error}`);
+    return r.result.found ? r.result.value : null;
+  },
+});
+
+// The status bar's own button. Other places ("Merge Waiting on you", cards already answered) say the
+// same words, so only the button with the count means the app needs the person now.
+const WAITING_BUTTON = /^\s*e\d+ button (?:title=)?"Waiting on you \(\d+\)"/m;
 
 const TARGET = {
   type: 'object',
@@ -246,8 +261,8 @@ async function runTool(name, args, entry, num) {
         const r = await c.call('wait', { seconds: chunk }, { timeoutMs: (chunk + 60) * 1000 });
         if (!r.ok) return errorText(r.error);
         if (Date.now() >= until) break;
-        const t = await c.call('tree', { max_nodes: 600 }, { timeoutMs: 60000 });
-        if (t.ok && /Waiting on you/.test(t.result.lines ?? '')) {
+        const t = await c.call('tree', { max_nodes: 2000 }, { timeoutMs: 60000 });
+        if (t.ok && WAITING_BUTTON.test(t.result.lines ?? '')) {
           entry.ended_early = 'waiting_on_you';
           return text(`Waited ${Math.round((Date.now() - startedWaiting) / 1000)} s. The app now says it is waiting on you.`);
         }
@@ -301,8 +316,8 @@ async function runTool(name, args, entry, num) {
           return text(JSON.stringify({ found: r.result.found, gone: r.result.gone ?? false, timed_out: r.result.timed_out ?? false, after_s: after }));
         }
         if (!args.gone) {
-          const tr = await c.call('tree', { max_nodes: 600 }, { timeoutMs: 60000 });
-          if (tr.ok && /Waiting on you/.test(tr.result.lines ?? '')) {
+          const tr = await c.call('tree', { max_nodes: 2000 }, { timeoutMs: 60000 });
+          if (tr.ok && WAITING_BUTTON.test(tr.result.lines ?? '')) {
             entry.found = false;
             entry.ended_early = 'waiting_on_you';
             return text(JSON.stringify({ found: false, timed_out: false, after_s: after, note: 'Not there yet, but the app says it is waiting on you for something else. Look at the screen.' }));
@@ -326,6 +341,14 @@ async function runTool(name, args, entry, num) {
         entry.card_tree_file = file;
       }
     } catch { /* the click still goes ahead */ }
+  }
+  const stop = await gate.before(name, args).catch((e) => ({ reason: String(e.message || e), difference: null }));
+  if (stop) {
+    finished = true;
+    entry.ok = false;
+    entry.error = `not sent: ${stop.reason}`;
+    fs.writeFileSync(cfg.finish_file, JSON.stringify({ at: new Date().toISOString(), outcome: 'failed', summary: `The kit stopped the run before the request was sent: ${stop.reason}.`, [REQUEST_MISMATCH]: stop }, null, 2), { flag: 'wx' });
+    return errorText(`Nothing was sent: ${stop.reason}. The run is over. Do nothing more.`);
   }
   const cmd = name === 'launch_app' ? 'launch' : name;
   const r = await c.call(cmd, name === 'launch_app' ? {} : args, { timeoutMs: name === 'launch_app' ? 120000 : 90000 });
@@ -356,6 +379,7 @@ async function runTool(name, args, entry, num) {
     entry.screenshot = shot.file;
   }
   noteFallbacks(entry, result, name);
+  if (r.ok) await gate.after();
   if (!r.ok) return errorText(`failed: ${r.error}`);
   const said = { done: true };
   if (result.resolved_by) said.resolved_by = result.resolved_by;

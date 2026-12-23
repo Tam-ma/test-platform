@@ -305,6 +305,7 @@ final class Server {
     case "right_click": return try rightClick(a["target"])
     case "type": return try typeText(a)
     case "focus": return try focusElement(a["target"])
+    case "value": return try value(a["target"])
     case "select":
       // Select an element without a click: AXSelected on it (rows, cells), or AXSelectedChildren /
       // AXSelectedRows on its parent list (icon views, tables).
@@ -326,6 +327,12 @@ final class Server {
       return t.info.merging(["selected": errSel == .success, "method": tried.joined(separator: " ")]) { $1 }
     case "key":
       let spec = a["key"] as? String ?? ""
+      // Cmd+A is a menu command, and macOS gives menu commands only to the front app: posted to the
+      // process it does nothing. Select the focused field's text through accessibility instead.
+      if ["cmd+a", "command+a"].contains(spec.lowercased()), let f = focused(), Server.editable.contains(axInfo(f).name) {
+        guard selectAll(f) else { throw ToolError.bad("could not select the text of the focused field") }
+        return ["key": spec, "activated": false, "method": "AXSelectedTextRange"]
+      }
       let front = try keyFocus(a)
       try postKey(spec)
       return ["key": spec, "activated": front, "method": "cgevent-to-pid"]
@@ -727,6 +734,7 @@ final class Server {
     }
     // No accessibility action: a click posted to the app at the element.
     try checkInside(t.point)
+    let field = editableAt(t.point, element: t.element)
     let focus = keepFocus {
       postMouse(.mouseMoved, at: t.point)
       for n in 1...(double ? 2 : 1) {
@@ -734,6 +742,8 @@ final class Server {
         postMouse(.leftMouseUp, at: t.point, clickState: Int64(n))
       }
     }
+    // A click posted to an app that is not in front does not give a text field the keyboard focus.
+    if let f = field, !axInfo(f).focused { AXUIElementSetAttributeValue(f, kAXFocusedAttribute as CFString, kCFBooleanTrue) }
     let why = t.element == nil ? "caller gave coordinates" : "no accessibility action worked (actions: \(t.element.map { axActions($0).joined(separator: ",") } ?? ""); errors: \(lastActionErrors.joined(separator: " ")))"
     return t.info.merging(["method": "cgevent-to-pid", "action_fallback": "mouse click posted to the app", "fallback_reason": why, "where": context(of: t.element)]) { $1 }.merging(focus) { $1 }
   }
@@ -757,9 +767,11 @@ final class Server {
   /// The focused text field: the app's focused element, or (when that is the web view) the
   /// focused editable element inside it.
   func focused() -> AXUIElement? {
-    guard let el = appEl, let f0 = axAttr(el, kAXFocusedUIElementAttribute) else { return nil }
-    let f = f0 as! AXUIElement
-    if Server.editable.contains(axInfo(f).name) { return f }
+    guard let el = appEl else { return nil }
+    // An app that is not in front names no focused element; the field itself still says it is focused.
+    let named = axAttr(el, kAXFocusedUIElementAttribute).map { $0 as! AXUIElement }
+    if let f = named, Server.editable.contains(axInfo(f).name) { return f }
+    let f = named ?? el
     var found: AXUIElement?
     var visited = 0
     func visit(_ e: AXUIElement, _ depth: Int) {
@@ -770,7 +782,49 @@ final class Server {
       for c in i.children { visit(c, depth + 1) }
     }
     visit(f, 0)
-    return found ?? f
+    return found ?? named
+  }
+
+  /// The text field at a point of the app (or `element` itself when it is one).
+  func editableAt(_ p: CGPoint, element: AXUIElement?) -> AXUIElement? {
+    if let e = element { return Server.editable.contains(axInfo(e).name) ? e : nil }
+    guard let root = appEl else { return nil }
+    var hit: AXUIElement?
+    guard AXUIElementCopyElementAtPosition(root, Float(p.x), Float(p.y), &hit) == .success else { return nil }
+    var cur = hit
+    for _ in 0..<4 {
+      guard let c = cur else { return nil }
+      if Server.editable.contains(axInfo(c).name) { return c }
+      cur = axAttr(c, kAXParentAttribute).map { $0 as! AXUIElement }
+    }
+    return nil
+  }
+
+  /// Select all text of a field; true when the field says it is selected (or is empty).
+  func selectAll(_ e: AXUIElement) -> Bool {
+    let length = axString(axAttr(e, kAXValueAttribute)).utf16.count
+    if length == 0 { return true }
+    var range = CFRange(location: 0, length: length)
+    guard let v = AXValueCreate(.cfRange, &range) else { return false }
+    guard AXUIElementSetAttributeValue(e, kAXSelectedTextRangeAttribute as CFString, v) == .success else { return false }
+    Thread.sleep(forTimeInterval: 0.05)
+    guard let now = axAttr(e, kAXSelectedTextRangeAttribute) else { return false }
+    var got = CFRange()
+    return AXValueGetValue(now as! AXValue, .cfRange, &got) && got.length >= length
+  }
+
+  func selectedLength(_ e: AXUIElement) -> Int {
+    var got = CFRange()
+    guard let now = axAttr(e, kAXSelectedTextRangeAttribute), AXValueGetValue(now as! AXValue, .cfRange, &got) else { return 0 }
+    return got.length
+  }
+
+  /// The whole text of one element (the tree cuts long values).
+  func value(_ target: Any?) throws -> [String: Any] {
+    guard let t = target as? [String: Any] else { throw ToolError.bad("value needs a target") }
+    guard let m = try query(t).first else { return ["found": false] }
+    guard let v = axAttr(m.0, kAXValueAttribute) else { throw ToolError.bad("the element has no readable value") }
+    return ["found": true, "value": axString(v), "role": m.1.name]
   }
 
   /// Give an element (or a window / sheet) keyboard focus inside the app, without bringing the app
@@ -806,6 +860,12 @@ final class Server {
       }
       Thread.sleep(forTimeInterval: 0.15)
     }
+    // Without a focused field the text goes nowhere (or triggers shortcuts): say so, do not type.
+    let field = focused().flatMap { Server.editable.contains(axInfo($0).name) ? $0 : nil }
+    if field == nil { throw ToolError.bad("no text field has the keyboard focus; nothing was typed. Click the field first, or give it as the target") }
+    let valueBefore = field.map { axString(axAttr($0, kAXValueAttribute)) }
+    let replacing = field.map { selectedLength($0) > 0 } ?? false
+    let visible = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     var methods: [String] = []
     var activated = false
     // Lines are inserted as text; each "\n" presses Return.
@@ -842,6 +902,14 @@ final class Server {
         try postKey("return")
         methods.append("return-key")
       }
+    }
+    // A field whose text can be read must show a change (a Return in the text may have submitted and
+    // emptied it, which is a change too).
+    if visible, !replacing, let f = field, let before = valueBefore, axAttr(f, kAXRoleAttribute) != nil {
+      var after = axString(axAttr(f, kAXValueAttribute))
+      let end = Date().addingTimeInterval(1)
+      while after == before && Date() < end { Thread.sleep(forTimeInterval: 0.1); after = axString(axAttr(f, kAXValueAttribute)) }
+      if after == before { throw ToolError.bad("the text did not reach the field (its text did not change)") }
     }
     // Key events posted to the app are one of the two ways to type (not a fallback): WebKit's
     // combo boxes take no accessibility text.

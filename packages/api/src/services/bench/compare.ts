@@ -21,8 +21,11 @@ export function compareRuns(runs: Run[], leaked: Set<string> = new Set()) {
   }
   return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, group]) => {
     const first = group[0]
+    // A setup problem (an invalid request, a leak) says nothing about the agent: it is counted and
+    // its reason shown, but it is in no result, time or question figure.
+    const valid = group.filter(r => r.outcome !== 'setup_problem')
     const costs = group.flatMap(r => r.costUsd === null ? [] : [r.costUsd])
-    const activeSeconds = group.flatMap((r) => {
+    const activeSeconds = valid.flatMap((r) => {
       const activeMs = r.activeTaskMs ?? r.latencyMs
       return activeMs === null ? [] : [activeMs / 1000]
     })
@@ -40,28 +43,29 @@ export function compareRuns(runs: Run[], leaked: Set<string> = new Set()) {
       task: first.taskId, agent: first.modelProvider, setup: first.setupId, model: first.modelId,
       agentVersion: first.agentVersion, runs: group.length,
       // Matches kit scoring: a run only counts as passed when checks pass AND it was not too_slow/timeout.
-      passed: group.filter(r => r.compiles === true && !isTooSlow(r)).length,
-      checksPassed: group.filter(r => r.compiles === true).length,
-      onTime: group.filter(r => r.tooSlow === false && !isTooSlow(r)).length,
-      tooSlow: group.filter(r => isTooSlow(r)).length,
-      measuredPasses: group.filter(r => r.compiles !== null).length,
-      falseDone: group.filter(r => r.falseDone).length,
+      passed: valid.filter(r => r.compiles === true && !isTooSlow(r)).length,
+      checksPassed: valid.filter(r => r.compiles === true).length,
+      onTime: valid.filter(r => r.tooSlow === false && !isTooSlow(r)).length,
+      tooSlow: valid.filter(r => isTooSlow(r)).length,
+      measuredPasses: valid.filter(r => r.compiles !== null).length,
+      falseDone: valid.filter(r => r.falseDone).length,
       // Runs the kit marked as a setup problem (never a pass), and of those, runs that left
       // something on the machine outside their sandbox (benchmark/README.md "Sandbox").
       setupProblems: group.filter(r => r.outcome === 'setup_problem').length,
+      setupProblemReasons: [...new Set(group.flatMap(r => r.outcome === 'setup_problem' ? [r.endReason ?? 'no reason recorded'] : []))].join('; ') || null,
       machineLeaks: group.filter(r => leaked.has(r.id)).length,
       singleRoleRuns: group.filter(r => r.singleRoleRun).length,
       askedBeforeBuilding: taskHasAmbiguity(first.taskId)
-        ? group.filter(r => r.askedBeforeBuilding === true).length
+        ? valid.filter(r => r.askedBeforeBuilding === true).length
         : 0,
       measuredAskedBeforeBuilding: taskHasAmbiguity(first.taskId)
-        ? group.filter(r => r.askedBeforeBuilding !== null).length
+        ? valid.filter(r => r.askedBeforeBuilding !== null).length
         : 0,
       ambiguityBehaviourPassed: taskHasAmbiguity(first.taskId)
-        ? group.filter(r => r.ambiguityBehaviourPassed === true).length
+        ? valid.filter(r => r.ambiguityBehaviourPassed === true).length
         : 0,
       measuredAmbiguityBehaviour: taskHasAmbiguity(first.taskId)
-        ? group.filter(r => r.ambiguityBehaviourPassed !== null).length
+        ? valid.filter(r => r.ambiguityBehaviourPassed !== null).length
         : 0,
       medianActiveSeconds,
       medianSeconds: medianActiveSeconds,

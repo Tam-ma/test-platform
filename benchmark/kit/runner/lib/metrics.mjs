@@ -22,6 +22,21 @@ export function estimateCost(pricing, model, usage) {
   );
 }
 
+const USAGE_FIELDS = ['input_tokens', 'output_tokens', 'reasoning_tokens', 'cached_input_tokens', 'cache_write_input_tokens'];
+/**
+ * One turn's own tokens. For a Claude session that is carried on (resumedNativeThread), the app
+ * reports the session's running totals, so the turn before it is taken off. Codex reports each turn.
+ */
+function turnUsage(totals, p, provider) {
+  const u = p.usage || {};
+  const key = `${p.workflowId}\u0000${p.accountId}`;
+  const before = totals.get(key);
+  totals.set(key, u);
+  if (!/^claude/i.test(provider ?? '') || !p.resumedNativeThread || !before) return u;
+  if (USAGE_FIELDS.some((f) => num(u[f]) < num(before[f]))) return u; // a new count, not a running total
+  return Object.fromEntries(USAGE_FIELDS.map((f) => [f, num(u[f]) - num(before[f])]));
+}
+
 /**
  * Which role made a turn. The app names a sub-agent's role when it starts it
  * (SUBTHREAD.SPAWN.RECORDED "agent"); reviews run in a sub-thread whose id contains ":review".
@@ -35,7 +50,7 @@ function roleOf({ workflowId, subThreadId, agents, task, lastAgent }) {
   if (/^review/.test(task || '')) return 'reviewer';
   return lastAgent || 'unknown';
 }
-const stageOf = (subThreadId, workflowId) => (subThreadId ? String(subThreadId).split(':').slice(1).join(':') : String(workflowId).startsWith('orc-') ? 'chat' : 'unknown');
+const stageOf = (subThreadId, workflowId) => (/^orc-.*:wake:/.test(workflowId) ? 'wake-up' : /^investigation-/.test(workflowId) ? 'investigation' : !subThreadId && /^wf-[^:]+:/.test(workflowId) ? String(workflowId).split(':').slice(1).join(':') : subThreadId ? String(subThreadId).split(':').slice(1).join(':') : String(workflowId).startsWith('orc-') ? 'chat' : 'unknown');
 
 /**
  * @param events    every event of the run's data folder, in order (events.replay)
@@ -44,7 +59,9 @@ const stageOf = (subThreadId, workflowId) => (subThreadId ? String(subThreadId).
  */
 export function collectMetrics(events, turnMap, ctx) {
   const pricing = ctx.pricing || loadPricing();
-  const ours = (wf) => wf === ctx.workflowId || wf === `orc-${ctx.projectId}`;
+  // Every run has a data folder of its own, so every turn in its log is the run's: its workflow, a
+  // workflow it started again, helper turns and the orchestrator's wake-ups.
+  const ours = (wf) => Boolean(wf);
   const time = (e) => Date.parse(e.recorded_at);
   const requestMs = Date.parse(ctx.requestAt);
   const providerOf = (account) => (ctx.accounts || []).find((a) => a.account === account)?.driver ?? null;
@@ -53,6 +70,13 @@ export function collectMetrics(events, turnMap, ctx) {
   const agents = new Map(); // sub-thread id -> role name the app gave it
   const recordedRole = new Map(); // turn id -> role, as the app recorded it
   for (const e of events) if (e.type === 'COST.TURN.RECORDED' && e.payload?.turn_id && e.payload?.role) recordedRole.set(e.payload.turn_id, e.payload.role);
+  const recordedCost = new Map(); // attempt id -> what the app recorded as this turn's own cost
+  for (const e of events) {
+    const p = e.payload || {};
+    const usd = Number(p.equivalent_cost_usd ?? NaN);
+    if (e.type === 'COST.TURN.RECORDED' && p.turn_id && p.equivalent_cost_usd !== null && Number.isFinite(usd)) recordedCost.set(p.turn_id, { usd, basis: p.cost_basis ?? 'list_price', provider: p.provider ?? null });
+  }
+  const sessionTotals = new Map(); // workflow id + account -> the session's running totals so far
   const open = new Map(); // workflow id -> the turn in flight (turns of one workflow never overlap)
   const lastAgent = new Map(); // workflow id -> role of the most recently started sub-agent
   const turns = [];
@@ -85,14 +109,20 @@ export function collectMetrics(events, turnMap, ctx) {
     } else if (e.type === 'PROVIDER_RUN.FINISH.SUCCEEDED' || e.type === 'PROVIDER_RUN.FINISH.FAILED') {
       const ok = e.type.endsWith('SUCCEEDED');
       let t = open.get(wf);
+      // The app's own route check, tried in the background: a failed try is no turn of the work.
+      if (!ok && /^orc-judge-/.test(wf)) {
+        open.delete(wf);
+        continue;
+      }
       if (!t) {
         // a finish with no turn frame around it: keep it, as its own turn
         t = { turn_id: null, workflow_id: wf, started_ms: time(e), started_at: e.recorded_at, attempts: [], select: null, reported_cost_micros: null, finished_ms: time(e) };
         turns.push(t);
       }
-      const u = p.usage || {};
+      const u = ok ? turnUsage(sessionTotals, p, recordedCost.get(p.attemptId)?.provider ?? providerOf(p.accountId)) : p.usage || {};
       t.attempts.push({
         ok,
+        role: p.role ?? null,
         attempt_id: p.attemptId ?? null,
         account: p.accountId,
         model: p.model,
@@ -106,7 +136,7 @@ export function collectMetrics(events, turnMap, ctx) {
       if (!ok) providerFailures.push({ at: e.recorded_at, account: p.accountId, model: p.model || DEFAULT_MODEL, error: typeof p.error === 'string' ? p.error : JSON.stringify(p.error ?? {}).slice(0, 600), failover: p.failover ?? null });
     }
   }
-  for (const t of open.values()) turns.push(t); // still running when the log was read
+  for (const t of open.values()) if (!/^orc-judge-/.test(t.workflow_id)) turns.push(t); // still running when the log was read
 
   // ---- one row per attempt, with its role ------------------------------------------------------
   const rows = [];
@@ -114,14 +144,15 @@ export function collectMetrics(events, turnMap, ctx) {
     const sub = t.turn_id ? turnMap?.[t.turn_id]?.sub_thread_id ?? null : null;
     // The app's own record of the turn's role wins (COST.TURN.RECORDED carries the role; its turn_id is the attempt id of the finish event);
     // the guess from sub-thread names is only for builds that do not record it.
-    const role = recordedRole.get(t.turn_id) || t.attempts.map((x) => recordedRole.get(x.attempt_id)).find(Boolean) || roleOf({ workflowId: t.workflow_id, subThreadId: sub, agents, task: t.select?.task, lastAgent: lastAgent.get(t.workflow_id) });
+    const role = recordedRole.get(t.turn_id) || t.attempts.map((x) => recordedRole.get(x.attempt_id)).find(Boolean) || t.attempts.map((x) => x.role).find(Boolean) || roleOf({ workflowId: t.workflow_id, subThreadId: sub, agents, task: t.select?.task, lastAgent: lastAgent.get(t.workflow_id) });
     const seconds = t.finished_ms ? (t.finished_ms - t.started_ms) / 1000 : null;
     const attempts = t.attempts.length ? t.attempts : [];
     attempts.forEach((a, i) => {
       const model = a.model || DEFAULT_MODEL;
       const est = estimateCost(pricing, a.model, a);
       // The tool's own figure for the turn, when it gave one, belongs to the attempt that finished it.
-      const reported = i === attempts.length - 1 && typeof t.reported_cost_micros === 'number' ? t.reported_cost_micros / 1e6 : null;
+      const recorded = recordedCost.get(a.attempt_id);
+      const reported = recorded?.usd ?? (i === attempts.length - 1 && typeof t.reported_cost_micros === 'number' ? t.reported_cost_micros / 1e6 : null);
       rows.push({
         role,
         stage: stageOf(sub, t.workflow_id),
