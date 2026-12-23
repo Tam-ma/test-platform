@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { beginRun } from './lib/sandbox/index.mjs';
 import { compare, nameHasRunId, snapshot } from './lib/sandbox/audit.mjs';
-import { commandInRoots, listProcesses, runProcesses } from './lib/sandbox/procs.mjs';
+import { commandInRoots, listProcesses, openPaths, runProcesses } from './lib/sandbox/procs.mjs';
 import { createRunRoot, loadRunRoot, localIdFor, sandboxEnv } from './lib/sandbox/run-root.mjs';
 import { retain, sweepOld } from './lib/sandbox/retention.mjs';
 import { profileText, sandboxAvailable } from './lib/sandbox/seatbelt.mjs';
@@ -204,6 +204,36 @@ test('audit: flags a stray HOME file, a stray listener and a stray process', asy
     // Nothing new: no leaks.
     const clean = compare(after, snapshot(f.scanTargets), { runId: rr.runId, roots: [], procs: [] });
     assert.equal(clean.leaks.filter((l) => l.kind === 'file').length, 0);
+  } finally {
+    for (const p of procs) try { p.kill('SIGKILL'); } catch {}
+    f.done();
+  }
+});
+
+test('audit: open files are listed once for all new entries, and a failed list is one error, not a pass', async () => {
+  const f = fixture();
+  const procs = [];
+  try {
+    const rr = createRunRoot({ runId: 'many', ...f.bases });
+    const before = snapshot(f.scanTargets);
+    for (let i = 0; i < 300; i++) fs.mkdirSync(path.join(f.tmp, `other-${i}`));
+    fs.mkdirSync(path.join(f.tmp, 'held é', 'deep'), { recursive: true });
+    const holder = spawn(process.execPath, ['-e', 'require("node:fs").openSync(process.argv[1], "w"); setInterval(() => {}, 1000)', path.join(f.tmp, 'held é', 'deep', 'x')], { cwd: '/', stdio: 'ignore' });
+    procs.push(holder);
+    const tabbed = spawn(process.execPath, ['-e', 'require("node:fs").openSync(process.argv[1], "w"); setInterval(() => {}, 1000)', path.join(f.tmp, 'tab\tname')], { cwd: '/', stdio: 'ignore' });
+    procs.push(tabbed);
+    await waitFor(() => fs.existsSync(path.join(f.tmp, 'tab\tname')));
+    await waitFor(() => fs.existsSync(path.join(f.tmp, 'held é', 'deep', 'x')));
+    const after = snapshot(f.scanTargets);
+    const run = { runId: rr.runId, roots: rr.roots, procs: listProcesses().filter((r) => [holder.pid, tabbed.pid].includes(r.pid)), written: [] };
+    let calls = 0;
+    const { leaks, unattributed } = compare(before, after, run, { listOpen: () => { calls++; return openPaths(); } });
+    assert.equal(calls, 1);
+    const files = leaks.filter((l) => l.kind === 'file').sort((a, b) => a.where.localeCompare(b.where));
+    assert.deepEqual(files.map((l) => [l.where, l.detail, l.cleanable]), [['tmpdir/held é', `held open by run pid ${holder.pid}`, false], ['tmpdir/tab\tname', `held open by run pid ${tabbed.pid}`, true]]);
+    assert.equal(unattributed.filter((l) => l.where.startsWith('tmpdir/other-')).length, 300);
+    const blind = compare(before, after, run, { listOpen: () => { throw new Error('lsof failed'); } });
+    assert.equal(blind.leaks.filter((l) => l.kind === 'audit_error').length, 1);
   } finally {
     for (const p of procs) try { p.kill('SIGKILL'); } catch {}
     f.done();
