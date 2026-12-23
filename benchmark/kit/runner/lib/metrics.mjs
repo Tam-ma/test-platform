@@ -33,6 +33,8 @@ function turnUsage(totals, p, provider, session) {
   const u = p.usage || {};
   const key = sessionKey(p, session);
   const before = totals.get(key);
+  // A turn that failed before it spent anything says nothing about the session's totals.
+  if (!USAGE_FIELDS.some((f) => num(u[f]) > 0)) return u;
   totals.set(key, u);
   if (!/^claude/i.test(provider ?? '') || !p.resumedNativeThread || !before) return u;
   if (USAGE_FIELDS.some((f) => num(u[f]) < num(before[f]))) return u; // a new count, not a running total
@@ -44,10 +46,10 @@ function turnUsage(totals, p, provider, session) {
  * turn of another session ran in between (0.1.70): it then records the running total as the turn's
  * cost. Such a cost equals the session's total, and the total before it is taken off here.
  */
-function turnCost(totals, p, recorded, session) {
-  if (!session || !Array.isArray(p.modelUsage) || !p.modelUsage.length) return recorded;
+function turnCost(totals, p, recorded, session, provider) {
+  if (!session || !/^claude/i.test(provider ?? '') || !Array.isArray(p.modelUsage) || !p.modelUsage.length) return recorded;
   const total = p.modelUsage.reduce((sum, m) => sum + Number(m.cost_usd ?? NaN), 0);
-  if (!Number.isFinite(total)) return recorded;
+  if (!(total > 0)) return recorded;
   const before = totals.get(session);
   totals.set(session, total);
   if (!recorded || !p.resumedNativeThread || !before || total < before || Math.abs(recorded.usd - total) > 1e-6) return recorded;
@@ -138,8 +140,11 @@ export function collectMetrics(events, turnMap, ctx) {
         t = { turn_id: null, workflow_id: wf, started_ms: time(e), started_at: e.recorded_at, attempts: [], select: null, reported_cost_micros: null, finished_ms: time(e) };
         turns.push(t);
       }
-      const u = ok ? turnUsage(sessionTotals, p, recordedCost.get(p.attemptId)?.provider ?? providerOf(p.accountId), t.session) : p.usage || {};
-      if (ok && recordedCost.has(p.attemptId)) recordedCost.set(p.attemptId, turnCost(sessionCosts, p, recordedCost.get(p.attemptId), t.session));
+      // A failed turn of a carried-on session has spent too: its totals count for the next turn.
+      const provider = recordedCost.get(p.attemptId)?.provider ?? providerOf(p.accountId);
+      const u = turnUsage(sessionTotals, p, provider, t.session);
+      const cost = turnCost(sessionCosts, p, recordedCost.get(p.attemptId), t.session, provider);
+      if (cost) recordedCost.set(p.attemptId, cost);
       t.attempts.push({
         ok,
         role: p.role ?? null,

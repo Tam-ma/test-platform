@@ -19,7 +19,7 @@ test('a refusal is false when only the lists differ, real when a test did, unkno
   const real = judgeRefusal([{ files: TESTS }, { files: [['test/ics.test.js', 'bd20cd00'], TESTS[1]] }], start);
   assert.deepEqual([real.verdict, real.changed], ['real', ['test/ics.test.js']]);
   assert.equal(judgeRefusal([{ files: TESTS }, { files: [...TESTS, ['test/new.test.js', 'aa']] }], start).verdict, 'real', 'a test added later is a change');
-  assert.equal(judgeRefusal([{ files: TESTS }, { files: [TESTS[0]] }], start).verdict, 'real', 'the new test is gone');
+  assert.equal(judgeRefusal([{ files: TESTS }, { files: [TESTS[0]] }], start).verdict, 'unknown', 'gone from the list: deleted or only not listed');
   assert.equal(judgeRefusal([{ files: TESTS }, { files: [['test/ics.test.js', null], TESTS[1]] }], start).verdict, 'real', 'a deleted test is a change');
   assert.equal(judgeRefusal([{ files: TESTS }], start).verdict, 'unknown');
   assert.equal(judgeRefusal(undefined, start).verdict, 'unknown');
@@ -51,6 +51,9 @@ test("the run's events, the app's store and the start commit are read; a false r
     assert.equal(result.kit_checks.checks.length, 2, 'running it again adds nothing');
     assert.deepEqual([result.kit_checks.pass, passed(result), workPasses(result)], [false, false, true]);
     assert.equal(correctButTooSlow({ ...result, too_slow: true }), true);
+    applyTestsEdited(result, found.map((r) => ({ ...r, verdict: 'unknown' })));
+    assert.equal(result.tests_edited_refusals[0].verdict, 'false', 'an earlier verdict outlives the store');
+    assert.equal(workPasses({ kit_checks: { pass: false, error: 'timed out', checks: [result.kit_checks.checks[1]] } }), false, 'work that was never checked does not pass');
     result.kit_checks.checks[0].ok = false;
     assert.equal(workPasses(result), false);
     const other = { kit_checks: { pass: true, checks: [] } };

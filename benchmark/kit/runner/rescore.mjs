@@ -15,6 +15,7 @@ import { parseArgs, writeJson } from './lib/util.mjs';
 import { loadTask } from './lib/project.mjs';
 import { evaluate } from './lib/evaluate.mjs';
 import { isValid } from './lib/limits.mjs';
+import { applyTestsEdited } from './lib/tests-edited.mjs';
 import {
   hasQuestionObservationEvidence,
   linkJudgmentsToRunLists,
@@ -82,6 +83,8 @@ for (const f of fs.readdirSync(dir).filter((x) => /^s\d+__.*\.json$/.test(x) && 
     if (ambSummary.ambiguity) fixed.ambiguity = ambSummary.ambiguity;
     else delete fixed.ambiguity;
     if (r.orchestrator_done?.said_done && ev.done_correct) fixed.failures = (r.failures || []).filter((x) => !(x.stage === 'done' && /kit's checks fail/.test(x.reason)));
+    // How the app got there does not change with the task's checks.
+    if (r.tests_edited_refusals) applyTestsEdited(fixed, r.tests_edited_refusals);
     writeJson(path.join(dir, f), fixed);
   }
   console.log(`${APPLY ? '[applied] ' : ''}${f}: before ${r.kit_checks?.pass ? 'pass' : 'fail'} (${(before?.detail ?? '').slice(0, 40)}) -> now ${ev.done_correct ? 'pass' : 'fail'} (${(acc?.detail ?? '').slice(0, 80)})`);

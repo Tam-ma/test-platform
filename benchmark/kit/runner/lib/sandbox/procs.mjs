@@ -140,22 +140,26 @@ function parseWrites(out) {
 /** Paths that the given pids have open for writing (lsof access mode w or u). Throws when lsof fails. */
 export const openForWrite = (pids) => (pids.length ? parseWrites(sh(LSOF, ['-p', pids.join(','), '-Fan'], { timeout: 20000, okCodes: [0, 1] })) : []);
 /**
- * Every path this user's processes have open (working folders too): path -> set of pids, from one
- * lsof call. Throws when lsof fails or shows nothing at all: this process always has files open.
+ * Everything this user's processes have open (working folders too), from one lsof call:
+ * { paths: path -> set of pids, files: "device:inode" -> set of pids }. The second finds a file
+ * whatever lsof makes of its name, and under another name of the same file. Throws when lsof fails or
+ * shows nothing at all: this process always has files open.
  */
 export function openPaths() {
-  const map = new Map();
+  const paths = new Map();
+  const files = new Map();
+  const add = (map, key, pid) => { if (!map.has(key)) map.set(key, new Set()); map.get(key).add(pid); };
   let pid = null;
-  for (const line of sh(LSOF, ['-nP', ...(UID === null ? [] : ['-u', String(UID)]), '-Fpn'], { okCodes: [0, 1] }).split('\n')) {
+  let dev = null;
+  for (const line of sh(LSOF, ['-nP', ...(UID === null ? [] : ['-u', String(UID)]), '-FpfDin'], { okCodes: [0, 1] }).split('\n')) {
     if (line.startsWith('p')) pid = Number(line.slice(1));
-    else if (line.startsWith('n/') && pid) {
-      const p = unescapeName(line.slice(1));
-      if (!map.has(p)) map.set(p, new Set());
-      map.get(p).add(pid);
-    }
+    else if (line.startsWith('f')) dev = null;
+    else if (line.startsWith('D')) dev = Number(line.slice(1));
+    else if (line.startsWith('i') && pid && dev !== null) add(files, `${dev}:${line.slice(1)}`, pid);
+    else if (line.startsWith('n/') && pid) add(paths, unescapeName(line.slice(1)), pid);
   }
-  if (!map.size) throw new Error('lsof output could not be read');
-  return map;
+  if (!paths.size) throw new Error('lsof output could not be read');
+  return { paths, files };
 }
 export const openForWriteAsync = async (pids) => (pids.length ? parseWrites(await shAsync(LSOF, ['-p', pids.join(','), '-Fan'], { timeout: 20000, okCodes: [0, 1] })) : []);
 

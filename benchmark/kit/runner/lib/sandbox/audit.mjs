@@ -67,16 +67,20 @@ export function snapshot(targets = defaultScanTargets()) {
  * entry took over ten minutes when another program's tests had made thousands of temp folders.
  * holders(p, { isDir, isLink }): for a folder, anything inside it too; for a link, its target.
  */
-function holdersIn(open) {
+function holdersIn({ paths, files }) {
   const under = new Map(); // a path or any folder above it -> pids
-  for (const [p, pids] of open) {
+  for (const [p, pids] of paths) {
     for (let at = p; ; at = path.dirname(at)) {
       if (!under.has(at)) under.set(at, new Set());
       for (const pid of pids) under.get(at).add(pid);
       if (at === path.dirname(at)) break;
     }
   }
-  return (p, { isDir, isLink }) => [...((isDir ? under.get(p) : open.get(isLink ? realOr(p) : p)) ?? [])];
+  return (p, { isDir, isLink }) => {
+    let st = null;
+    try { st = fs.statSync(p); } catch {} // a link to nothing: its name is all there is
+    return [...new Set([...((isDir ? under.get(p) : paths.get(isLink ? realOr(p) : p)) ?? []), ...((st && files.get(`${st.dev}:${st.ino}`)) ?? [])])];
+  };
 }
 
 const ignoredBy = (patterns) => {

@@ -1186,7 +1186,9 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
             }
           }
           try {
-            const refused = applyTestsEdited(result, testsEditedRefusals(events, { store: storeOf(home), projectDir }));
+            // A test seat's folder has been moved to the run's record by now, and a fresh one is at home.
+            const data = [result.artifacts.data_folder, home].find((d) => d && fs.existsSync(storeOf(d)));
+            const refused = applyTestsEdited(result, testsEditedRefusals(events, { store: storeOf(data), projectDir }));
             if (refused) fail('false_refusal', 'Tamma refused correct work as "tests edited" though no test file had changed', refused);
           } catch (e) {
             fail('kit_check', 'the "tests edited" refusals could not be checked', e.stack || e);

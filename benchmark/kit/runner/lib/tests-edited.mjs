@@ -4,7 +4,7 @@
 // later attempt whose tests differ (rerunReason red_tests_edited). In the 0.1.70 run of 23 Dec it
 // compared a list of 8 files with one of 9 (data/rooms.json, unchanged since the start): correct work
 // was refused until the run went to debugging, about 40 minutes. The app's own store has both lists,
-// so the kit compares them file by file. A file on only one list is compared with the start commit.
+// so the kit compares them file by file. A file only on the later list is compared with the start commit.
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { scrubBenchSecrets } from './util.mjs';
@@ -19,7 +19,7 @@ const blobAt = (projectDir, base) => (file) => {
 
 /**
  * One coding run's lists. Returns { verdict, changed, only_in_one_list }: 'false' (nothing changed),
- * 'real' (a test file changed) or 'unknown' (the app kept no list of the refused tests).
+ * 'real' (a test file changed) or 'unknown' (the app kept no list of the refused tests, or a file is missing from it).
  * startBlob(file) is the file's blob in the start commit, null when it was not there.
  */
 export function judgeRefusal(snapshots, startBlob) {
@@ -27,15 +27,17 @@ export function judgeRefusal(snapshots, startBlob) {
   if (!first || !later.length) return { verdict: 'unknown', changed: [], only_in_one_list: [] };
   const changed = new Set();
   const oneList = new Set();
+  let unclear = false;
   for (const now of later) {
     for (const file of new Set([...first.keys(), ...now.keys()])) {
       if (!first.has(file) || !now.has(file)) oneList.add(file);
+      // Gone from the later list: deleted, or only not listed. The app does not say which.
+      if (!now.has(file)) { unclear = true; continue; }
       const was = first.has(file) ? first.get(file) : startBlob(file);
-      const is = now.has(file) ? now.get(file) : startBlob(file);
-      if ((was ?? null) !== (is ?? null)) changed.add(file);
+      if ((was ?? null) !== (now.get(file) ?? null)) changed.add(file);
     }
   }
-  return { verdict: changed.size ? 'real' : 'false', changed: [...changed].sort(), only_in_one_list: [...oneList].sort() };
+  return { verdict: changed.size ? 'real' : unclear ? 'unknown' : 'false', changed: [...changed].sort(), only_in_one_list: [...oneList].sort() };
 }
 
 /** Every coding run with such refusals: [{ run_id, refused_at, verdict, changed, only_in_one_list }]. */
@@ -65,6 +67,9 @@ export function testsEditedRefusals(events, { store, projectDir }) {
  * that cannot be judged is only recorded. Safe to run again. Returns the failing check's detail, or null.
  */
 export function applyTestsEdited(result, refusals) {
+  // What an earlier check could still judge stays judged after the app's store is gone.
+  const known = new Map((result.tests_edited_refusals ?? []).filter((r) => r.verdict !== 'unknown').map((r) => [r.run_id, r]));
+  refusals = refusals.map((r) => (r.verdict === 'unknown' ? known.get(r.run_id) ?? r : r));
   result.tests_edited_refusals = refusals;
   const wrong = refusals.filter((r) => r.verdict === 'false');
   const kit = result.kit_checks;

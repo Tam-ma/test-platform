@@ -44,6 +44,20 @@ test("another session's turn in between: the session's own last total is taken o
   assert.deepEqual(ai.turns.map((t) => t.app_recorded_cost_usd), [undefined, undefined, 4.045698, undefined, undefined]);
 });
 
+test('a failed turn in a session counts for the next one; Codex costs are never split', () => {
+  const s = (o) => turn('wf-1', { role: 'developer', session: 'dev', ...o });
+  const ai = metrics([
+    ...s({ usage: use(3, 0, 0, 30), cost: 3, total: 3 }),
+    ...s({ usage: undefined, ok: false, resumed: true }),
+    ...s({ usage: use(4, 0, 0, 40), cost: 4, total: 4, ok: false, resumed: true }),
+    ...s({ usage: use(5, 0, 0, 50), cost: 5, total: 5, resumed: true }),
+  ]);
+  assert.equal(ai.totals.cost_usd_known_part ?? ai.totals.cost_usd_est, 5);
+  assert.equal(ai.totals.output_tokens, 50);
+  const codex = metrics([1, 1.5].flatMap((cost, i) => turn('wf-1', { provider: 'codex', session: 'c', usage: use(1, 0, 0, 1), cost, total: cost, resumed: i > 0 })));
+  assert.equal(codex.totals.cost_usd_est, 2.5);
+});
+
 test('Codex reports each turn: nothing is taken off; no recorded cost means the list-price estimate', () => {
   const ai = metrics([...turn('orc-default', { usage: use(100, 10, 0, 5), cost: 1, provider: 'codex' }), ...turn('orc-default', { usage: use(200, 20, 0, 9), cost: 1, provider: 'codex', resumed: true })]);
   assert.equal(ai.totals.input_tokens, 300);

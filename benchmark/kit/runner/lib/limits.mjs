@@ -95,6 +95,8 @@ export const correctButTooSlow = (r) => workPasses(r) && isTooSlow(r);
 export const TESTS_EDITED = 'tests_edited_refusal';
 /** The kit's checks of the work itself pass. A false refusal on the way fails the run, but does not make its "done" false. */
 export const workPasses = (r) => {
-  const failed = (r?.kit_checks?.checks ?? []).filter((c) => !c.ok);
-  return Boolean(r?.kit_checks?.pass) || (failed.length > 0 && failed.every((c) => c.id === TESTS_EDITED));
+  const kit = r?.kit_checks;
+  if (kit?.pass) return true;
+  const work = (kit?.checks ?? []).filter((c) => c.id !== TESTS_EDITED);
+  return !kit?.error && work.length > 0 && work.length < kit.checks.length && work.every((c) => c.ok);
 };
