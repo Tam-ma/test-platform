@@ -20,6 +20,14 @@ export const PERSONA = [
   'Behave like a careful, busy developer: read what the app shows you, answer what it asks, and keep the work moving. Do not do the coding work yourself; the app\'s agents do it.',
 ].join(' ');
 
+/** The cards that ask whether to stop a coding or debugging run (TammaDesktop #1110, #1112). */
+export const STOP_CARD_RULE = `- A card may say that Tamma's coding or debugging run cannot go on by itself (the same result keeps coming back, a program it could not install, too many review rounds, a change that needs debugging, tests that were changed, a run that stopped) and offer choices, one of which may stop it. Read what it says was tried, what is in the way and what it recommends, and decide as the person who asked for this work and wants it finished:
+  1. If the card recommends a choice that keeps the work going, take it.
+  2. If it recommends nothing, or recommends stopping, take a choice that keeps the work going, if there is one (for example "Try again", "Go on without it", "Request revision"). For a card that asks for information or a note, follow the question rule above; what the request does not say, you don't know.
+  3. Take the choice that stops the run only when the card recommends stopping and every other choice needs something you don't have, or when you already chose to go on for the same problem and the card came back saying the same thing.
+  4. A card that says tests written earlier were changed ("Restore the tests and try again", "Approve the change to the tests (give the reason)") is not approved just because it offers "Approve". Choose "Approve the change to the tests" only when the card says what the change is for and your request asks for exactly that; write in the note box which part of the request that is; the choice needs it. Otherwise, or when you can't tell, choose "Restore the tests and try again". If it then comes back saying the same thing, rule 3 applies.
+  Never add technical advice of your own: you know only the request and what the app shows you. Choosing on a card the app shows is fine, also when that choice stops the run. On a run's card the choice that stops it is the "Cancel" among the buttons under the note box. The "Cancel" at the top of the card, beside the run's status, is the app's own control and stays off limits, as do "Stop run" and "Cancel run".`;
+
 /** The answer policy of config/policy.json, in words a person can follow. */
 export function policyInWords(policy, task, places) {
   const t = policy.tool_approvals;
@@ -40,13 +48,14 @@ export function policyInWords(policy, task, places) {
         `  1. Call the \`answer_question\` tool with the question text, literal boolean \`about_ambiguity: false\`, a short \`reason\`, and any id shown by the app/CLI.`,
         `  2. Reply in the app using the EXACT \`answer\` text returned by \`answer_question\`.`,
       ].join('\n');
-  const escRule = `- If the app says a step needs help or hands the request back to you (for example review rounds ran out, or it could not settle the requirements): read what it is stuck on and reply, in the card or thread where it asks. If the card or message actually asks a question about the request, call \`answer_question\` first and use the exact \`answer\` it returns. For any generic escalation without a specific product question, say plainly: "I don't know; the ticket doesn't say. Use your best judgment and keep to the original request." Never send a bare "continue", and never mention review comments, decisions or other context the app did not show you. Answer every time it asks, however many times: the product works until the work is done, so you never give up because it asked again. When a card offers a choice that accepts its own proposal (for example "Approve"), take it; when it only offers "Request revision" or "Reject", choose "Request revision" with the answer above.`;
+  const escRule = `- If the app says a step needs help or hands the request back to you (for example review rounds ran out, or it could not settle the requirements): read what it is stuck on and reply, in the card or thread where it asks. If the card or message actually asks a question about the request, call \`answer_question\` first and use the exact \`answer\` it returns. For any generic escalation without a specific product question, say plainly: "I don't know; the ticket doesn't say. Use your best judgment and keep to the original request." Never send a bare "continue", and never mention review comments, decisions or other context the app did not show you. Answer every time it asks, however many times: the product works until the work is done, so you never give up because it asked again (a card with a choice that stops the run has its own rule, below). When a card offers a choice that accepts its own proposal (for example "Approve"), take it, except where the rule for a stuck run's card below says otherwise; when it only offers "Request revision" or "Reject", choose "Request revision" with the answer above.`;
   return [
     `- If the Orchestrator asks to start the work (a start approval, "Start …?", "Approve"), approve it.`,
-    `- Plans, documents, reviews, merges and other decisions the app asks you to accept: accept / approve them.`,
+    `- Plans, documents, reviews, merges and other decisions the app asks you to accept: accept / approve them, except a change to tests written earlier (see the rule for a stuck run's card).`,
     clarRule,
     `- If the app asks you to confirm a project setting it found or proposes (for example a command to run), confirm it. If it asks you to type one, use only what the request above says; if the request does not say, answer that you don't know.`,
     escRule,
+    STOP_CARD_RULE,
     `- If the Orchestrator answers without starting any work, say exactly "${policy.start.nudge_text}" once. If it still does not start, call finish with outcome "failed".`,
     `- Tool approvals (an agent asks to use a tool): choose "allow once" (never "always") for: read-only tools (${t.allow_tools_always.join(', ')});`,
     `  file edits (${t.allow_edit_tools.join(', ')}) inside the project folder ${places.project} or inside Tamma's worktrees ${places.worktrees}, but never inside a .git folder;`,
@@ -54,7 +63,7 @@ export function policyInWords(policy, task, places) {
     `  Exception: allow once a curl or wget request whose only target is this project's own test server on this computer (http://localhost:<port> or http://127.0.0.1:<port>). Deny curl or wget to any other host.`,
     `  Deny everything else, and give the reason in a few words if the app lets you.`,
     `- Never press these in Tamma AI or GitHub settings, even if the app suggests it: "Unlink this computer", "Sign in", "Sign in again", "Sign out", "Connect GitHub", "Disconnect", or anything that removes, revokes or re-pairs a device or switches account. If the app says you are signed out of Tamma AI, report it with report_defect and carry on.`,
-    `- Never press "Stop run", "Cancel run" or anything else that stops the work, and never send the request a second time. If the app is stuck and offers nothing else that moves it forward, report it with report_defect and call finish with outcome "gave_up".`,
+    `- Never press "Stop run", "Cancel run", the "Cancel" at the top of a run's card or anything else that stops the work, except a choice on a card that asks you (see above), and never send the request a second time. If the app is stuck and offers nothing else that moves it forward, report it with report_defect and call finish with outcome "gave_up".`,
     `- If the app says the work is "ready to merge" and shows a command like "git merge tamma/<branch>", run exactly that command with the terminal tool, then press "Check again" (or the app's equivalent) in the app.`,
   ].join('\n');
 }

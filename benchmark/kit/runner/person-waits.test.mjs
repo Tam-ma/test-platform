@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { mergeSpans, personWaitSummary, runWaits, timeBreakdown, turnTranscripts } from './lib/ui/person-waits.mjs';
+import { mergeSpans, personWaitSummary, runCards, runWaits, timeBreakdown, turnTranscripts } from './lib/ui/person-waits.mjs';
+import { policyInWords, STOP_CARD_RULE } from './lib/ui/person.mjs';
+import { KIT_DIR, readJson } from './lib/util.mjs';
 import { neededPersonFromEvents, stalledRun } from './lib/ui/ui-results.mjs';
 
 const T0 = Date.parse('2026-12-20T00:38:03Z');
@@ -206,4 +208,64 @@ test("a run's question repeated in the chat and answered on the run's card ends 
   assert.equal(q.waited_s, 42);
   assert.equal(q.answer, "answered on the run's own card");
   assert.equal(out.list.filter((e) => e.kind === 'nudge').length, 1);
+});
+
+test('run cards: counted per reason with the time Tamma waited; what the Orchestrator held or answered itself is not', () => {
+  const dev = (s, step, p) => ev(s, `DEVRUN.RUN.${step}`, { runId: 'dev-1', kind: 'coding', stage: 'implement', ...p });
+  const log = [
+    dev(0, 'WAITING', { waitId: 'a', reasonCode: 'repeating', heldFor: 'orchestrator' }),
+    dev(30, 'WAITING', { waitId: 'a', reasonCode: 'repeating', askedBy: 'orchestrator' }),
+    dev(40, 'WAITING', { waitId: 'a', reasonCode: 'repeating' }), // said again after a failed call
+    dev(50, 'WAITING', { runId: 'dev-2', waitId: 'b', reasonCode: 'missing_tool' }),
+    dev(90, 'ANSWERED', { waitId: 'a', answeredBy: 'person', choice: 'more_info' }),
+    dev(110, 'ANSWERED', { runId: 'dev-2', waitId: 'b', answeredBy: 'person', choice: 'abort' }),
+    dev(200, 'WAITING', { waitId: 'c', reasonCode: 'needs_debug', heldFor: 'orchestrator' }),
+    dev(210, 'ANSWERED', { waitId: 'c', answeredBy: 'orchestrator', choice: 'proceed' }),
+    dev(300, 'WAITING', { waitId: 'd' }),
+    dev(320, 'CANCELLED', {}),
+  ];
+  const c = runCards(log, { projectId: 'default', escalations: [{ kind: 'escalation', at: at(400), wait_started_at: at(400), wait_ended_at: at(410), answered_by: 'person', answer: 'request_revision' }] });
+  assert.equal(c.shown, 4);
+  assert.equal(c.waited_s, 80 + 20 + 10, 'side by side waits count once');
+  assert.deepEqual(c.by_reason, {
+    repeating: { shown: 1, answered: 1, waited_s: 60, choices: { more_info: 1 } },
+    missing_tool: { shown: 1, answered: 1, waited_s: 60, choices: { abort: 1 } },
+    question: { shown: 1, answered: 0, waited_s: 20, choices: {} },
+    stopped_run: { shown: 1, answered: 1, waited_s: 10, choices: { request_revision: 1 } },
+  });
+});
+
+test('the person gets the card rules: edited tests are approved only when the request asks for the change', () => {
+  assert.match(STOP_CARD_RULE, /"Approve the change to the tests" only when .* your request asks for exactly that/);
+  assert.match(STOP_CARD_RULE, /Otherwise, or when you can't tell, choose "Restore the tests and try again"/);
+  const words = policyInWords(readJson(path.join(KIT_DIR, 'config', 'policy.json')), { id: 't', hidden: {} }, { project: '/p', worktrees: '/w' });
+  assert.ok(words.includes(STOP_CARD_RULE));
+});
+
+test('a hand-off to debugging is no card; a halted run ends its card', () => {
+  const e = (s, type, p) => ev(s, `DEVRUN.${type}`, { runId: 'cod-1', kind: 'coding', stage: 'tdd', waitId: 'w1', ...p });
+  // 0.1.70, 23 Dec 15:58:01 to 16:20:55: 23 minutes of debugging, nothing asked.
+  const wait = e(0, 'RUN.WAITING', { reasonCode: 'needs_debug' });
+  assert.equal(runCards([wait, e(0, 'HANDOFF.STARTED', {}), e(1374, 'RUN.ANSWERED', { answeredBy: 'debug_handoff' })]).shown, 0);
+  assert.equal(runCards([wait, e(1374, 'RUN.ANSWERED', { answeredBy: 'debug_handoff' })]).shown, 0);
+  assert.equal(runCards([wait, e(0, 'HANDOFF.STARTED', {}), e(60, 'RUN.STEPPED', {})]).shown, 0, 'still debugging when the log ends');
+  assert.deepEqual(runCards([e(0, 'RUN.WAITING', { reasonCode: 'repeating' }), e(20, 'RUN.HALTED', {}), e(90, 'RUN.STEPPED', {})]).by_reason.repeating, { shown: 1, answered: 0, waited_s: 20, choices: {} });
+});
+
+test("a stopped run's card counts when nobody answered it, and is the person's only when the person answered", () => {
+  const gate = (s, step, id, p) => ev(s, `TASK.GATE.${step}`, { task_id: id, workflow_id: 'wf-1', kind: 'escalation', title: 'Stopped', ...p });
+  const out = neededPersonFromEvents([
+    ev(0, 'ORC.MESSAGE.SUBMITTED', { author: 'user', projectId: 'default', text: 'go', messageId: 'm1' }),
+    gate(10, 'OPENED', 't1'), gate(15, 'RESOLVED', 't1', { status: 'request_revision' }),
+    gate(20, 'OPENED', 't2'), gate(30, 'RESOLVED', 't2', { status: 'request_revision', answered_by: 'orchestrator' }),
+    gate(40, 'OPENED', 't3'), ev(100, 'WORKFLOW.RUN.WAITING', { workflow_id: 'wf-1' }),
+  ], { workflowId: 'wf-1', projectId: 'default', task: { id: 't' }, runId: 'r', judgments: [] });
+  assert.deepEqual(out.run_cards.by_reason, { stopped_run: { shown: 3, answered: 1, waited_s: 75, choices: { request_revision: 1 } } });
+  assert.deepEqual(out.list.map((e) => [e.answered_by, e.waited_s]), [[undefined, 5], ['orchestrator', undefined]]);
+});
+
+test("a card for edited tests is counted under the app's own reason", () => {
+  const e = (s, step, p) => ev(s, `DEVRUN.RUN.${step}`, { runId: 'cod-1', kind: 'coding', stage: 'tdd', waitId: 'wait-green-1', ...p });
+  const c = runCards([e(0, 'WAITING', { reasonCode: 'red_tests_edited' }), e(25, 'ANSWERED', { answeredBy: 'person', choice: 'restore_red_tests' })]);
+  assert.deepEqual(c.by_reason, { red_tests_edited: { shown: 1, answered: 1, waited_s: 25, choices: { restore_red_tests: 1 } } });
 });
