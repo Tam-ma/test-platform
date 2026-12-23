@@ -11,6 +11,7 @@
  */
 import Database from 'better-sqlite3'
 import { spawn } from 'node:child_process'
+import { createHash, createHmac } from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
@@ -29,44 +30,62 @@ export interface StateInfo {
   unknown: string[]
 }
 
+/**
+ * The file name wrangler gives a local D1 database: miniflare derives it from the database id. Any
+ * other file in the folder is ignored by wrangler, which then starts on a new, empty database.
+ */
+export function d1FileName(databaseId: string): string {
+  const key = createHash('sha256').update('miniflare-D1DatabaseObject').digest()
+  const name = createHmac('sha256', key).update(databaseId).digest().subarray(0, 16)
+  const check = createHmac('sha256', key).update(name).digest().subarray(0, 16)
+  return `${Buffer.concat([name, check]).toString('hex')}.sqlite`
+}
+
+export function configuredDatabaseId(config = fs.readFileSync(path.join(API_DIR, 'wrangler.jsonc'), 'utf8')): string {
+  const ids = [...config.matchAll(/"database_id"\s*:\s*"([^"]+)"/g)].map((m) => m[1])
+  if (ids.length !== 1) throw new Error(`expected one database_id in wrangler.jsonc, found ${ids.length}`)
+  return ids[0]
+}
+
 /** Reads a copy of the database, so the original is never opened or changed. Throws if unusable. */
-export function inspectState(stateDir: string, migrationsDir = path.join(API_DIR, 'drizzle/migrations')): StateInfo {
-  const dir = path.join(stateDir, 'v3/d1/miniflare-D1DatabaseObject')
-  const files = fs.existsSync(dir)
-    ? fs.readdirSync(dir).filter((f) => f.endsWith('.sqlite') && f !== 'metadata.sqlite')
-    : []
+export function inspectState(
+  stateDir: string,
+  migrationsDir = path.join(API_DIR, 'drizzle/migrations'),
+  databaseId = configuredDatabaseId(),
+): StateInfo {
+  const file = path.join(stateDir, 'v3/d1/miniflare-D1DatabaseObject', d1FileName(databaseId))
+  if (!fs.existsSync(file)) throw new Error(`no benchmark database in ${stateDir} (expected ${file})`)
   const known = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort()
-  const found: StateInfo[] = []
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'platform-api-'))
   try {
-    for (const f of files) {
-      const copy = path.join(tmp, f)
-      fs.copyFileSync(path.join(dir, f), copy)
-      // Committed rows can still be in the write-ahead log after a server was killed.
-      if (fs.existsSync(path.join(dir, `${f}-wal`))) fs.copyFileSync(path.join(dir, `${f}-wal`), `${copy}-wal`)
-      const db = new Database(copy)
-      try {
-        const has = (t: string) => db.prepare("select 1 from sqlite_master where type='table' and name=?").get(t) !== undefined
-        if (!has('benchmark_runs') || !has('benchmark_results') || !has('d1_migrations')) continue
-        const count = (t: string) => (db.prepare(`select count(*) as n from ${t}`).get() as { n: number }).n
-        const applied = (db.prepare('select name from d1_migrations').all() as { name: string }[]).map((x) => x.name)
-        found.push({
-          file: path.join(dir, f),
-          runs: count('benchmark_runs'),
-          results: count('benchmark_results'),
-          pending: known.filter((m) => !applied.includes(m)),
-          unknown: applied.filter((m) => !known.includes(m)),
-        })
-      } finally {
-        db.close()
+    const copy = path.join(tmp, 'copy.sqlite')
+    // Committed rows can still be in the write-ahead log after a server was killed.
+    for (const suffix of ['', '-wal']) {
+      if (!fs.existsSync(file + suffix)) continue
+      fs.copyFileSync(file + suffix, copy + suffix)
+      fs.chmodSync(copy + suffix, 0o600) // a read-only original would give a copy SQLite can't open
+    }
+    const db = new Database(copy)
+    try {
+      const has = (t: string) => db.prepare("select 1 from sqlite_master where type='table' and name=?").get(t) !== undefined
+      if (!has('benchmark_runs') || !has('benchmark_results') || !has('d1_migrations')) {
+        throw new Error(`no benchmark database in ${stateDir}: ${file} has no benchmark tables`)
       }
+      const count = (t: string) => (db.prepare(`select count(*) as n from ${t}`).get() as { n: number }).n
+      const applied = (db.prepare('select name from d1_migrations').all() as { name: string }[]).map((x) => x.name)
+      return {
+        file,
+        runs: count('benchmark_runs'),
+        results: count('benchmark_results'),
+        pending: known.filter((m) => !applied.includes(m)),
+        unknown: applied.filter((m) => !known.includes(m)),
+      }
+    } finally {
+      db.close()
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
-  if (!found.length) throw new Error(`no benchmark database in ${stateDir}`)
-  if (found.length > 1) throw new Error(`more than one benchmark database in ${dir}`)
-  return found[0]
 }
 
 /** True when something already listens on the port (IPv4 or IPv6). */
@@ -113,9 +132,11 @@ async function main() {
     ['dev', '--port', String(port), '--persist-to', stateDir],
     { cwd: API_DIR, stdio: 'inherit' },
   )
-  // Ctrl-C already reaches wrangler through the terminal; a plain kill has to be passed on.
-  process.on('SIGINT', () => {})
+  // Never leave wrangler running on its own. Ctrl-C in a terminal reaches it directly, so give it a
+  // moment to stop by itself; an interrupt sent only to this process has to be passed on.
+  process.on('SIGINT', () => setTimeout(() => child.kill('SIGTERM'), 1000))
   process.on('SIGTERM', () => child.kill('SIGTERM'))
+  process.on('SIGHUP', () => child.kill('SIGTERM'))
   child.once('error', (e) => {
     console.error(`ERROR: could not start wrangler: ${e.message}`)
     process.exitCode = 1

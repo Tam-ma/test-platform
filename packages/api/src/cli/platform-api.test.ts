@@ -5,8 +5,9 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { inspectState, portInUse } from './platform-api'
+import { configuredDatabaseId, d1FileName, inspectState, portInUse } from './platform-api'
 
+const DB = d1FileName('test-db')
 let root: string
 let dbDir: string
 let migrations: string
@@ -29,13 +30,13 @@ function makeDb(name: string, applied: string[]) {
   for (const m of applied) db.prepare('insert into d1_migrations values (?)').run(m)
   return { file, db }
 }
-const inspect = () => inspectState(path.join(root, 'state'), migrations)
+const inspect = () => inspectState(path.join(root, 'state'), migrations, 'test-db')
 const snapshot = () => fs.readdirSync(dbDir).sort().map((f) =>
   [f, createHash('sha256').update(fs.readFileSync(path.join(dbDir, f))).digest('hex')])
 
 describe('inspectState', () => {
   it('reports the rows of an up-to-date database and leaves the folder unchanged', () => {
-    makeDb('abc.sqlite', ['0000_a.sql', '0001_b.sql']).db.close()
+    makeDb(DB, ['0000_a.sql', '0001_b.sql']).db.close()
     fs.writeFileSync(path.join(dbDir, 'metadata.sqlite'), '')
     const before = snapshot()
     expect(inspect()).toMatchObject({ runs: 1, results: 0, pending: [], unknown: [] })
@@ -43,7 +44,7 @@ describe('inspectState', () => {
   })
 
   it('counts rows that are still in the write-ahead log', () => {
-    const { db } = makeDb('abc.sqlite', ['0000_a.sql', '0001_b.sql'])
+    const { db } = makeDb(DB, ['0000_a.sql', '0001_b.sql'])
     db.pragma('journal_mode = WAL')
     db.exec("insert into benchmark_runs values ('r2')")
     expect(inspect().runs).toBe(2)
@@ -51,7 +52,7 @@ describe('inspectState', () => {
   })
 
   it('names missing migrations, and migrations newer than the checkout', () => {
-    makeDb('abc.sqlite', ['0000_a.sql', '0002_c.sql']).db.close()
+    makeDb(DB, ['0000_a.sql', '0002_c.sql']).db.close()
     expect(inspect()).toMatchObject({ pending: ['0001_b.sql'], unknown: ['0002_c.sql'] })
   })
 
@@ -62,10 +63,36 @@ describe('inspectState', () => {
     expect(fs.existsSync(path.join(root, 'state'))).toBe(false)
   })
 
-  it('refuses to guess between two databases', () => {
-    makeDb('abc.sqlite', []).db.close()
-    makeDb('def.sqlite', []).db.close()
-    expect(inspect).toThrow('more than one')
+  it('refuses a benchmark database under a name wrangler would not open', () => {
+    makeDb('abc.sqlite', ['0000_a.sql', '0001_b.sql']).db.close()
+    expect(inspect).toThrow('no benchmark database')
+  })
+
+  it('refuses a database without the benchmark tables', () => {
+    new Database(path.join(dbDir, DB)).exec('create table other (id text)').close()
+    expect(inspect).toThrow('has no benchmark tables')
+  })
+
+  it('reads a read-only database', () => {
+    const { file, db } = makeDb(DB, ['0000_a.sql', '0001_b.sql'])
+    db.pragma('journal_mode = WAL')
+    db.close()
+    fs.chmodSync(file, 0o400)
+    expect(inspect().runs).toBe(1)
+  })
+})
+
+describe('database file name', () => {
+  it('matches the file wrangler creates for this id', () => {
+    // Taken from a real `wrangler d1 migrations apply --local` run.
+    expect(d1FileName('0e2df7cf-4c4c-4662-98f2-f460d202e1b9')).toBe(
+      'a85e9a0b93787ec8ff0c7e2baa0d176421a4976fa22827e853d54ab0053307fa.sqlite')
+  })
+
+  it('reads the one id from wrangler.jsonc, and refuses to guess', () => {
+    expect(configuredDatabaseId()).toMatch(/^[0-9a-f-]{36}$/)
+    expect(() => configuredDatabaseId('{}')).toThrow('found 0')
+    expect(() => configuredDatabaseId('{"database_id":"a"},{"database_id":"b"}')).toThrow('found 2')
   })
 })
 

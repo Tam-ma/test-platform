@@ -7,5 +7,6 @@ KIT=${0:A:h:h}/kit
 [ -f "$KIT/local.env" ] && source "$KIT/local.env"
 export BENCH_STATE_DIR=${BENCH_STATE_DIR:?set BENCH_STATE_DIR in $KIT/local.env}
 API=${0:A:h:h:h}/packages/api
-[ -x "$API/node_modules/.bin/tsx" ] || { echo "ERROR: run npm ci in $API first" >&2; exit 1; }
-exec "$API/node_modules/.bin/tsx" "$API/src/cli/platform-api.ts" "$@"
+[ -f "$API/node_modules/tsx/dist/loader.mjs" ] || { echo "ERROR: run npm ci in $API first" >&2; exit 1; }
+# One process, not the tsx wrapper: a signal to this script must reach the code that stops wrangler.
+exec node --import "$API/node_modules/tsx/dist/loader.mjs" "$API/src/cli/platform-api.ts" "$@"
