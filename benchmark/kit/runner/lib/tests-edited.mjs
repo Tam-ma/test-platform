@@ -36,9 +36,13 @@ function compareLists(record, refused, startBlob) {
  * One coding run's lists, from the app's facts: red_snapshots (the first entry is the record of the
  * failing tests, each later one a refused edit; the app may keep only the latest), red_tests_sha256
  * (the record in force) and approved_red_changes (an approved edit becomes the record for what follows).
+ * The app does not say when an edit was approved, so with approvals a list is judged against every
+ * record it may have been refused against, and only what holds for all of them counts.
  * Returns { verdict, changed, only_in_one_list }: 'false' (at least one refusal with nothing changed),
- * 'real' (a test file changed) or 'unknown' (the app kept no list of the refused tests, a file is
- * missing from it, or the record in force is not among them: the first entry is then an older one).
+ * 'real' (a test file changed every time) or 'unknown' (the app kept no list of the refused tests, a
+ * file is missing from it, or the record in force or an approved list is not among them).
+ * Whole files are compared, so a changed source file with tests inside it counts as a changed test,
+ * even if its tests did not change: such a false refusal is missed, never invented.
  * startBlob(file) is the file's blob in the start commit, null when it was not there.
  */
 export function judgeRefusal(facts, startBlob) {
@@ -46,14 +50,14 @@ export function judgeRefusal(facts, startBlob) {
   const [first, ...later] = facts?.red_snapshots ?? [];
   if (!first || !later.length) return unknown;
   const approved = new Set((facts.approved_red_changes ?? []).map((a) => a.sha256));
-  let record = first;
-  const found = [];
-  for (const s of later) {
-    found.push(compareLists(new Map(record.files), new Map(s.files), startBlob));
-    if (approved.has(s.sha256)) record = s;
-  }
-  if (facts.red_tests_sha256 !== record.sha256) return unknown;
-  const verdict = ['false', 'real', 'unknown'].find((v) => found.some((x) => x.verdict === v));
+  const records = [first, ...later.filter((s) => approved.has(s.sha256))];
+  if (!records.some((s) => s.sha256 === facts.red_tests_sha256)) return unknown;
+  if ([...approved].some((sha) => !records.some((s) => s.sha256 === sha))) return unknown;
+  const found = later.map((s) => {
+    const all = records.filter((r) => r !== s).map((r) => compareLists(new Map(r.files), new Map(s.files), startBlob));
+    return all.every((x) => x.verdict === all[0].verdict) ? all[0] : { ...all[0], verdict: 'unknown' };
+  });
+  const verdict = ['false', 'unknown', 'real'].find((v) => found.some((x) => x.verdict === v));
   const of = (key) => [...new Set(found.filter((x) => x.verdict === verdict).flatMap((x) => x[key]))].sort();
   return { verdict, changed: of('changed'), only_in_one_list: of('one_list') };
 }
@@ -76,7 +80,7 @@ export function testsEditedRefusals(events, { store, projectDir }) {
     const f = facts.get(runId);
     let j;
     try { j = judgeRefusal(f, blobAt(projectDir, f?.base_oid)); } catch (e) { j = { verdict: 'unknown', changed: [], only_in_one_list: [], error: String(e.message ?? e) }; }
-    return { run_id: runId, refused_at: at, ...j, ...(error ? { error } : {}) };
+    return { run_id: runId, refused_at: at, ...j, ...(f ? {} : { facts_gone: true }), ...(error ? { error } : {}) };
   });
 }
 
@@ -85,9 +89,9 @@ export function testsEditedRefusals(events, { store, projectDir }) {
  * that cannot be judged is only recorded. Safe to run again. Returns the failing check's detail, or null.
  */
 export function applyTestsEdited(result, refusals) {
-  // What an earlier check could still judge stays judged after the app's store is gone.
+  // What an earlier check judged stays only when the app's facts are gone; else the new verdict counts.
   const known = new Map((result.tests_edited_refusals ?? []).filter((r) => r.verdict !== 'unknown').map((r) => [r.run_id, r]));
-  refusals = refusals.map((r) => (r.verdict === 'unknown' ? known.get(r.run_id) ?? r : r));
+  refusals = refusals.map((r) => (r.facts_gone ? known.get(r.run_id) ?? r : r));
   result.tests_edited_refusals = refusals;
   const wrong = refusals.filter((r) => r.verdict === 'false');
   const kit = result.kit_checks;

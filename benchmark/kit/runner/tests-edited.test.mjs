@@ -28,13 +28,14 @@ test('a refusal is false when only the lists differ, real when a test did, unkno
   assert.equal(judgeRefusal(undefined, start).verdict, 'unknown');
 });
 
-test('each refused list is compared with the record in force then', () => {
+test('a refusal is false only when that holds for every record it may have been refused against', () => {
   assert.equal(verdict([TESTS, [EDITED, TESTS[1]], [ROOMS, ...TESTS]]), 'false', 'a real refusal does not hide a false one');
   // As 0.1.69 on 23 Dec: the edit was approved, and is the record now.
   const approved = { red_tests_sha256: 's1', approved_red_changes: [{ sha256: 's1' }] };
   assert.equal(verdict([TESTS, [EDITED, TESTS[1]]], approved), 'real');
-  assert.equal(verdict([TESTS, [EDITED, TESTS[1]], [ROOMS, EDITED, TESTS[1]]], approved), 'false', 'refused after the approval with nothing changed since');
-  assert.equal(verdict([TESTS, [EDITED, TESTS[1]], [ROOMS, ...TESTS]], approved), 'real', 'the approved edit was taken back');
+  assert.equal(verdict([TESTS, [EDITED, TESTS[1]], [ROOMS, EDITED, TESTS[1]]], approved), 'unknown', 'after the approval it is false, before it real');
+  assert.equal(verdict([TESTS, [ROOMS, ...TESTS]], { approved_red_changes: [{ sha256: 'pruned' }] }), 'unknown', 'an approved list that is gone may have been the record');
+  assert.equal(verdict([TESTS, [EDITED, TESTS[1]], [ROOMS, ...TESTS]], approved), 'unknown', 'the approved edit was taken back, or was not approved yet');
   // Red could not be recorded again: the first entry is the record of an earlier red.
   assert.equal(verdict([TESTS, [ROOMS, ...TESTS]], { red_tests_sha256: 'newer' }), 'unknown');
 });
@@ -65,8 +66,9 @@ test("the run's events, the app's store and the start commit are read; a false r
     assert.equal(result.kit_checks.checks.length, 2, 'running it again adds nothing');
     assert.deepEqual([result.kit_checks.pass, passed(result), workPasses(result)], [false, false, true]);
     assert.equal(correctButTooSlow({ ...result, too_slow: true }), true);
-    applyTestsEdited(result, found.map((r) => ({ ...r, verdict: 'unknown' })));
+    applyTestsEdited(result, found.map((r) => ({ ...r, verdict: 'unknown', facts_gone: true })));
     assert.equal(result.tests_edited_refusals[0].verdict, 'false', 'an earlier verdict outlives the store');
+    assert.equal(testsEditedRefusals(events, { store: '/none', projectDir: project })[0].facts_gone, true);
     assert.equal(workPasses({ kit_checks: { pass: false, error: 'timed out', checks: [result.kit_checks.checks[1]] } }), false, 'work that was never checked does not pass');
     result.kit_checks.checks[0].ok = false;
     assert.equal(workPasses(result), false);
