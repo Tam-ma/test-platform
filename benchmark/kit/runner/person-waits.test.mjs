@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { mergeSpans, personWaitSummary, runWaits, timeBreakdown, turnTranscripts } from './lib/ui/person-waits.mjs';
+import { mergeSpans, personWaitSummary, runCards, runWaits, timeBreakdown, turnTranscripts } from './lib/ui/person-waits.mjs';
 import { neededPersonFromEvents, stalledRun } from './lib/ui/ui-results.mjs';
 
 const T0 = Date.parse('2026-12-20T00:38:03Z');
@@ -206,4 +206,29 @@ test("a run's question repeated in the chat and answered on the run's card ends 
   assert.equal(q.waited_s, 42);
   assert.equal(q.answer, "answered on the run's own card");
   assert.equal(out.list.filter((e) => e.kind === 'nudge').length, 1);
+});
+
+test('run cards: counted per reason with the time Tamma waited; what the Orchestrator held or answered itself is not', () => {
+  const dev = (s, step, p) => ev(s, `DEVRUN.RUN.${step}`, { runId: 'dev-1', kind: 'coding', stage: 'implement', ...p });
+  const log = [
+    dev(0, 'WAITING', { waitId: 'a', reasonCode: 'repeating', heldFor: 'orchestrator' }),
+    dev(30, 'WAITING', { waitId: 'a', reasonCode: 'repeating', askedBy: 'orchestrator' }),
+    dev(40, 'WAITING', { waitId: 'a', reasonCode: 'repeating' }), // said again after a failed call
+    dev(50, 'WAITING', { runId: 'dev-2', waitId: 'b', reasonCode: 'missing_tool' }),
+    dev(90, 'ANSWERED', { waitId: 'a', answeredBy: 'person', choice: 'more_info' }),
+    dev(110, 'ANSWERED', { runId: 'dev-2', waitId: 'b', answeredBy: 'person', choice: 'abort' }),
+    dev(200, 'WAITING', { waitId: 'c', reasonCode: 'needs_debug', heldFor: 'orchestrator' }),
+    dev(210, 'ANSWERED', { waitId: 'c', answeredBy: 'orchestrator', choice: 'proceed' }),
+    dev(300, 'WAITING', { waitId: 'd' }),
+    dev(320, 'CANCELLED', {}),
+  ];
+  const c = runCards(log, { projectId: 'default', escalations: [{ kind: 'escalation', at: at(400), wait_started_at: at(400), wait_ended_at: at(410), answer: 'request_revision' }] });
+  assert.equal(c.shown, 4);
+  assert.equal(c.waited_s, 80 + 20 + 10, 'side by side waits count once');
+  assert.deepEqual(c.by_reason, {
+    repeating: { shown: 1, answered: 1, waited_s: 60, choices: { more_info: 1 } },
+    missing_tool: { shown: 1, answered: 1, waited_s: 60, choices: { abort: 1 } },
+    question: { shown: 1, answered: 0, waited_s: 20, choices: {} },
+    stopped_run: { shown: 1, answered: 1, waited_s: 10, choices: { request_revision: 1 } },
+  });
 });

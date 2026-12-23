@@ -83,6 +83,7 @@ export function runWaits(events, { projectId = null } = {}) {
         action_key: p.actionKey ?? w.action_key ?? null,
         questions: Number.isFinite(Number(p.questions)) && Number(p.questions) > 0 ? Number(p.questions) : (w.questions ?? null),
         round: p.round ?? w.round ?? null,
+        reason: p.reasonCode ?? w.reason ?? null,
       });
       if (!p.heldFor && !w.person_from) w.person_from = e.recorded_at;
       open.set(key, w);
@@ -96,6 +97,50 @@ export function runWaits(events, { projectId = null } = {}) {
     }
   }
   return out;
+}
+
+/**
+ * The cards on which a coding or debugging run asks the person how to go on or whether to stop
+ * (repeating, missing_tool, needs_debug, round_cap_reached, a flow's own question, ...), and the
+ * cards of runs that stopped (`escalations`: entries of the person list). One the Orchestrator still
+ * holds was never shown and is not counted. A card nobody answered waits until its run ended, or the
+ * log did. `waited_s` counts each moment once; compare it with time_breakdown.wall_clock.
+ */
+export function runCards(events, { projectId = null, escalations = [] } = {}) {
+  const open = new Map();
+  const list = [];
+  const close = (key, at, how) => {
+    const c = open.get(key);
+    open.delete(key);
+    if (c) list.push({ ...c, ...how, wait_ended_at: at });
+  };
+  for (const e of events) {
+    const m = /^DEVRUN\.RUN\.(WAITING|ANSWERED|COMPLETED|FAILED|CANCELLED|ESCALATED)$/.exec(e.type || '');
+    const p = e.payload || {};
+    if (!m || (projectId && p.projectId && p.projectId !== projectId)) continue;
+    const key = `${p.runId ?? ''}:${p.waitId ?? ''}`;
+    if (m[1] === 'WAITING') {
+      if (p.heldFor || p.automated === true || open.has(key)) continue;
+      open.set(key, { reason: p.reasonCode ?? 'question', run_kind: p.kind ?? null, stage: p.stage ?? null, run_id: p.runId ?? null, wait_id: p.waitId ?? null, wait_started_at: e.recorded_at });
+    } else if (m[1] === 'ANSWERED') close(key, e.recorded_at, { answered_by: p.answeredBy ?? null, choice: p.choice ?? null });
+    else for (const k of [...open.keys()]) if (k.startsWith(`${p.runId ?? ''}:`)) close(k, e.recorded_at, { answered_by: null, choice: null });
+  }
+  for (const k of [...open.keys()]) close(k, events.at(-1)?.recorded_at ?? null, { answered_by: null, choice: null });
+  for (const x of escalations) list.push({ reason: 'stopped_run', run_kind: null, stage: x.stage ?? null, title: x.title ?? null, wait_started_at: x.wait_started_at ?? x.at, wait_ended_at: x.wait_ended_at ?? null, answered_by: x.wait_ended_at ? 'person' : null, choice: x.answer ?? null });
+  list.sort((a, b) => toMs(a.wait_started_at) - toMs(b.wait_started_at));
+  const by_reason = {};
+  for (const c of list) {
+    const span = waitSpan(c);
+    c.waited_s = span ? secs(span[1] - span[0]) : null;
+    const r = (by_reason[c.reason] ??= { shown: 0, answered: 0, waited_s: 0, choices: {} });
+    r.shown += 1;
+    if (c.answered_by === 'person') {
+      r.answered += 1;
+      r.choices[c.choice ?? 'unknown'] = (r.choices[c.choice ?? 'unknown'] ?? 0) + 1;
+    }
+    r.waited_s = secs((r.waited_s + (c.waited_s ?? 0)) * 1000);
+  }
+  return { shown: list.length, waited_s: secs(spanLength(mergeSpans(list.map(waitSpan).filter(Boolean)))), by_reason, list };
 }
 
 /** Merge intervals [[from, to], ...] (ms) into sorted, non-overlapping ones. */

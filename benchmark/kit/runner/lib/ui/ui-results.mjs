@@ -13,7 +13,7 @@ import {
   taskHasAmbiguity,
 } from '../ambiguity.mjs';
 import { mask } from '../util.mjs';
-import { personWaitSummary, questionFromTranscript, runWaits } from './person-waits.mjs';
+import { personWaitSummary, questionFromTranscript, runCards, runWaits } from './person-waits.mjs';
 
 const ACTION_TOOLS = new Set(['launch_app', 'move', 'hover', 'click', 'double_click', 'right_click', 'type', 'key', 'scroll', 'drag', 'terminal']);
 
@@ -382,7 +382,7 @@ export function neededPersonFromEvents(
       ? `Requirements questions${w.round ? ` (round ${w.round})` : ''}: ${n ?? 'some'} question${n === 1 ? '' : 's'}`
       : kind === 'requirements_approval'
         ? `Approve the requirements${w.round ? ` (round ${w.round})` : ''}?`
-        : `A ${w.kind ?? 'dev'} run waits on the person (${w.stage ?? 'stage unknown'})`;
+        : `A ${w.kind ?? 'dev'} run waits on the person (${w.reason ? `${w.reason}, ` : ''}${w.stage ?? 'stage unknown'})`;
     timed.push({
       at: w.person_from,
       entry: {
@@ -427,7 +427,7 @@ export function neededPersonFromEvents(
   const by_kind = {};
   for (const e of list) by_kind[e.kind] = (by_kind[e.kind] || 0) + 1;
   const requestAt = userMessages[0]?.recorded_at ?? null;
-  return { total: list.length, by_kind, list, person_waits: personWaitSummary(list, { requestAt }) };
+  return { total: list.length, by_kind, list, person_waits: personWaitSummary(list, { requestAt }), run_cards: runCards(events, { projectId, escalations: list.filter((e) => e.kind === 'escalation' && !/\.RUN\.ESCALATED$/.test(e.action_key ?? '')) }) };
 }
 
 /**

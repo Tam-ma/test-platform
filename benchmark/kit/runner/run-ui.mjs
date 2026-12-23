@@ -1257,6 +1257,8 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
   const t = result.ai?.totals;
   const codingSummary = formatCodingModels(result.coding_models);
   log(`  orchestrator said done: ${result.orchestrator_done.said_done ? 'yes' : `no (${result.outcome})`} | kit checks: ${result.kit_checks.pass ? 'pass' : 'FAIL'} | on time (${result.on_time_limit_minutes} min): ${result.too_slow ? 'NO, too slow: counts as failed' : 'yes'} | judges: ${Object.entries(result.verdicts?.judges || {}).map(([nm, j]) => `${nm}=${j.status === 'judged' ? `${j.task_done ? 'done' : 'NOT done'}/${j.quality}` : j.status}`).join(', ') || '–'}`);
+  const cards = result.needed_person?.run_cards;
+  if (cards?.shown) log(`  cards asking how a run goes on: ${cards.shown}, Tamma waited ${cards.waited_s}s on them (${Object.entries(cards.by_reason).map(([k, v]) => `${k} ${v.shown}×, ${v.waited_s}s`).join('; ')}); agents worked ${result.time_breakdown?.wall_clock?.agents_working_s ?? '–'}s`);
   log(`  orchestrator: ${result.orchestrator.account}/${result.orchestrator.model} | coding: ${codingSummary} | message → done: ${result.wall_time_s ?? '–'}s | AI turns: ${t?.turns ?? '–'} | cost est: ${t?.cost_usd_est ?? '–'} | needed the person: ${result.needed_person.total} (waited ${result.needed_person.person_waits?.total_s ?? '–'}s) | person actions: ${result.person_actions?.count ?? '–'} | UI defects: ${result.ui_defects.length}`);
   log(`  video: ${result.video?.path ?? '(none)'}\n  timeline: ${result.timeline_file ?? '(none)'}\n  results: ${resultFile}`);
   return { id, result };
