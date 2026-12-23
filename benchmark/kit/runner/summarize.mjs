@@ -12,7 +12,7 @@ import path from 'node:path';
 import { BENCH_ROOT, parseArgs, writeJson } from './lib/util.mjs';
 import { JUDGE_HEADINGS, QUALITY_HEADINGS } from './lib/quality.mjs';
 import { codingModelsFromResult, formatCodingModels } from './lib/role-fallbacks.mjs';
-import { correctButTooSlow, isTooSlow, passed } from './lib/limits.mjs';
+import { correctButTooSlow, isTooSlow, isValid, passed } from './lib/limits.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const dir = path.resolve(args.dir || path.join(BENCH_ROOT, 'results'));
@@ -98,7 +98,7 @@ const totals = (r) => r.ai?.totals || {};
 // field; lib/limits.mjs derives it from their times, or treats them as on time.
 const onTimeLimit = (r) => r.on_time_limit_minutes ?? r.policy?.run_timeout_minutes ?? null;
 const tooSlowCell = (r) => (isTooSlow(r) ? `YES (${typeof r.wall_time_s === 'number' ? `took ${dur(r.wall_time_s)}` : 'not finished'}${onTimeLimit(r) ? `, limit ${onTimeLimit(r)}m` : ''})` : 'no');
-const kitCell = (r) => (correctButTooSlow(r) ? 'pass, but too slow: FAILED' : r.kit_checks?.pass ? 'pass' : 'fail');
+const kitCell = (r) => (!isValid(r) ? `NOT VALID: ${r.end_reason ?? r.setup_problems?.[0] ?? 'setup problem'}` : correctButTooSlow(r) ? 'pass, but too slow: FAILED' : r.kit_checks?.pass ? 'pass' : 'fail');
 const timeCell = (r) => (typeof r.wall_time_s === 'number' && !saidDone(r) ? `${dur(r.wall_time_s)} (not done)` : dur(r.wall_time_s));
 
 function group(keyOf) {
@@ -111,7 +111,8 @@ function group(keyOf) {
   return [...map.entries()].sort(([a], [b]) => a.localeCompare(b, 'en', { numeric: true }));
 }
 
-function stats(rs) {
+function stats(all) {
+  const rs = all.filter(isValid);
   const done = rs.filter(saidDone);
   const perJudge = {};
   for (const name of judgeNames) {
@@ -129,11 +130,12 @@ function stats(rs) {
   }
   const both = rs.filter((r) => typeof r.verdicts?.agreed_on_task_done === 'boolean');
   const anyJudged = rs.filter((r) => (r.verdicts?.judges_answered || 0) > 0);
-  const costKnown = rs.filter((r) => typeof totals(r).cost_usd_est === 'number');
+  const costKnown = all.filter((r) => typeof totals(r).cost_usd_est === 'number');
   return {
-    runs: rs.length,
+    runs: all.length,
+    not_valid: all.length - rs.length,
     orchestrator_said_done: done.length,
-    outcomes: rs.reduce((acc, r) => ((acc[r.outcome] = (acc[r.outcome] || 0) + 1), acc), {}),
+    outcomes: all.reduce((acc, r) => ((acc[r.outcome] = (acc[r.outcome] || 0) + 1), acc), {}),
     per_judge: perJudge,
     false_done_runs: anyJudged.filter((r) => r.verdicts.false_done).length,
     false_done_by_every_judge_runs: anyJudged.filter((r) => r.verdicts.false_done_by_every_judge).length,
@@ -151,23 +153,23 @@ function stats(rs) {
     output_tokens_mean: mean(numbers(rs.map((r) => totals(r).output_tokens))),
     cost_usd_est_mean: mean(costKnown.map((r) => totals(r).cost_usd_est)),
     cost_usd_est_total: costKnown.length ? costKnown.reduce((a, r) => a + totals(r).cost_usd_est, 0) : null,
-    cost_is_partial: rs.some((r) => totals(r).cost_is_partial),
+    cost_is_partial: all.some((r) => totals(r).cost_is_partial),
     needed_person_mean: mean(numbers(rs.map((r) => r.needed_person?.total))),
-    failures: rs.flatMap((r) => (r.failures || []).map((f) => `${f.stage}: ${f.reason}`)),
+    failures: all.flatMap((r) => (r.failures || []).map((f) => `${f.stage}: ${f.reason}`)),
   };
 }
 
 const headStats = ['Runs', 'Orchestrator said done', ...judgeNames.flatMap((n) => [`${n}: task done`, `${n}: tests pass`, `${n}: quality`]), 'False "done"', 'Judges agreed', 'Kit checks pass', 'Too slow', 'Median message → done', 'Mean AI turns', 'Mean tokens in / out', 'Mean est. cost', 'Mean times it needed the person'];
 const rowStats = (s) => [
-  s.runs,
-  frac(s.orchestrator_said_done, s.runs),
+  s.not_valid ? `${s.runs} (${s.not_valid} not valid, only in the cost)` : s.runs,
+  frac(s.orchestrator_said_done, s.runs - s.not_valid),
   ...judgeNames.flatMap((n) => {
     const j = s.per_judge[n];
     return j.runs_judged ? [frac(j.task_done, j.runs_judged), frac(j.tests_pass, j.runs_judged), num(j.quality_mean, 1)] : ['not run', 'not run', '–'];
   }),
   s.runs_judged ? `${s.false_done_runs} of ${s.orchestrator_said_done} done` : s.done_but_kit_checks_fail ? `not judged (kit: ${s.done_but_kit_checks_fail})` : 'not judged',
   s.runs_judged_by_both ? `${pct(s.judges_agreed_on_done / s.runs_judged_by_both)} of ${s.runs_judged_by_both}` : '–',
-  frac(s.kit_checks_pass, s.runs),
+  frac(s.kit_checks_pass, s.runs - s.not_valid),
   s.too_slow ? `${s.too_slow}${s.correct_but_too_slow ? ` (${s.correct_but_too_slow} correct but late)` : ''}` : '0',
   dur(s.message_to_done_s_median),
   num(s.ai_turns_mean, 1),

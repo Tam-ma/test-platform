@@ -473,6 +473,8 @@ export async function finishRunSandbox(sb, { result = null, resultFile = null, l
       r.sandbox = { run_root: mask(sb.rr.root), local_root: mask(sb.rr.local), projects_root: mask(sb.rr.projects), write_sandbox: rec.write_sandbox, audit: 'done' };
       if (!rec.clean) {
         r.outcome_before_leak_check = r.outcome;
+        r.end_reason_before_leak_check = r.end_reason ?? null;
+        if (r.outcome !== 'setup_problem') r.end_reason = 'invalid: the run left something on the machine outside its sandbox';
         r.outcome = 'setup_problem';
         r.setup_problems = [...(r.setup_problems ?? []), `machine leaks: ${rec.leaks.map((l) => `${l.kind} ${l.where}`).join('; ').slice(0, 600)}`];
         if (r.kit_checks) { r.kit_checks.pass_before_leak_check = r.kit_checks.pass; r.kit_checks.pass = false; }

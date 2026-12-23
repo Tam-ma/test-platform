@@ -25,38 +25,67 @@ export function describeDifference(text, request) {
   };
 }
 
-/** Actions that can send what is in the message box. */
-const canSend = (name, args) => ['click', 'double_click'].includes(name) || (name === 'key' && /(^|\+)(return|enter)$/i.test(String(args?.key ?? '').trim()) && !/shift\+/i.test(String(args.key)));
+/**
+ * What an action could do with the text in the message box: 'send' (it is there to send it), 'maybe'
+ * (a click whose target the kit cannot name as the box itself, or a plain Return), or null.
+ */
+export function sendKind(name, args, targetText = '') {
+  if (name === 'key') {
+    const key = String(args?.key ?? '').trim();
+    if (!/(^|\+)(return|enter)$/i.test(key) || /shift\+/i.test(key)) return null;
+    return /(cmd|command|ctrl|control)\+/i.test(key) ? 'send' : 'maybe';
+  }
+  if (name !== 'click' && name !== 'double_click') return null;
+  const t = args?.target ?? {};
+  if (t.id === COMPOSER_ID || targetText.includes(`id=${COMPOSER_ID}`)) return null;
+  return [t.label, t.label_contains].some((l) => /^send\b/i.test(String(l ?? ''))) || /^button (title=)?"Send\b/.test(targetText) ? 'send' : 'maybe';
+}
 
 /**
  * readComposer(): the box's whole text, null when the box is not on screen; throws when it is there
- * but cannot be read. `before` returns null (go on) or why the run must stop; `after` notes a send.
+ * but cannot be read. targetText(target): the tree line of a ref, when known. isSent()/noteSent():
+ * the run's own record that the request went out, which outlives this process (the person's session
+ * can be resumed, with a new gate). `before` returns null (go on) or why not: with `stop` the run
+ * ends (the text was about to be sent), without it only this action is refused and the person can
+ * correct the text. Typing never sends, so it is always allowed.
  */
-export function createRequestGate({ request, readComposer, wait = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export function createRequestGate({ request, readComposer, targetText = () => '', isSent = () => false, noteSent = () => {}, wait = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   let sent = !request;
   let ready = false;
+  const isOut = () => (sent ||= Boolean(isSent()));
   return {
     get sent() {
-      return sent;
+      return isOut();
     },
     async before(name, args) {
-      if (sent) return null;
       ready = false;
-      // Typing on top of text that is already there would send both.
-      const typing = name === 'type' && norm(args?.text).length > 0 && norm(request).startsWith(norm(args.text).slice(0, 40));
-      if (!canSend(name, args) && !typing) return null;
-      const text = await readComposer();
+      if (isOut()) return null;
+      const kind = sendKind(name, args, targetText(args?.target));
+      if (!kind) return null;
+      const stop = kind === 'send';
+      let text;
+      for (let tries = 0; ; tries++) {
+        try {
+          text = await readComposer();
+          break;
+        } catch (e) {
+          if (tries === 2) return { stop, reason: String(e.message || e), difference: null };
+          await wait(1000);
+        }
+      }
       if (text === null || norm(text) === '') return null;
-      if (typing) return { reason: 'the message box already held text before the request was typed', difference: describeDifference(text, request) };
-      if (!sameRequest(text, request)) return { reason: 'the message box does not hold exactly the request', difference: describeDifference(text, request) };
+      if (!sameRequest(text, request)) return isOut() ? null : { stop, reason: 'the message box does not hold exactly the request', difference: describeDifference(text, request) };
       ready = true;
       return null;
     },
     async after() {
       for (let i = 0; i < 8 && ready && !sent; i++) {
         const text = await readComposer().catch(() => undefined);
-        if (text !== undefined && (text === null || !sameRequest(text, request))) sent = true;
-        else await wait(250);
+        // Only an emptied box means it went out: one that is gone can be another view of the app.
+        if (typeof text === 'string' && norm(text) === '') {
+          sent = true;
+          noteSent();
+        } else await wait(250);
       }
     },
   };

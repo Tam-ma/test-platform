@@ -98,9 +98,8 @@ try {
   await open(placer);
   check('without clearing, the leftover text is there again (the fault is reproduced)', (await box()) === LEFT);
   const gate = createRequestGate({ request: REQUEST, readComposer: box });
-  check('typing the request on top of it is refused', Boolean(await gate.before('type', { text: REQUEST })));
   await call('type', { text: REQUEST, target });
-  check('sending it is refused', Boolean(await gate.before('key', { key: 'cmd+return' })));
+  check('sending both is refused and ends the run', (await gate.before('key', { key: 'cmd+return' }))?.stop === true);
   await sleep(1500);
   await quit();
 

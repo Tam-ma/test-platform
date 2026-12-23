@@ -145,6 +145,7 @@ export function collectMetrics(events, turnMap, ctx) {
     // The app's own record of the turn's role wins (COST.TURN.RECORDED carries the role; its turn_id is the attempt id of the finish event);
     // the guess from sub-thread names is only for builds that do not record it.
     const role = recordedRole.get(t.turn_id) || t.attempts.map((x) => recordedRole.get(x.attempt_id)).find(Boolean) || t.attempts.map((x) => x.role).find(Boolean) || roleOf({ workflowId: t.workflow_id, subThreadId: sub, agents, task: t.select?.task, lastAgent: lastAgent.get(t.workflow_id) });
+    const stage = stageOf(sub, t.workflow_id);
     const seconds = t.finished_ms ? (t.finished_ms - t.started_ms) / 1000 : null;
     const attempts = t.attempts.length ? t.attempts : [];
     attempts.forEach((a, i) => {
@@ -155,7 +156,7 @@ export function collectMetrics(events, turnMap, ctx) {
       const reported = recorded?.usd ?? (i === attempts.length - 1 && typeof t.reported_cost_micros === 'number' ? t.reported_cost_micros / 1e6 : null);
       rows.push({
         role,
-        stage: stageOf(sub, t.workflow_id),
+        stage: stage === 'unknown' ? ctx.stageHints?.get(`${t.started_at} ${a.account}`) ?? stage : stage,
         account: a.account,
         provider: providerOf(a.account),
         model,

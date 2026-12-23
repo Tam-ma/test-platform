@@ -116,9 +116,11 @@ and this copy's code hash differs. On `/Volumes/...`, tammad exits at once and D
 - **Clean window state:** the bench app keeps its window's storage (the unsent message included) in
   `~/Library/WebKit/dev.tamma.desktop.bench`, shared by all runs. It is moved into the run's work
   folder before the person opens the app.
-- **Exact request:** nothing is sent until the message box holds exactly the task's request. If it
-  holds anything else, or the app received something else, the run stops and its result is a
-  `setup_problem` with the reason, never a pass.
+- **Exact request:** nothing is sent until the message box holds exactly the task's request. Trying
+  to send anything else, or the app having received something else, stops the run, and its result is
+  a `setup_problem` with the reason, never a pass. Other clicks are refused while the box holds other
+  text; the person can correct it. `setup_problem` runs are in no pass, time or question figure of
+  the summary tables; their cost still counts.
 - `node runner/check-clean-start.mjs` plants leftover text in the real app and checks both (no AI
   calls; needs an unlocked screen).
 - `node runner/amend-results.mjs --dir <results> [--cost] [--invalid "<reason>"]` corrects finished

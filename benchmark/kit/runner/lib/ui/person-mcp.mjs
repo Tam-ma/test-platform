@@ -24,9 +24,19 @@ fs.mkdirSync(cfg.trees_dir, { recursive: true });
 
 let client = null;
 const getClient = async () => {
-  if (!client || client.closed) client = await ToolClient.connect(cfg.port, { timeoutMs: 20000 });
+  if (!client || client.closed) {
+    client = await ToolClient.connect(cfg.port, { timeoutMs: 20000 });
+    // Remember what each ref was, so a click by ref can be told apart from a click on Send.
+    const call = client.call.bind(client);
+    client.call = async (cmd, ...rest) => {
+      const r = await call(cmd, ...rest);
+      if (cmd === 'tree') for (const m of String(r.result?.lines ?? '').matchAll(/^\s*(e\d+) (.*)$/gm)) refLines.set(m[1], m[2]);
+      return r;
+    };
+  }
   return client;
 };
+const refLines = new Map();
 
 let n = 0;
 let finished = false;
@@ -44,6 +54,9 @@ const gate = createRequestGate({
     if (!r.ok) throw new Error(`the message box could not be read: ${r.error}`);
     return r.result.found ? r.result.value : null;
   },
+  targetText: (t) => refLines.get(t?.ref) ?? '',
+  isSent: () => Boolean(cfg.request_sent_file) && fs.existsSync(cfg.request_sent_file),
+  noteSent: () => cfg.request_sent_file && fs.writeFileSync(cfg.request_sent_file, new Date().toISOString()),
 });
 
 // The status bar's own button. Other places ("Merge Waiting on you", cards already answered) say the
@@ -342,11 +355,13 @@ async function runTool(name, args, entry, num) {
       }
     } catch { /* the click still goes ahead */ }
   }
-  const stop = await gate.before(name, args).catch((e) => ({ reason: String(e.message || e), difference: null }));
+  const stop = await gate.before(name, args);
   if (stop) {
-    finished = true;
     entry.ok = false;
     entry.error = `not sent: ${stop.reason}`;
+    entry.request_gate = stop;
+    if (!stop.stop) return errorText(`Not done: ${stop.reason}. Before the request is sent, only the message box itself can be used while it holds other text. Click the box, press cmd+a, and type the whole request again as one text.`);
+    finished = true;
     fs.writeFileSync(cfg.finish_file, JSON.stringify({ at: new Date().toISOString(), outcome: 'failed', summary: `The kit stopped the run before the request was sent: ${stop.reason}.`, [REQUEST_MISMATCH]: stop }, null, 2), { flag: 'wx' });
     return errorText(`Nothing was sent: ${stop.reason}. The run is over. Do nothing more.`);
   }
@@ -379,7 +394,7 @@ async function runTool(name, args, entry, num) {
     entry.screenshot = shot.file;
   }
   noteFallbacks(entry, result, name);
-  if (r.ok) await gate.after();
+  await gate.after(); // also after an error: the click may have worked all the same
   if (!r.ok) return errorText(`failed: ${r.error}`);
   const said = { done: true };
   if (result.resolved_by) said.resolved_by = result.resolved_by;

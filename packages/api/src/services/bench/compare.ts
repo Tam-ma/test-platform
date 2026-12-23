@@ -52,7 +52,7 @@ export function compareRuns(runs: Run[], leaked: Set<string> = new Set()) {
       // Runs the kit marked as a setup problem (never a pass), and of those, runs that left
       // something on the machine outside their sandbox (benchmark/README.md "Sandbox").
       setupProblems: group.filter(r => r.outcome === 'setup_problem').length,
-      setupProblemReasons: [...new Set(group.flatMap(r => r.outcome === 'setup_problem' ? [r.endReason ?? 'no reason recorded'] : []))].join('; ') || null,
+      setupProblemReasons: [...new Set(group.flatMap(r => r.outcome === 'setup_problem' ? [r.endReason?.startsWith('invalid: ') || !leaked.has(r.id) ? r.endReason ?? 'no reason recorded' : 'the run left something on the machine outside its sandbox'] : []))].join('; ') || null,
       machineLeaks: group.filter(r => leaked.has(r.id)).length,
       singleRoleRuns: group.filter(r => r.singleRoleRun).length,
       askedBeforeBuilding: taskHasAmbiguity(first.taskId)

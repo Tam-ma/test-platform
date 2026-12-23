@@ -52,7 +52,7 @@ import { endOnSignals } from './lib/sandbox/index.mjs';
 import { probeAccount, probeLogins } from './lib/login-probe.mjs';
 import { notStartedFailure } from './lib/not-started.mjs';
 import { clearAppStorage } from './lib/ui/app-storage.mjs';
-import { markRequestMismatch, submittedMismatch } from './lib/ui/request-gate.mjs';
+import { markInvalid, markRequestMismatch, submittedMismatch } from './lib/ui/request-gate.mjs';
 import { checkPrompts } from './lib/prompt-check.mjs';
 import { ToolClient } from './lib/ui/tool-client.mjs';
 import { VIDEO_METHOD, WindowRecorder } from './lib/ui/recorder.mjs';
@@ -487,12 +487,13 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     log(`  ! ${stage}: ${reason}${detail ? ` — ${mask(String(detail)).slice(0, 300)}` : ''}`);
   };
   const checkpointFile = path.join(workDir, 'result-checkpoint.json');
+  // Marks a result whose request was not the task's own text; set once the run has events to read.
+  let checkRequest = () => false;
   const saveCheckpoint = () => {
     try {
-      writeJson(checkpointFile, {
-        ...result,
-        ended_at: result.ended_at ?? nowIso(),
-      });
+      const copy = JSON.parse(JSON.stringify({ ...result, ended_at: result.ended_at ?? nowIso() }));
+      checkRequest(copy);
+      writeJson(checkpointFile, copy);
     } catch {
       // best effort
     }
@@ -608,6 +609,11 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
   let classification = null;
   let deadlineMs = Infinity;
   let stoppedWaitingMs = null;
+  checkRequest = (r) => {
+    let finish = person?.finish ?? null;
+    if (!finish) try { finish = readJson(path.join(workDir, 'finish.json')); } catch { /* the person did not finish */ }
+    return markRequestMismatch(r, { finish, events: events.length ? events : observer?.events ?? [], request: task.request });
+  };
   try {
     // ---- 1. the project (from verified platform archive) and the data folder --------------------
     //      (minus adding the project: the person does that in the window)
@@ -810,6 +816,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
       placer,
       placement_file: path.join(workDir, 'placement.jsonl'),
       request: task.request,
+      request_sent_file: path.join(workDir, 'request-sent'),
     };
     // v0.1.24 (#257): Add project has a field for a typed path; the person uses it first and the
     // folder dialog only as the fallback.
@@ -824,6 +831,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     const stopCheck = () => {
       const isoViol = observer.isolationViolation();
       if (isoViol) return isoViol;
+      if (!fs.existsSync(mcpCfg.request_sent_file) && observer.events.some((e) => e.type === 'ORC.MESSAGE.SUBMITTED' && e.payload?.author === 'user')) fs.writeFileSync(mcpCfg.request_sent_file, nowIso());
       if (submittedMismatch(observer.events, task.request)) return 'the first message the app received is not the request';
       const ended = observer.workEnded();
       if (!ended) {
@@ -1205,7 +1213,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
       result.failures.push({ stage: 'not_started', reason: 'the app never started the work; reading why failed', detail: mask(String(e?.message ?? e)).slice(0, 400), at: nowIso() });
     }
     // A request that was not the task's own text (or was stopped before it was sent) is no result.
-    markRequestMismatch(result, { finish: person?.finish, events, request: task.request });
+    checkRequest(result);
     // The leak audit runs after this file is written (runner/lib/run-sandbox.mjs finishRunSandbox):
     // until it has, the result says so, and the import treats a sandboxed run without an audit as a leak.
     if (sb) result.sandbox = { run_root: mask(sb.rr.root), audit: 'pending' };
@@ -1216,10 +1224,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     // With write roots, the app lets commands write the run folder only when a root holds it: one
     // that does not is a run whose agent could not write its own work, a setup problem.
     if (probes.some((p) => p.run_folder_in_roots === false)) {
-      result.outcome_before_setup_check = result.outcome;
-      result.outcome = 'setup_problem';
-      result.setup_problems = [...(result.setup_problems ?? []), "the app's run folder is outside TAMMA_SANDBOX_WRITE_ROOTS: the agent's commands could not write its own work"];
-      if (result.kit_checks) { result.kit_checks.pass_before_setup_check = result.kit_checks.pass; result.kit_checks.pass = false; }
+      markInvalid(result, "the app's run folder is outside TAMMA_SANDBOX_WRITE_ROOTS: the agent's commands could not write its own work");
     }
     // Which agents' writes the run's sandbox capped, from evidence (runner/lib/run-sandbox.mjs
     // agentWriteSandbox): the shims' start log for the wrapped CLIs, the probe for Claude.

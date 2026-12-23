@@ -27,10 +27,9 @@ for (const f of fs.readdirSync(dir).filter((x) => /^s\d+__.*\.json$/.test(x) && 
       console.log(`${f}: cost not changed, the run's events are gone`);
       if (typeof args.invalid !== 'string') continue;
     } else {
-      const m = collectMetrics(readJson(eventsFile), {}, { workflowId: r.workflow?.id ?? null, projectId: r.configuration?.project_id ?? 'default', requestAt: r.timeline?.request_at ?? r.started_at, accounts: r.configuration?.accounts ?? [] });
       // The app's turn list, which names a turn's sub-agent, is not saved: take that from the old rows.
-      const stage = new Map((r.ai?.turns ?? []).map((t) => [`${t.started_at} ${t.account}`, t.stage]));
-      for (const t of m.ai.turns) if (t.stage === 'unknown') t.stage = stage.get(`${t.started_at} ${t.account}`) ?? t.stage;
+      const stageHints = new Map((r.ai?.turns ?? []).map((t) => [`${t.started_at} ${t.account}`, t.stage]));
+      const m = collectMetrics(readJson(eventsFile), {}, { workflowId: r.workflow?.id ?? null, projectId: r.configuration?.project_id ?? 'default', requestAt: r.timeline?.request_at ?? r.started_at, accounts: r.configuration?.accounts ?? [], stageHints });
       note.cost = { before_usd: r.ai?.totals?.cost_usd_est ?? null, after_usd: m.ai.totals.cost_usd_est, turns_before: r.ai?.totals?.turns ?? null, turns_after: m.ai.totals.turns };
       r.ai = { ...m.ai, cost_note: r.ai?.cost_note };
       r.coding_models = codingModels({ stageModels: r.stage_models, ai: r.ai, orchestrator: r.orchestrator, setup: r.setup });

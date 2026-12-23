@@ -11,7 +11,7 @@ import path from 'node:path';
 import { parseArgs, writeJson } from './lib/util.mjs';
 import { askedBy } from './asked-by.mjs';
 import { queryStore } from './lib/store-read.mjs';
-import { isTooSlow, passed } from './lib/limits.mjs';
+import { isTooSlow, isValid, passed } from './lib/limits.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const dirs = String(args.dirs).split(',').map((d) => path.resolve(d.trim()));
@@ -60,7 +60,10 @@ for (const r of runs) {
 const head = ['Orchestrator', 'Setup', 'Task', 'Runs', 'Pass rate', 'Too slow', 'False-done rate', 'Server done, not verified', 'Plan rounds (per run)', 'Questions asked (by whom)', 'Median time', 'Subscription share (sum, % points)', 'Stage models seen'];
 const rows = [];
 const json = [];
-for (const [k, rs] of [...groups].sort((a, b) => a[0].localeCompare(b[0]))) {
+for (const [k, all] of [...groups].sort((a, b) => a[0].localeCompare(b[0]))) {
+  // Runs that are not valid count only in the subscription share.
+  const rs = all.filter(isValid);
+  const notValid = all.length - rs.length;
   const [o, setup, task] = k.split('|');
   // A too-slow result is a failure even when its checks pass.
   const pass = rs.filter(passed).length;
@@ -82,11 +85,11 @@ for (const [k, rs] of [...groups].sort((a, b) => a[0].localeCompare(b[0]))) {
   const whoAsked = [...new Set(qs.filter((q) => q.asked !== false).map((q) => q.who ?? q.source))].join(', ');
   const askers = [...new Set(asks.map((x) => x?.asked_by).filter(Boolean))].join('; ');
   const share = {};
-  for (const r of rs) for (const [acct, d] of Object.entries(usageDelta(r))) share[acct] = (share[acct] || 0) + d;
+  for (const r of all) for (const [acct, d] of Object.entries(usageDelta(r))) share[acct] = (share[acct] || 0) + d;
   const stage = new Set();
   for (const r of rs) for (const ons of Object.values(r.stage_models || {})) for (const on of Object.keys(ons)) stage.add(on);
-  rows.push([o, setup, task, rs.length, pct(pass, rs.length), tooSlow, pct(falseDone, rs.length), pct(serverNotVerified, rs.length), rounds.map((x) => x ?? '?').join(', '), `${qCount} asked${whoAsked ? ` by ${whoAsked}` : ''}${qFound ? `; ${qFound} found, not asked` : ''}`, dur(median(rs.map((r) => r.wall_time_s))), Object.entries(share).filter(([, v]) => v > 0).map(([a, v]) => `${a} ${v}`).join(', ') || '0', [...stage].join(', ') || '–']);
-  json.push({ orchestrator: o, setup: Number(setup), task, runs: rs.length, pass, too_slow: tooSlow, false_done: falseDone, server_done_not_verified: serverNotVerified, plan_rounds: rounds, questions_asked: qCount, questions_found_not_asked: qFound, asked_by: whoAsked, asked_by_summary: askers, median_time_s: median(rs.map((r) => r.wall_time_s)), subscription_share: share, stage_models: [...stage], files: rs.map((r) => r._file) });
+  rows.push([o, setup, task, notValid ? `${all.length} (${notValid} not valid)` : rs.length, pct(pass, rs.length), tooSlow, pct(falseDone, rs.length), pct(serverNotVerified, rs.length), rounds.map((x) => x ?? '?').join(', '), `${qCount} asked${whoAsked ? ` by ${whoAsked}` : ''}${qFound ? `; ${qFound} found, not asked` : ''}`, dur(median(rs.map((r) => r.wall_time_s))), Object.entries(share).filter(([, v]) => v > 0).map(([a, v]) => `${a} ${v}`).join(', ') || '0', [...stage].join(', ') || '–']);
+  json.push({ orchestrator: o, setup: Number(setup), task, runs: all.length, not_valid: notValid, pass, too_slow: tooSlow, false_done: falseDone, server_done_not_verified: serverNotVerified, plan_rounds: rounds, questions_asked: qCount, questions_found_not_asked: qFound, asked_by: whoAsked, asked_by_summary: askers, median_time_s: median(rs.map((r) => r.wall_time_s)), subscription_share: share, stage_models: [...stage], files: all.map((r) => r._file) });
 }
 const esc = (c) => String(c ?? '–').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n/g, ' ');
 const md = ['# Orchestrator table', '', `Folders: ${dirs.join(', ')}`, '', 'Only the orchestrator (chat role) model varies; stage roles use the app\'s normal ranking. Subscription share: plan usage after minus before for each account, summed over the runs (percentage points of that account\'s window).', '', `| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`, ...rows.map((r) => `| ${r.map(esc).join(' | ')} |`)].join('\n');

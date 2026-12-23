@@ -903,9 +903,9 @@ final class Server {
         methods.append("return-key")
       }
     }
-    // A field whose text can be read must show a change (a Return in the text may have submitted and
-    // emptied it, which is a change too).
-    if visible, !replacing, let f = field, let before = valueBefore, axAttr(f, kAXRoleAttribute) != nil {
+    // A field whose text can be read must show a change. Not after a last Return: that may have
+    // submitted the text and emptied the field again.
+    if visible, !replacing, !text.hasSuffix("\n"), let f = field, let before = valueBefore, axAttr(f, kAXRoleAttribute) != nil {
       var after = axString(axAttr(f, kAXValueAttribute))
       let end = Date().addingTimeInterval(1)
       while after == before && Date() < end { Thread.sleep(forTimeInterval: 0.1); after = axString(axAttr(f, kAXValueAttribute)) }
