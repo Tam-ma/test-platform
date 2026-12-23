@@ -124,18 +124,43 @@ function parseListeners(outs) {
 export const listeners = () => parseListeners(LISTEN_ARGS.map((a) => sh(LSOF, a, { okCodes: [0, 1] })));
 export const listenersAsync = async () => parseListeners(await Promise.all(LISTEN_ARGS.map((a) => shAsync(LSOF, a, { okCodes: [0, 1] }))));
 
+/** lsof prints bytes it takes for unprintable (every non-ASCII one, in the C locale) as \xNN. */
+const unescapeName = (s) => (s.includes('\\') ? Buffer.from(s.replace(/\\\\|\\x([0-9a-f]{2})/gi, (m, hex) => (hex ? String.fromCharCode(parseInt(hex, 16)) : '\\')), 'latin1').toString('utf8') : s);
+
 function parseWrites(out) {
   const paths = [];
   let mode = '';
   for (const line of out.split('\n')) {
     if (line.startsWith('f')) mode = '';
     else if (line.startsWith('a')) mode = line.slice(1);
-    else if (line.startsWith('n/') && /[wu]/.test(mode)) paths.push(line.slice(1));
+    else if (line.startsWith('n/') && /[wu]/.test(mode)) paths.push(unescapeName(line.slice(1)));
   }
   return paths;
 }
 /** Paths that the given pids have open for writing (lsof access mode w or u). Throws when lsof fails. */
 export const openForWrite = (pids) => (pids.length ? parseWrites(sh(LSOF, ['-p', pids.join(','), '-Fan'], { timeout: 20000, okCodes: [0, 1] })) : []);
+/**
+ * Everything this user's processes have open (working folders too), from one lsof call:
+ * { paths: path -> set of pids, files: "device:inode" -> set of pids }. The second finds a file
+ * whatever lsof makes of its name, and under another name of the same file. Throws when lsof fails or
+ * shows nothing at all: this process always has files open.
+ */
+export function openPaths() {
+  const paths = new Map();
+  const files = new Map();
+  const add = (map, key, pid) => { if (!map.has(key)) map.set(key, new Set()); map.get(key).add(pid); };
+  let pid = null;
+  let dev = null;
+  for (const line of sh(LSOF, ['-nP', ...(UID === null ? [] : ['-u', String(UID)]), '-FpfDin'], { okCodes: [0, 1] }).split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1));
+    else if (line.startsWith('f')) dev = null;
+    else if (line.startsWith('D')) dev = Number(line.slice(1));
+    else if (line.startsWith('i') && pid && dev !== null) add(files, `${dev}:${line.slice(1)}`, pid);
+    else if (line.startsWith('n/') && pid) add(paths, unescapeName(line.slice(1)), pid);
+  }
+  if (!paths.size) throw new Error('lsof output could not be read');
+  return { paths, files };
+}
 export const openForWriteAsync = async (pids) => (pids.length ? parseWrites(await shAsync(LSOF, ['-p', pids.join(','), '-Fan'], { timeout: 20000, okCodes: [0, 1] })) : []);
 
 /** True when a command line names a root as a whole path (root followed by /, a space, a quote or the end). */

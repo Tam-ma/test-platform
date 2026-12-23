@@ -9,7 +9,7 @@ import { parseArgs, writeJson } from './lib/util.mjs';
 import { askedBy } from './asked-by.mjs';
 import { codingModelsFromResult, fallbackCell, formatCodingModels, roleFallbacks } from './lib/role-fallbacks.mjs';
 import { engineCell, engineRecord } from './lib/engine.mjs';
-import { correctButTooSlow, isTooSlow, isValid, passed } from './lib/limits.mjs';
+import { correctButTooSlow, isTooSlow, isValid, passed, workPasses } from './lib/limits.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const dirs = String(args.dirs).split(',').map((d) => path.resolve(d.trim()));
@@ -142,7 +142,7 @@ for (const t of TASKS) {
     const c = runCost(r);
     const ro = roles(r);
     const cm = formatCodingModels(codingModelsFromResult(r));
-    const falseDone = isValid(r) && saidDone(r) && !r.kit_checks?.pass;
+    const falseDone = isValid(r) && saidDone(r) && !workPasses(r);
     rows.push([tool(r), model(r), cm, r.run_index, r.outcome, !isValid(r) ? 'not valid' : correctButTooSlow(r) ? 'pass, but TOO SLOW: FAILED' : r.kit_checks?.pass ? 'pass' : isTooSlow(r) ? 'FAIL, and too slow' : 'FAIL', hidden(r), `${ab.asked_by}${ab.pass_by_llm_initiative ? ' **pass_by_llm_initiative**' : ''}`, ab.open_questions_hit, ro.cell, r.setup?.id === 0 ? 'n/a' : fallbackCell(fallbacks(r)), engineCol(r), dur(r.wall_time_s), `${money(c.total)} (${r.antigravity ? 'AI unknown' : money(c.ai)} / ${money(c.person)} / ${money(c.judges)})${quotaUsed(r)}`, interruptions(r), falseDone ? 'YES' : 'no', serverDoneNotVerified(r) ? 'YES' : 'no', r.video?.path ?? r.video?.file ?? (typeof r.video === 'string' ? r.video : '–'), cause(r)]);
     json.push({ task: t, tool: tool(r), model: model(r), coding_model: cm, run: r.run_index, file: r._file, outcome: r.outcome, kit_pass: Boolean(r.kit_checks?.pass), too_slow: isTooSlow(r), passed: passed(r), on_time_limit_minutes: r.on_time_limit_minutes ?? null, ceiling_minutes: r.ceiling_minutes ?? null, hidden: hidden(r), asked_by: ab.asked_by, open_questions: ab.open_questions, pass_by_llm_initiative: ab.pass_by_llm_initiative, questions: ab.questions, steps: ab.steps, roles: ro, role_fallbacks: fallbacks(r), engine: engine(r), engine_mismatch: Boolean(engine(r)?.engine_mismatch), wall_time_s: r.wall_time_s, cost: c, interruptions: r.needed_person ?? null, said_done_but_failed: falseDone, server_done_not_verified: serverDoneNotVerified(r), cause: cause(r) });
     const k = `${tool(r)}|${model(r)}`;

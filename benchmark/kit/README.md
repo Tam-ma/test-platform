@@ -507,6 +507,14 @@ about the work. Too slow is the kit's own failure. Results files from before 202
 `too_slow` field: they count as too slow only if they were cut off at their limit (`timeout`),
 otherwise as on time.
 
+**Correct work refused as "tests edited".** `runner/lib/tests-edited.mjs` compares, file by file, the
+two lists of test files the app kept (`tests_edited_refusals` in the results file). When the app
+refused work with that reason and no test file had changed, the run fails: the check
+`tests_edited_refusal` is added to `kit_checks` with the reason, and `kit_checks.pass` is false. It
+says something about the app, not the work: it is not counted as a false "done". When the app kept
+no second list, the verdict is `unknown` and nothing fails. `amend-results.mjs --refusals` checks
+finished runs again, as long as the run's events and app store are kept (`retain-runs.mjs` removes them).
+
 ## Known limits
 
 - **Long runs (the big tasks).** Each big task sets `limits` in task.json: a 150-minute on-time limit (ceiling 450 minutes),

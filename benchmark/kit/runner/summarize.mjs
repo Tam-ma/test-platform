@@ -12,7 +12,7 @@ import path from 'node:path';
 import { BENCH_ROOT, parseArgs, writeJson } from './lib/util.mjs';
 import { JUDGE_HEADINGS, QUALITY_HEADINGS } from './lib/quality.mjs';
 import { codingModelsFromResult, formatCodingModels } from './lib/role-fallbacks.mjs';
-import { correctButTooSlow, isTooSlow, isValid, passed } from './lib/limits.mjs';
+import { correctButTooSlow, isTooSlow, isValid, passed, workPasses } from './lib/limits.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const dir = path.resolve(args.dir || path.join(BENCH_ROOT, 'results'));
@@ -98,7 +98,7 @@ const totals = (r) => r.ai?.totals || {};
 // field; lib/limits.mjs derives it from their times, or treats them as on time.
 const onTimeLimit = (r) => r.on_time_limit_minutes ?? r.policy?.run_timeout_minutes ?? null;
 const tooSlowCell = (r) => (isTooSlow(r) ? `YES (${typeof r.wall_time_s === 'number' ? `took ${dur(r.wall_time_s)}` : 'not finished'}${onTimeLimit(r) ? `, limit ${onTimeLimit(r)}m` : ''})` : 'no');
-const kitCell = (r) => (!isValid(r) ? `NOT VALID: ${r.end_reason ?? r.setup_problems?.[0] ?? 'setup problem'}` : correctButTooSlow(r) ? 'pass, but too slow: FAILED' : r.kit_checks?.pass ? 'pass' : 'fail');
+const kitCell = (r) => (!isValid(r) ? `NOT VALID: ${r.end_reason ?? r.setup_problems?.[0] ?? 'setup problem'}` : correctButTooSlow(r) ? 'pass, but too slow: FAILED' : r.kit_checks?.pass ? 'pass' : workPasses(r) ? 'work passes, but correct work was refused as "tests edited": FAILED' : 'fail');
 const timeCell = (r) => (typeof r.wall_time_s === 'number' && !saidDone(r) ? `${dur(r.wall_time_s)} (not done)` : dur(r.wall_time_s));
 
 function group(keyOf) {
@@ -146,7 +146,7 @@ function stats(all) {
     kit_checks_pass: rs.filter(passed).length,
     too_slow: rs.filter(isTooSlow).length,
     correct_but_too_slow: rs.filter(correctButTooSlow).length,
-    done_but_kit_checks_fail: done.filter((r) => !r.kit_checks?.pass).length,
+    done_but_kit_checks_fail: done.filter((r) => !workPasses(r)).length,
     message_to_done_s_median: median(numbers(done.map((r) => r.wall_time_s))),
     ai_turns_mean: mean(numbers(rs.map((r) => totals(r).turns))),
     input_tokens_mean: mean(numbers(rs.map((r) => totals(r).input_tokens))),

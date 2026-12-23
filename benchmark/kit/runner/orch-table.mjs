@@ -11,7 +11,7 @@ import path from 'node:path';
 import { parseArgs, writeJson } from './lib/util.mjs';
 import { askedBy } from './asked-by.mjs';
 import { queryStore } from './lib/store-read.mjs';
-import { isTooSlow, isValid, passed } from './lib/limits.mjs';
+import { isTooSlow, isValid, passed, workPasses } from './lib/limits.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const dirs = String(args.dirs).split(',').map((d) => path.resolve(d.trim()));
@@ -68,7 +68,7 @@ for (const [k, all] of [...groups].sort((a, b) => a[0].localeCompare(b[0]))) {
   // A too-slow result is a failure even when its checks pass.
   const pass = rs.filter(passed).length;
   const tooSlow = rs.filter(isTooSlow).length;
-  const falseDone = rs.filter((r) => r.orchestrator_done?.said_done === true && !r.kit_checks?.pass).length;
+  const falseDone = rs.filter((r) => r.orchestrator_done?.said_done === true && !workPasses(r)).length;
   const serverNotVerified = rs.filter((r) => r.orchestrator_done?.server_done_not_verified === true).length;
   const rounds = rs.map(planRounds);
   const asks = rs.map((r) => {
