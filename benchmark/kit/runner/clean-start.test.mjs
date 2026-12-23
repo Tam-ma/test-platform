@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -11,7 +12,7 @@ import readline from 'node:readline';
 import { appStorageDirs, clearAppStorage } from './lib/ui/app-storage.mjs';
 import { createRequestGate, markRequestMismatch, sendKind, sameRequest, submittedMismatch } from './lib/ui/request-gate.mjs';
 import { passed } from './lib/limits.mjs';
-import { promptProblems } from './lib/prompt-check.mjs';
+import { promptProblems, savedIndex } from './lib/prompt-check.mjs';
 import { KIT_DIR } from './lib/util.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'clean-start-'));
@@ -212,4 +213,18 @@ test('a run that is not valid is in no pass count', () => {
   const r = { outcome: 'setup_problem', kit_checks: { pass: true }, too_slow: false };
   assert.equal(passed(r), false);
   assert.equal(passed({ ...r, outcome: 'done' }), true);
+});
+
+test('prompt check: the prompts the app has taken are its saved copies with the listed hash', () => {
+  const home = tmp();
+  assert.deepEqual(savedIndex(home).keys, []);
+  const dir = path.join(home, 'flows', 'abc');
+  const sha = (t) => crypto.createHash('sha256').update(t).digest('hex');
+  const prompts = { 'architect/plan': { sha256: sha('plan') }, 'developer/fix': { sha256: sha('fix') }, 'tester/write': { sha256: sha('write') } };
+  fs.mkdirSync(path.join(dir, 'prompts', 'architect'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'prompts', 'developer'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify({ payload: Buffer.from(JSON.stringify({ seq: 113, prompts })).toString('base64') }));
+  fs.writeFileSync(path.join(dir, 'prompts', 'architect', 'plan.md'), 'plan');
+  fs.writeFileSync(path.join(dir, 'prompts', 'developer', 'fix.md'), 'half');
+  assert.deepEqual(savedIndex(home), { seq: 113, keys: Object.keys(prompts), taken: ['architect/plan'] });
 });

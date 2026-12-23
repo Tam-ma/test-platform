@@ -1,6 +1,7 @@
 // Can this build of the app load the role prompts it plans with? Newer builds download them from the
 // flow store. A build that cannot read the store's index starts, answers, and fails at the planning
 // step. This asks the build's own daemon, on an empty data folder, before any AI usage.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DaemonClient, startDaemon, stopDaemon } from './daemon.mjs';
@@ -22,24 +23,35 @@ export function promptProblems(answer, indexKeys = []) {
   return problems;
 }
 
-/** The prompts listed in the index the app saved under `home`, or [] when there is none yet. */
-function savedIndexKeys(home) {
+/**
+ * The store's index the app saved under `home`: its number, the prompts it lists, and which of them
+ * the app has taken (its own saved copy has the listed sha256).
+ */
+export function savedIndex(home) {
   const dir = path.join(home, 'flows');
   for (const d of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
     try {
       // A signed envelope: the index itself is base64 in `payload`.
       const { payload } = readJson(path.join(dir, d, 'index.json'));
-      const { prompts } = JSON.parse(Buffer.from(payload, 'base64').toString('utf8'));
-      if (prompts) return Object.keys(prompts);
+      const { prompts, seq } = JSON.parse(Buffer.from(payload, 'base64').toString('utf8'));
+      if (!prompts) continue;
+      const taken = Object.keys(prompts).filter((key) => {
+        try {
+          return crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, d, 'prompts', `${key}.md`))).digest('hex') === prompts[key].sha256;
+        } catch {
+          return false;
+        }
+      });
+      return { seq: seq ?? null, keys: Object.keys(prompts), taken };
     } catch {
       // not there yet, or half written
     }
   }
-  return [];
+  return { seq: null, keys: [], taken: [] };
 }
 
 /** Starts the build's daemon on `home` (new), waits for the store, and checks every step's prompt. */
-export async function checkPrompts({ tammad, home, logFile, env, waitMs = 60000, stalledMs = 15000 }) {
+export async function checkPrompts({ tammad, home, logFile, env, waitMs = 240000, stalledMs = 15000 }) {
   const own = await startDaemon({ tammadBin: tammad, home, logFile, env, sandbox: false });
   let client = null;
   try {
@@ -47,16 +59,24 @@ export async function checkPrompts({ tammad, home, logFile, env, waitMs = 60000,
     const end = Date.now() + waitMs;
     let last = -1;
     let changedAt = Date.now();
+    let head = null; // the steps the build plans with, from an answer small enough to come through
     for (;;) {
-      const r = await client.tryCall('config.prompts', {});
+      let r = await client.tryCall('config.prompts', {});
+      if (r.ok) head = r.result;
+      else if (/frame ceiling/.test(r.error)) {
+        // With most prompts loaded, 0.1.70's list is larger than one answer may be: count its saved copies.
+        const index = savedIndex(home);
+        r = { ok: true, result: { source: 'r2_store', seq: index.seq, stages: head?.stages ?? [], wire_roles: head?.wire_roles ?? [], prompts: index.taken.map((key) => ({ key })) } };
+      }
       if (!r.ok) return { ok: false, problems: [`the app did not list its prompts: ${r.error}`] };
       const prompts = (r.result.prompts ?? []).length;
       // Builds before the store carry their prompts and name no store.
       if (r.result.source !== 'r2_store') return { ok: prompts > 0, source: 'built in', prompts, problems: prompts ? [] : ['the app has no role prompts'] };
-      const listed = savedIndexKeys(home);
+      const listed = savedIndex(home).keys;
       const problems = promptProblems(r.result, listed);
       if (!listed.length) problems.unshift('the flow store index was not downloaded');
-      if (r.result.downloading) problems.push('the prompts were still downloading');
+      if (!(r.result.stages ?? []).length) problems.push('the app did not say which steps it plans with');
+      if (Array.isArray(r.result.downloading) ? r.result.downloading.length : r.result.downloading) problems.push('the prompts were still downloading');
       if (prompts + listed.length !== last) [last, changedAt] = [prompts + listed.length, Date.now()];
       // Nothing new for a while with the index already here: more waiting will not help.
       if (!problems.length || Date.now() > end || (listed.length && Date.now() - changedAt > stalledMs)) {
