@@ -112,6 +112,8 @@ export function neededPersonFromEvents(
   const pairedOrcMessageIds = new Set();
   let activeWorkflowId = null;
 
+  const stoppedCards = new Map(); // task id -> the card of a run that stopped, for run_cards
+
   events.forEach((e, i) => {
     const p = e.payload || {};
 
@@ -142,6 +144,7 @@ export function neededPersonFromEvents(
       timed.push({ at: e.recorded_at, entry: { kind: 'test_command', action_key: 'test_command.card', title: 'Which command checks work in this project?', answer: done ? String(done.payload.answer ?? 'answered') : 'not answered', waited_s: null, ...waitTimes(e.recorded_at, done?.recorded_at), source: 'app events' } });
     } else if (e.type === 'TASK.GATE.OPENED' && inWf(e) && !(p.subject && p.subject.kind === 'test_command')) {
       opened.set(p.task_id, { ...p, at: e.recorded_at });
+      if (p.kind === 'escalation') stoppedCards.set(p.task_id, { title: p.title ?? null, stage: p.bookmark_id ? gateStage.get(String(p.bookmark_id)) ?? null : null, wait_started_at: e.recorded_at });
     } else if (e.type === 'TASK.GATE.RESOLVED' && opened.has(p.task_id)) {
       const o = opened.get(p.task_id);
       const isChangeReview = o.action_key === 'document-type:review' && /of the change/i.test(o.title || '');
@@ -168,7 +171,11 @@ export function neededPersonFromEvents(
           }
         : {};
       const stage = o.bookmark_id && gateStage.has(String(o.bookmark_id)) ? gateStage.get(String(o.bookmark_id)) : null;
-      timed.push({ at: e.recorded_at, entry: { kind, action_key: o.action_key ?? null, title: o.title ?? null, answer: p.status ?? null, ...waitTimes(o.at, e.recorded_at), ...(stage ? { stage } : {}), ...clarMeta, source: 'app events' } });
+      // The app names who settled a card only when it says so; until 0.1.70 it did not, and it was the person.
+      const by = p.answered_by ?? 'person';
+      const byPerson = by === 'person';
+      if (stoppedCards.has(p.task_id)) Object.assign(stoppedCards.get(p.task_id), { wait_ended_at: e.recorded_at, answered_by: by, answer: p.status ?? null });
+      timed.push({ at: e.recorded_at, entry: { kind, action_key: o.action_key ?? null, title: o.title ?? null, answer: p.status ?? null, ...(byPerson ? waitTimes(o.at, e.recorded_at) : { answered_by: by }), ...(stage ? { stage } : {}), ...clarMeta, source: 'app events' } });
     } else if (e.type === 'PROVIDER_RUN.TURN.STREAMED' && ours(p.workflowId)) {
       const ev = p.event || {};
       if (ev.type === 'approval_requested') {
@@ -427,7 +434,7 @@ export function neededPersonFromEvents(
   const by_kind = {};
   for (const e of list) by_kind[e.kind] = (by_kind[e.kind] || 0) + 1;
   const requestAt = userMessages[0]?.recorded_at ?? null;
-  return { total: list.length, by_kind, list, person_waits: personWaitSummary(list, { requestAt }), run_cards: runCards(events, { projectId, escalations: list.filter((e) => e.kind === 'escalation' && !/\.RUN\.ESCALATED$/.test(e.action_key ?? '')) }) };
+  return { total: list.length, by_kind, list, person_waits: personWaitSummary(list, { requestAt }), run_cards: runCards(events, { projectId, escalations: [...stoppedCards.values()] }) };
 }
 
 /**

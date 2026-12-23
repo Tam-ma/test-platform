@@ -102,8 +102,9 @@ export function runWaits(events, { projectId = null } = {}) {
 /**
  * The cards on which a coding or debugging run asks the person how to go on or whether to stop
  * (repeating, missing_tool, needs_debug, round_cap_reached, a flow's own question, ...), and the
- * cards of runs that stopped (`escalations`: entries of the person list). One the Orchestrator still
- * holds was never shown and is not counted. A card nobody answered waits until its run ended, or the
+ * cards of runs that stopped (`escalations`, from neededPersonFromEvents). One the Orchestrator still
+ * holds was never shown and is not counted, nor is a hand-off to debugging: the app waits on its own
+ * debug run there, and the card offers no choice. A card nobody answered waits until its run ended, or the
  * log did. `waited_s` counts each moment once; compare it with time_breakdown.wall_clock.
  */
 export function runCards(events, { projectId = null, escalations = [] } = {}) {
@@ -115,10 +116,12 @@ export function runCards(events, { projectId = null, escalations = [] } = {}) {
     if (c) list.push({ ...c, ...how, wait_ended_at: at });
   };
   for (const e of events) {
-    const m = /^DEVRUN\.RUN\.(WAITING|ANSWERED|COMPLETED|FAILED|CANCELLED|ESCALATED)$/.exec(e.type || '');
+    const m = /^DEVRUN\.RUN\.(WAITING|ANSWERED|COMPLETED|CANCELLED|ESCALATED|HALTED)$/.exec(e.type || '');
     const p = e.payload || {};
-    if (!m || (projectId && p.projectId && p.projectId !== projectId)) continue;
+    if (projectId && p.projectId && p.projectId !== projectId) continue;
     const key = `${p.runId ?? ''}:${p.waitId ?? ''}`;
+    if (e.type === 'DEVRUN.HANDOFF.STARTED' || (m && p.answeredBy === 'debug_handoff')) open.delete(key);
+    if (!m) continue;
     if (m[1] === 'WAITING') {
       if (p.heldFor || p.automated === true || open.has(key)) continue;
       open.set(key, { reason: p.reasonCode ?? 'question', run_kind: p.kind ?? null, stage: p.stage ?? null, run_id: p.runId ?? null, wait_id: p.waitId ?? null, wait_started_at: e.recorded_at });
@@ -126,7 +129,7 @@ export function runCards(events, { projectId = null, escalations = [] } = {}) {
     else for (const k of [...open.keys()]) if (k.startsWith(`${p.runId ?? ''}:`)) close(k, e.recorded_at, { answered_by: null, choice: null });
   }
   for (const k of [...open.keys()]) close(k, events.at(-1)?.recorded_at ?? null, { answered_by: null, choice: null });
-  for (const x of escalations) list.push({ reason: 'stopped_run', run_kind: null, stage: x.stage ?? null, title: x.title ?? null, wait_started_at: x.wait_started_at ?? x.at, wait_ended_at: x.wait_ended_at ?? null, answered_by: x.wait_ended_at ? 'person' : null, choice: x.answer ?? null });
+  for (const x of escalations) list.push({ reason: 'stopped_run', run_kind: null, stage: x.stage ?? null, title: x.title ?? null, wait_started_at: x.wait_started_at, wait_ended_at: x.wait_ended_at ?? events.at(-1)?.recorded_at ?? null, answered_by: x.answered_by ?? null, choice: x.answer ?? null });
   list.sort((a, b) => toMs(a.wait_started_at) - toMs(b.wait_started_at));
   const by_reason = {};
   for (const c of list) {
