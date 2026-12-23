@@ -51,7 +51,7 @@ export function savedIndex(home) {
 }
 
 /** Starts the build's daemon on `home` (new), waits for the store, and checks every step's prompt. */
-export async function checkPrompts({ tammad, home, logFile, env, waitMs = 240000, stalledMs = 15000 }) {
+export async function checkPrompts({ tammad, home, logFile, env, waitMs = 240000, stalledMs = 90000 }) {
   const own = await startDaemon({ tammadBin: tammad, home, logFile, env, sandbox: false });
   let client = null;
   try {
@@ -78,7 +78,8 @@ export async function checkPrompts({ tammad, home, logFile, env, waitMs = 240000
       if (!(r.result.stages ?? []).length) problems.push('the app did not say which steps it plans with');
       if (Array.isArray(r.result.downloading) ? r.result.downloading.length : r.result.downloading) problems.push('the prompts were still downloading');
       if (prompts + listed.length !== last) [last, changedAt] = [prompts + listed.length, Date.now()];
-      // Nothing new for a while with the index already here: more waiting will not help.
+      // Nothing new for a while with the index already here: more waiting will not help. (One request
+      // may take 30 s, and the app tries a failed download again after about 60 s.)
       if (!problems.length || Date.now() > end || (listed.length && Date.now() - changedAt > stalledMs)) {
         return { ok: !problems.length, source: 'flow store', seq: r.result.seq ?? null, prompts, listed: listed.length, steps: (r.result.stages ?? []).length, problems };
       }
