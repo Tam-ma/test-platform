@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { mergeSpans, personWaitSummary, runCards, runWaits, timeBreakdown, turnTranscripts } from './lib/ui/person-waits.mjs';
+import { policyInWords, STOP_CARD_RULE } from './lib/ui/person.mjs';
+import { KIT_DIR, readJson } from './lib/util.mjs';
 import { neededPersonFromEvents, stalledRun } from './lib/ui/ui-results.mjs';
 
 const T0 = Date.parse('2026-12-20T00:38:03Z');
@@ -231,4 +233,17 @@ test('run cards: counted per reason with the time Tamma waited; what the Orchest
     question: { shown: 1, answered: 0, waited_s: 20, choices: {} },
     stopped_run: { shown: 1, answered: 1, waited_s: 10, choices: { request_revision: 1 } },
   });
+});
+
+test('the person gets the card rules: edited tests are approved only when the request asks for the change', () => {
+  assert.match(STOP_CARD_RULE, /"Approve the change to the tests" only when .* your request asks for exactly that/);
+  assert.match(STOP_CARD_RULE, /Otherwise, or when you can't tell, choose "Restore the tests and try again"/);
+  const words = policyInWords(readJson(path.join(KIT_DIR, 'config', 'policy.json')), { id: 't', hidden: {} }, { project: '/p', worktrees: '/w' });
+  assert.ok(words.includes(STOP_CARD_RULE));
+});
+
+test("a card for edited tests is counted under the app's own reason", () => {
+  const e = (s, step, p) => ev(s, `DEVRUN.RUN.${step}`, { runId: 'cod-1', kind: 'coding', stage: 'tdd', waitId: 'wait-green-1', ...p });
+  const c = runCards([e(0, 'WAITING', { reasonCode: 'red_tests_edited' }), e(25, 'ANSWERED', { answeredBy: 'person', choice: 'restore_red_tests' })]);
+  assert.deepEqual(c.by_reason, { red_tests_edited: { shown: 1, answered: 1, waited_s: 25, choices: { restore_red_tests: 1 } } });
 });

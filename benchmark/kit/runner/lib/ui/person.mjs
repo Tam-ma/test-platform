@@ -20,11 +20,12 @@ export const PERSONA = [
   'Behave like a careful, busy developer: read what the app shows you, answer what it asks, and keep the work moving. Do not do the coding work yourself; the app\'s agents do it.',
 ].join(' ');
 
-/** The cards that ask whether to stop a coding or debugging run (TammaDesktop #1110). */
-export const STOP_CARD_RULE = `- A card may say that Tamma's coding or debugging run cannot go on by itself (the same result keeps coming back, a program it could not install, too many review rounds, a change that needs debugging, a run that stopped) and offer choices, one of which may stop it. Read what it says was tried, what is in the way and what it recommends, and decide as the person who asked for this work and wants it finished:
+/** The cards that ask whether to stop a coding or debugging run (TammaDesktop #1110, #1112). */
+export const STOP_CARD_RULE = `- A card may say that Tamma's coding or debugging run cannot go on by itself (the same result keeps coming back, a program it could not install, too many review rounds, a change that needs debugging, tests that were changed, a run that stopped) and offer choices, one of which may stop it. Read what it says was tried, what is in the way and what it recommends, and decide as the person who asked for this work and wants it finished:
   1. If the card recommends a choice that keeps the work going, take it.
   2. If it recommends nothing, or recommends stopping, take a choice that keeps the work going, if there is one (for example "Try again", "Go on without it", "Request revision"). For a card that asks for information or a note, follow the question rule above; what the request does not say, you don't know.
   3. Take the choice that stops the run only when the card recommends stopping and every other choice needs something you don't have, or when you already chose to go on for the same problem and the card came back saying the same thing.
+  4. A card that says tests written earlier were changed ("Restore the tests and try again", "Approve the change to the tests", "Stop the run") is not approved just because it offers "Approve". Choose "Approve the change to the tests" only when the card says what the change is for and your request asks for exactly that; if it wants a reason, name that part of the request. Otherwise, or when you can't tell, choose "Restore the tests and try again". If it then comes back saying the same thing, rule 3 applies.
   Never add technical advice of your own: you know only the request and what the app shows you. Choosing on a card the app shows is fine, also when that choice stops the run; the app's own "Stop run" and "Cancel run" controls stay off limits.`;
 
 /** The answer policy of config/policy.json, in words a person can follow. */
