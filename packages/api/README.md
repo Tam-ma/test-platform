@@ -3,6 +3,9 @@ npm install
 npm run dev
 ```
 
+`npm run dev` uses this checkout's own scratch database (`.wrangler/state`). To serve the real
+benchmark results, run `benchmark/bin/platform-api.sh` instead (see [benchmark/README.md](../../benchmark/README.md#start-the-platform-api)).
+
 ```txt
 npm run deploy
 ```
