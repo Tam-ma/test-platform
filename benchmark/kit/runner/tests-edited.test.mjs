@@ -10,19 +10,33 @@ import { correctButTooSlow, passed, workPasses } from './lib/limits.mjs';
 
 // As the 0.1.70 run of 23 Dec stored them: the second list has one file more, the same as at the start.
 const TESTS = [['test/ics.test.js', 'e70b1e2e'], ['test/move.test.js', '84d88849']];
-const FALSE = [{ files: TESTS }, { files: [['data/rooms.json', '674a2b36'], ...TESTS] }];
 const start = (f) => ({ 'data/rooms.json': '674a2b36', 'test/ics.test.js': 'e70b1e2e' })[f] ?? null;
 
+const ROOMS = ['data/rooms.json', '674a2b36'];
+const EDITED = ['test/ics.test.js', 'bd20cd00'];
+/** The app's facts: the lists get the names s0, s1, ... as their hashes. */
+const facts = (lists, more = {}) => ({ red_tests_sha256: 's0', red_snapshots: lists.map((files, i) => ({ sha256: `s${i}`, files })), ...more });
+const verdict = (...a) => judgeRefusal(facts(...a), start).verdict;
+
 test('a refusal is false when only the lists differ, real when a test did, unknown without a second list', () => {
-  assert.deepEqual(judgeRefusal(FALSE, start), { verdict: 'false', changed: [], only_in_one_list: ['data/rooms.json'] });
-  // 0.1.69 run of 23 Dec: test/ics.test.js really was edited.
-  const real = judgeRefusal([{ files: TESTS }, { files: [['test/ics.test.js', 'bd20cd00'], TESTS[1]] }], start);
-  assert.deepEqual([real.verdict, real.changed], ['real', ['test/ics.test.js']]);
-  assert.equal(judgeRefusal([{ files: TESTS }, { files: [...TESTS, ['test/new.test.js', 'aa']] }], start).verdict, 'real', 'a test added later is a change');
-  assert.equal(judgeRefusal([{ files: TESTS }, { files: [TESTS[0]] }], start).verdict, 'unknown', 'gone from the list: deleted or only not listed');
-  assert.equal(judgeRefusal([{ files: TESTS }, { files: [['test/ics.test.js', null], TESTS[1]] }], start).verdict, 'real', 'a deleted test is a change');
-  assert.equal(judgeRefusal([{ files: TESTS }], start).verdict, 'unknown');
+  assert.deepEqual(judgeRefusal(facts([TESTS, [ROOMS, ...TESTS]]), start), { verdict: 'false', changed: [], only_in_one_list: ['data/rooms.json'] });
+  assert.deepEqual(judgeRefusal(facts([TESTS, [EDITED, TESTS[1]]]), start), { verdict: 'real', changed: ['test/ics.test.js'], only_in_one_list: [] });
+  assert.equal(verdict([TESTS, [...TESTS, ['test/new.test.js', 'aa']]]), 'real', 'a test added later is a change');
+  assert.equal(verdict([TESTS, [TESTS[0]]]), 'unknown', 'gone from the list: deleted or only not listed');
+  assert.equal(verdict([TESTS, [['test/ics.test.js', null], TESTS[1]]]), 'real', 'a deleted test is a change');
+  assert.equal(verdict([TESTS]), 'unknown');
   assert.equal(judgeRefusal(undefined, start).verdict, 'unknown');
+});
+
+test('each refused list is compared with the record in force then', () => {
+  assert.equal(verdict([TESTS, [EDITED, TESTS[1]], [ROOMS, ...TESTS]]), 'false', 'a real refusal does not hide a false one');
+  // As 0.1.69 on 23 Dec: the edit was approved, and is the record now.
+  const approved = { red_tests_sha256: 's1', approved_red_changes: [{ sha256: 's1' }] };
+  assert.equal(verdict([TESTS, [EDITED, TESTS[1]]], approved), 'real');
+  assert.equal(verdict([TESTS, [EDITED, TESTS[1]], [ROOMS, EDITED, TESTS[1]]], approved), 'false', 'refused after the approval with nothing changed since');
+  assert.equal(verdict([TESTS, [EDITED, TESTS[1]], [ROOMS, ...TESTS]], approved), 'real', 'the approved edit was taken back');
+  // Red could not be recorded again: the first entry is the record of an earlier red.
+  assert.equal(verdict([TESTS, [ROOMS, ...TESTS]], { red_tests_sha256: 'newer' }), 'unknown');
 });
 
 test("the run's events, the app's store and the start commit are read; a false refusal fails the run, not its \"done\"", () => {
@@ -36,10 +50,10 @@ test("the run's events, the app's store and the start commit are read; a false r
     git('add', '.');
     git('commit', '-q', '-m', 'start');
     const rooms = git('rev-parse', 'HEAD:data/rooms.json');
-    const facts = { base_oid: git('rev-parse', 'HEAD'), red_snapshots: [{ files: TESTS }, { files: [['data/rooms.json', rooms], ...TESTS] }] };
+    const kept = facts([TESTS, [['data/rooms.json', rooms], ...TESTS]], { base_oid: git('rev-parse', 'HEAD') });
     const store = storeOf(dir);
     fs.mkdirSync(path.dirname(store));
-    execFileSync('/usr/bin/sqlite3', [store, `create table dev_run_data (run_id text, facts text); insert into dev_run_data values ('cod-1', '${JSON.stringify(facts)}');`]);
+    execFileSync('/usr/bin/sqlite3', [store, `create table dev_run_data (run_id text, facts text); insert into dev_run_data values ('cod-1', '${JSON.stringify(kept)}');`]);
     const step = (runId, rerunReason, recorded_at) => ({ type: 'DEVRUN.RUN.STEPPED', recorded_at, payload: { runId, rerunReason } });
     const events = [step('cod-1', 'red_tests_edited', '15:54'), step('cod-1', 'red_tests_edited', '15:55'), step('cod-1', 'wrong_fail_reason', '15:56'), step('cod-2', 'red_tests_edited', '16:00')];
     const found = testsEditedRefusals(events, { store, projectDir: project });
