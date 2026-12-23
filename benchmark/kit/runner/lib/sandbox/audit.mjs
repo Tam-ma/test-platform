@@ -19,11 +19,10 @@
 //     folder, or an entry tied by its name only, is reported and left in place.
 // Everything else that changed is listed as `unattributed` (the machine is shared: other programs
 // create temp folders and lock files all the time) and never touched.
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { identity, listeners, listProcesses, LSOF } from './procs.mjs';
+import { identity, listeners, listProcesses, openPaths } from './procs.mjs';
 import { insideRoots } from './run-root.mjs';
 
 const realOr = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
@@ -64,17 +63,20 @@ export function snapshot(targets = defaultScanTargets()) {
 }
 
 /**
- * Pids holding p open (for a folder: anything inside it), via lsof. Bounded so a huge tree cannot
- * stall. Throws when lsof fails (exit 1 is "nobody").
+ * Who holds a new entry open, looked up in one list of this user's open files. One lsof call per
+ * entry took over ten minutes when another program's tests had made thousands of temp folders.
+ * holders(p, { isDir, isLink }): for a folder, anything inside it too; for a link, its target.
  */
-function holders(p, isDir) {
-  const parse = (out) => [...new Set(String(out ?? '').split('\n').filter((l) => l.startsWith('p')).map((l) => Number(l.slice(1))))];
-  try {
-    return parse(execFileSync(LSOF, ['-Fp', ...(isDir ? ['+D', p] : [p])], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, LC_ALL: 'C', LANG: 'C' } }));
-  } catch (e) {
-    if (e.status === 1 && !e.signal && e.code !== 'ETIMEDOUT') return parse(e.stdout);
-    throw new Error(`lsof on ${p} failed (${e.code ?? e.signal ?? `exit ${e.status}`})`);
+function holdersIn(open) {
+  const under = new Map(); // a path or any folder above it -> pids
+  for (const [p, pids] of open) {
+    for (let at = p; ; at = path.dirname(at)) {
+      if (!under.has(at)) under.set(at, new Set());
+      for (const pid of pids) under.get(at).add(pid);
+      if (at === path.dirname(at)) break;
+    }
   }
+  return (p, { isDir, isLink }) => [...((isDir ? under.get(p) : open.get(isLink ? realOr(p) : p)) ?? [])];
 }
 
 const ignoredBy = (patterns) => {
@@ -90,7 +92,7 @@ export const nameHasRunId = (name, runId) => new RegExp(`(^|[^A-Za-z0-9])${runId
  * the run had), written: [paths a run process had open for writing] }.
  * Returns { leaks: [...], unattributed: [...] }. Each leak: { kind, where, detail, cleanable, ... }.
  */
-export function compare(before, after, run, { ignore = [] } = {}) {
+export function compare(before, after, run, { ignore = [], listOpen = openPaths } = {}) {
   const leaks = [];
   const unattributed = [];
   const isIgnored = ignoredBy(ignore);
@@ -117,6 +119,7 @@ export function compare(before, after, run, { ignore = [] } = {}) {
   }
 
   // New top-level entries outside the roots.
+  let holders = null; // made at the first entry that needs it
   const written = (run.written || []).map((p) => realOr(p));
   for (const [label, a] of Object.entries(after.files)) {
     const was = new Set(before.files[label]?.names ?? []);
@@ -138,8 +141,14 @@ export function compare(before, after, run, { ignore = [] } = {}) {
       // match alone is reported, never touched: someone else may use the same id.
       if (wroteIt || wroteInside || linksIn) { leaks.push({ kind: 'file', where, detail: wroteInside ? 'a run process wrote inside it' : linksIn ? 'links into the run' : 'written by the run', path: full, cleanable: !isDir }); continue; }
       if (nameHasRunId(name, run.runId)) { leaks.push({ kind: 'file', where, detail: 'its name carries the run id (left in place)', path: full, cleanable: false }); continue; }
-      let held;
-      try { held = holders(full, isDir); } catch (e) { leaks.push({ kind: 'audit_error', where, detail: e.message, cleanable: false }); continue; }
+      if (!holders) {
+        try { holders = holdersIn(listOpen()); } catch (e) {
+          leaks.push({ kind: 'audit_error', where: 'audit', detail: `open files could not be listed: ${e.message}`, cleanable: false });
+          holders = () => null;
+        }
+      }
+      const held = holders(full, { isDir, isLink: st.isSymbolicLink() });
+      if (!held) { unattributed.push({ kind: 'file', where, detail: 'new since the run started; who holds it could not be checked' }); continue; }
       const byRun = held.filter(isRun);
       if (byRun.length) leaks.push({ kind: 'file', where, detail: `held open by run pid ${byRun.join(',')}`, path: full, cleanable: !isDir });
       else if (held.length) unattributed.push({ kind: 'file', where, detail: `held open by pid ${held.join(',')} (not the run's)` });

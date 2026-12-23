@@ -5,12 +5,13 @@ import { collectMetrics } from './lib/metrics.mjs';
 
 const pricing = { models: { m: { input: 4, output: 20, cache_read: 0.2, cache_write_5m: 5 } } };
 let n = 0;
-const turn = (workflowId, { usage, cost = null, resumed = false, provider = 'claude', role = 'orchestrator', ok = true }) => {
+const turn = (workflowId, { usage, cost = null, session = null, total = null, resumed = false, provider = 'claude', role = 'orchestrator', ok = true }) => {
   const id = `a${++n}`;
   const e = (type, payload) => ({ type, recorded_at: new Date(Date.UTC(2026, 11, 23) + n * 1000).toISOString(), payload });
   return [
     e('PROVIDER_RUN.TURN.STREAMED', { workflowId, turnId: `t${n}`, event: { type: 'turn_started' } }),
-    e(`PROVIDER_RUN.FINISH.${ok ? 'SUCCEEDED' : 'FAILED'}`, { workflowId, accountId: 'acct', attemptId: id, model: 'm', role, resumedNativeThread: resumed, usage }),
+    ...(session ? [e('PROVIDER_RUN.TURN.STREAMED', { workflowId, turnId: `t${n}`, event: { type: 'turn_completed', native_thread_id: session } })] : []),
+    e(`PROVIDER_RUN.FINISH.${ok ? 'SUCCEEDED' : 'FAILED'}`, { workflowId, accountId: 'acct', attemptId: id, model: 'm', role, resumedNativeThread: resumed, usage, ...(total === null ? {} : { modelUsage: [{ model: 'm', cost_usd: String(total) }] }) }),
     ...(cost === null ? [] : [e('COST.TURN.RECORDED', { turn_id: id, role, provider, equivalent_cost_usd: String(cost), cost_basis: 'list_price' })]),
     e('PROVIDER_RUN.TURN.STREAMED', { workflowId, turnId: `t${n}`, event: { type: 'turn_finished' } }),
   ];
@@ -27,6 +28,20 @@ test("a carried-on Claude session's running totals are split into turns; the app
   assert.deepEqual(ai.turns.map((t) => [t.input_tokens, t.cache_read_tokens, t.cache_write_tokens, t.output_tokens]), [[2, 0, 250, 30], [4, 250, 230, 19], [4, 480, 220, 31]]);
   assert.equal(ai.totals.cost_usd_est, 5.76);
   assert.ok(ai.turns.every((t) => t.cost_source === 'reported by the tool'));
+});
+
+test("another session's turn in between: the session's own last total is taken off, for tokens and for a cost the app recorded as the running total", () => {
+  // The 0.1.70 run of 23 Dec, 16:30 to 16:33: developer, architect, developer, architect, developer.
+  const ai = metrics([
+    ...turn('wf-1', { role: 'developer', session: 'dev', usage: use(128, 6032577, 183197, 36325), cost: 3.399103, total: 3.399103 }),
+    ...turn('wf-1', { role: 'architect', session: 'arc1', usage: use(18, 385766, 41396, 5091), cost: 0.510213, total: 0.510213 }),
+    ...turn('wf-1', { role: 'developer', session: 'dev', resumed: true, usage: use(146, 7786812, 209944, 40410), cost: 4.045698, total: 4.045698 }),
+    ...turn('wf-1', { role: 'architect', session: 'arc2', usage: use(12, 401102, 30000, 3834), cost: 0.410244, total: 0.410244 }),
+    ...turn('wf-1', { role: 'developer', session: 'dev', resumed: true, usage: use(152, 8255251, 227278, 41464), cost: 0.253464, total: 4.299162 }),
+  ]);
+  assert.deepEqual(ai.turns.map((t) => t.cost_usd), [3.399103, 0.510213, 0.646595, 0.410244, 0.253464]);
+  assert.deepEqual(ai.turns.map((t) => t.output_tokens), [36325, 5091, 4085, 3834, 1054]);
+  assert.deepEqual(ai.turns.map((t) => t.app_recorded_cost_usd), [undefined, undefined, 4.045698, undefined, undefined]);
 });
 
 test('Codex reports each turn: nothing is taken off; no recorded cost means the list-price estimate', () => {

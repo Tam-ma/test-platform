@@ -23,18 +23,35 @@ export function estimateCost(pricing, model, usage) {
 }
 
 const USAGE_FIELDS = ['input_tokens', 'output_tokens', 'reasoning_tokens', 'cached_input_tokens', 'cache_write_input_tokens'];
+/** The session a finished turn belongs to; without its id (older builds), its workflow and account. */
+const sessionKey = (p, session) => session ?? `${p.workflowId}\u0000${p.accountId}`;
 /**
  * One turn's own tokens. For a Claude session that is carried on (resumedNativeThread), the app
- * reports the session's running totals, so the turn before it is taken off. Codex reports each turn.
+ * reports the session's running totals, so the session's turn before it is taken off. Codex reports each turn.
  */
-function turnUsage(totals, p, provider) {
+function turnUsage(totals, p, provider, session) {
   const u = p.usage || {};
-  const key = `${p.workflowId}\u0000${p.accountId}`;
+  const key = sessionKey(p, session);
   const before = totals.get(key);
   totals.set(key, u);
   if (!/^claude/i.test(provider ?? '') || !p.resumedNativeThread || !before) return u;
   if (USAGE_FIELDS.some((f) => num(u[f]) < num(before[f]))) return u; // a new count, not a running total
   return Object.fromEntries(USAGE_FIELDS.map((f) => [f, num(u[f]) - num(before[f])]));
+}
+
+/**
+ * One turn's own cost. The app takes a carried-on session's earlier turns off itself, but not when a
+ * turn of another session ran in between (0.1.70): it then records the running total as the turn's
+ * cost. Such a cost equals the session's total, and the total before it is taken off here.
+ */
+function turnCost(totals, p, recorded, session) {
+  if (!session || !Array.isArray(p.modelUsage) || !p.modelUsage.length) return recorded;
+  const total = p.modelUsage.reduce((sum, m) => sum + Number(m.cost_usd ?? NaN), 0);
+  if (!Number.isFinite(total)) return recorded;
+  const before = totals.get(session);
+  totals.set(session, total);
+  if (!recorded || !p.resumedNativeThread || !before || total < before || Math.abs(recorded.usd - total) > 1e-6) return recorded;
+  return { ...recorded, usd: Number((total - before).toFixed(6)), app_usd: recorded.usd };
 }
 
 /**
@@ -77,6 +94,7 @@ export function collectMetrics(events, turnMap, ctx) {
     if (e.type === 'COST.TURN.RECORDED' && p.turn_id && p.equivalent_cost_usd !== null && Number.isFinite(usd)) recordedCost.set(p.turn_id, { usd, basis: p.cost_basis ?? 'list_price', provider: p.provider ?? null });
   }
   const sessionTotals = new Map(); // workflow id + account -> the session's running totals so far
+  const sessionCosts = new Map(); // session id -> its cost so far
   const open = new Map(); // workflow id -> the turn in flight (turns of one workflow never overlap)
   const lastAgent = new Map(); // workflow id -> role of the most recently started sub-agent
   const turns = [];
@@ -95,6 +113,7 @@ export function collectMetrics(events, turnMap, ctx) {
       if (kind === 'turn_started') {
         open.set(wf, { turn_id: p.turnId, workflow_id: wf, started_ms: time(e), started_at: e.recorded_at, attempts: [], select: null, reported_cost_micros: null, finished_ms: null });
       } else if (kind === 'turn_completed' && open.get(wf)) {
+        open.get(wf).session = p.event.native_thread_id ?? null;
         if (typeof p.event.reported_cost_micros === 'number') open.get(wf).reported_cost_micros = p.event.reported_cost_micros;
       } else if (kind === 'turn_finished' && open.get(wf)) {
         const t = open.get(wf);
@@ -119,7 +138,8 @@ export function collectMetrics(events, turnMap, ctx) {
         t = { turn_id: null, workflow_id: wf, started_ms: time(e), started_at: e.recorded_at, attempts: [], select: null, reported_cost_micros: null, finished_ms: time(e) };
         turns.push(t);
       }
-      const u = ok ? turnUsage(sessionTotals, p, recordedCost.get(p.attemptId)?.provider ?? providerOf(p.accountId)) : p.usage || {};
+      const u = ok ? turnUsage(sessionTotals, p, recordedCost.get(p.attemptId)?.provider ?? providerOf(p.accountId), t.session) : p.usage || {};
+      if (ok && recordedCost.has(p.attemptId)) recordedCost.set(p.attemptId, turnCost(sessionCosts, p, recordedCost.get(p.attemptId), t.session));
       t.attempts.push({
         ok,
         role: p.role ?? null,
@@ -167,6 +187,8 @@ export function collectMetrics(events, turnMap, ctx) {
         cache_write_tokens: a.cache_write_tokens,
         cost_usd: reported ?? (est === null ? null : Number(est.toFixed(6))),
         cost_source: reported !== null ? 'reported by the tool' : est !== null ? 'estimated at list price' : 'unknown',
+        // what the app recorded for the turn, when that was the session's running total
+        ...(recorded?.app_usd === undefined ? {} : { app_recorded_cost_usd: recorded.app_usd }),
         // time is counted once per turn, on its last attempt
         seconds: i === attempts.length - 1 && seconds !== null ? Number(seconds.toFixed(1)) : 0,
         started_at: t.started_at,
