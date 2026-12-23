@@ -9,7 +9,7 @@ import { parseArgs, writeJson } from './lib/util.mjs';
 import { askedBy } from './asked-by.mjs';
 import { codingModelsFromResult, fallbackCell, formatCodingModels, roleFallbacks } from './lib/role-fallbacks.mjs';
 import { engineCell, engineRecord } from './lib/engine.mjs';
-import { correctButTooSlow, isTooSlow, passed } from './lib/limits.mjs';
+import { correctButTooSlow, isTooSlow, isValid, passed } from './lib/limits.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const dirs = String(args.dirs).split(',').map((d) => path.resolve(d.trim()));
@@ -116,6 +116,7 @@ const interruptions = (r) => {
 const saidDone = (r) => r.orchestrator_done?.said_done === true;
 const serverDoneNotVerified = (r) => r.orchestrator_done?.server_done_not_verified === true;
 const cause = (r) => {
+  if (!isValid(r)) return `not valid: ${String(r.end_reason ?? r.setup_problems?.[0] ?? 'setup problem').slice(0, 200)}`;
   if (r.kit_checks?.pass) return '';
   const f = (r.failures || [])[0];
   const failing = (r.kit_checks?.checks || []).filter((c) => !c.ok);
@@ -141,8 +142,8 @@ for (const t of TASKS) {
     const c = runCost(r);
     const ro = roles(r);
     const cm = formatCodingModels(codingModelsFromResult(r));
-    const falseDone = saidDone(r) && !r.kit_checks?.pass;
-    rows.push([tool(r), model(r), cm, r.run_index, r.outcome, correctButTooSlow(r) ? 'pass, but TOO SLOW: FAILED' : r.kit_checks?.pass ? 'pass' : isTooSlow(r) ? 'FAIL, and too slow' : 'FAIL', hidden(r), `${ab.asked_by}${ab.pass_by_llm_initiative ? ' **pass_by_llm_initiative**' : ''}`, ab.open_questions_hit, ro.cell, r.setup?.id === 0 ? 'n/a' : fallbackCell(fallbacks(r)), engineCol(r), dur(r.wall_time_s), `${money(c.total)} (${r.antigravity ? 'AI unknown' : money(c.ai)} / ${money(c.person)} / ${money(c.judges)})${quotaUsed(r)}`, interruptions(r), falseDone ? 'YES' : 'no', serverDoneNotVerified(r) ? 'YES' : 'no', r.video?.path ?? r.video?.file ?? (typeof r.video === 'string' ? r.video : '–'), cause(r)]);
+    const falseDone = isValid(r) && saidDone(r) && !r.kit_checks?.pass;
+    rows.push([tool(r), model(r), cm, r.run_index, r.outcome, !isValid(r) ? 'not valid' : correctButTooSlow(r) ? 'pass, but TOO SLOW: FAILED' : r.kit_checks?.pass ? 'pass' : isTooSlow(r) ? 'FAIL, and too slow' : 'FAIL', hidden(r), `${ab.asked_by}${ab.pass_by_llm_initiative ? ' **pass_by_llm_initiative**' : ''}`, ab.open_questions_hit, ro.cell, r.setup?.id === 0 ? 'n/a' : fallbackCell(fallbacks(r)), engineCol(r), dur(r.wall_time_s), `${money(c.total)} (${r.antigravity ? 'AI unknown' : money(c.ai)} / ${money(c.person)} / ${money(c.judges)})${quotaUsed(r)}`, interruptions(r), falseDone ? 'YES' : 'no', serverDoneNotVerified(r) ? 'YES' : 'no', r.video?.path ?? r.video?.file ?? (typeof r.video === 'string' ? r.video : '–'), cause(r)]);
     json.push({ task: t, tool: tool(r), model: model(r), coding_model: cm, run: r.run_index, file: r._file, outcome: r.outcome, kit_pass: Boolean(r.kit_checks?.pass), too_slow: isTooSlow(r), passed: passed(r), on_time_limit_minutes: r.on_time_limit_minutes ?? null, ceiling_minutes: r.ceiling_minutes ?? null, hidden: hidden(r), asked_by: ab.asked_by, open_questions: ab.open_questions, pass_by_llm_initiative: ab.pass_by_llm_initiative, questions: ab.questions, steps: ab.steps, roles: ro, role_fallbacks: fallbacks(r), engine: engine(r), engine_mismatch: Boolean(engine(r)?.engine_mismatch), wall_time_s: r.wall_time_s, cost: c, interruptions: r.needed_person ?? null, said_done_but_failed: falseDone, server_done_not_verified: serverDoneNotVerified(r), cause: cause(r) });
     const k = `${tool(r)}|${model(r)}`;
     if (!groups.has(k)) groups.set(k, []);
@@ -152,8 +153,9 @@ for (const t of TASKS) {
   const sh = ['Tool', 'Model', 'Runs', 'Passed', 'Too slow', 'Said done but failed', 'pass_by_llm_initiative', 'Median time', 'Total cost', 'Interruptions (total)'];
   const srows = [...groups].map(([k, g]) => {
     const [tl, m] = k.split('|');
-    const times = g.map((x) => x.r.wall_time_s).filter((x) => typeof x === 'number').sort((a, b) => a - b);
-    return [tl, m, g.length, `${g.filter((x) => passed(x.r)).length}/${g.length}`, g.filter((x) => isTooSlow(x.r)).length, g.filter((x) => x.falseDone).length, g.filter((x) => x.ab.pass_by_llm_initiative).length, dur(times[Math.floor(times.length / 2)]), money(g.reduce((a, x) => a + x.c.total, 0)), g.reduce((a, x) => a + (x.r.needed_person?.total ?? 0), 0)];
+    const ok = g.filter((x) => isValid(x.r));
+    const times = ok.map((x) => x.r.wall_time_s).filter((x) => typeof x === 'number').sort((a, b) => a - b);
+    return [tl, m, ok.length < g.length ? `${g.length} (${g.length - ok.length} not valid, only in the cost)` : g.length, `${ok.filter((x) => passed(x.r)).length}/${ok.length}`, ok.filter((x) => isTooSlow(x.r)).length, g.filter((x) => x.falseDone).length, ok.filter((x) => x.ab.pass_by_llm_initiative).length, dur(times[Math.floor(times.length / 2)]), money(g.reduce((a, x) => a + x.c.total, 0)), ok.reduce((a, x) => a + (x.r.needed_person?.total ?? 0), 0)];
   });
   out.push([`| ${sh.join(' | ')} |`, `| ${sh.map(() => '---').join(' | ')} |`, ...srows.map((r) => `| ${r.map(esc).join(' | ')} |`)].join('\n'), '');
 }

@@ -192,3 +192,18 @@ test('mergeSpans and personWaitSummary: overlapping waits count once', () => {
   assert.equal(s.untimed, 0, 'a nudge is not a wait');
   assert.deepEqual(s.first_question, { n: 1, kind: 'question', at: at(10), after_request_s: 10, before_building: false, asked_by: 'agent' });
 });
+
+test("a run's question repeated in the chat and answered on the run's card ends there, not at the next chat message", () => {
+  const repeated = [
+    ev(0, 'ORC.MESSAGE.SUBMITTED', { author: 'user', messageId: 'm-request', text: '# Move a booking' }),
+    req(54, 'WAITING', { stage: 'ask', kind: 'question', questions: 2, waitId: 'w1', round: 1 }),
+    ev(56, 'ORC.MESSAGE.APPENDED', { author: 'orc', messageId: 'm-q', asks: true, text: 'Which meetings should move?' }),
+    req(98, 'ANSWERED', { stage: 'ask', waitId: 'w1', answeredBy: 'person', choice: 'answer', answers: 2 }),
+    ev(273, 'ORC.MESSAGE.SUBMITTED', { author: 'user', messageId: 'm-later', text: 'Any news?' }),
+  ];
+  const out = neededPersonFromEvents(repeated, { workflowId: 'wf-1', projectId: 'default' }, []);
+  const q = out.list.find((e) => e.kind === 'question' || e.kind === 'clarification');
+  assert.equal(q.waited_s, 42);
+  assert.equal(q.answer, "answered on the run's own card");
+  assert.equal(out.list.filter((e) => e.kind === 'nudge').length, 1);
+});

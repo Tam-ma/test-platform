@@ -277,7 +277,14 @@ export function neededPersonFromEvents(
         const qText = isChatAsk ? msgText : qs.join(' ');
         const stalled = stalledRun(waitTracker.openWaits());
         const relayed = !stalled && waitTracker.hasOpenWait();
-        const nextUser = events.slice(i + 1).find((x) => x.type === 'ORC.MESSAGE.SUBMITTED' && x.payload?.author === 'user' && (!projectId || x.payload?.projectId === projectId));
+        let nextUser = events.slice(i + 1).find((x) => x.type === 'ORC.MESSAGE.SUBMITTED' && x.payload?.author === 'user' && (!projectId || x.payload?.projectId === projectId));
+        // The Orchestrator repeated a run's open question in the chat and the person answered it on
+        // the run's own card: the wait ends there, not at the person's next chat message.
+        const onCard = relayed
+          ? events.slice(i + 1).find((x) => /^(REQUIREMENTS|DEVRUN)\.RUN\.ANSWERED$/.test(x.type) && x.payload?.answeredBy === 'person' && (!projectId || !x.payload?.projectId || x.payload.projectId === projectId))
+          : null;
+        const cardFirst = onCard && (!nextUser || Date.parse(onCard.recorded_at) < Date.parse(nextUser.recorded_at)) ? onCard : null;
+        if (cardFirst) nextUser = null;
         if (stalled) {
           const entry = {
             kind: 'stall_question',
@@ -307,8 +314,8 @@ export function neededPersonFromEvents(
             ...(msgWfId ? { workflow_id: String(msgWfId) } : {}),
             ...(qTextHash ? { question_sha256: qTextHash } : {}),
             title: mask(qText).slice(0, 200),
-            answer: nextUser ? `said: "${mask(String(nextUser.payload.text ?? '')).slice(0, 200)}"` : 'no reply before the run ended',
-            ...waitTimes(e.recorded_at, nextUser?.recorded_at),
+            answer: cardFirst ? "answered on the run's own card" : nextUser ? `said: "${mask(String(nextUser.payload.text ?? '')).slice(0, 200)}"` : 'no reply before the run ended',
+            ...waitTimes(e.recorded_at, (cardFirst ?? nextUser)?.recorded_at),
             asked_by: relayed ? 'workflow' : 'orchestrator',
             prompted: Boolean(relayed),
             before_building: isTimestampBefore(e.recorded_at, firstCodeMs),

@@ -83,7 +83,10 @@ export function isTooSlow(r) {
 }
 
 /** A result passes when the kit's checks pass and it was not too slow. */
-export const passed = (r) => Boolean(r?.kit_checks?.pass) && !isTooSlow(r);
+export const passed = (r) => isValid(r) && Boolean(r?.kit_checks?.pass) && !isTooSlow(r);
+
+/** A setup problem (a wrong request, a leak) says nothing about the agent: it is in no result, time or question figure. */
+export const isValid = (r) => r?.outcome !== 'setup_problem';
 
 /** Correct work that came too late: the kit's checks pass, but the result fails for its time. */
 export const correctButTooSlow = (r) => Boolean(r?.kit_checks?.pass) && isTooSlow(r);

@@ -1,0 +1,70 @@
+// Can this build of the app load the role prompts it plans with? Newer builds download them from the
+// flow store. A build that cannot read the store's index starts, answers, and fails at the planning
+// step. This asks the build's own daemon, on an empty data folder, before any AI usage.
+import fs from 'node:fs';
+import path from 'node:path';
+import { DaemonClient, startDaemon, stopDaemon } from './daemon.mjs';
+import { readJson, sleep } from './util.mjs';
+
+const keyOf = (p) => p?.key ?? (p?.role && p?.action ? `${p.role}/${p.action}` : null);
+
+/** `answer`: the daemon's `config.prompts`; `indexKeys`: the prompts the downloaded index lists. */
+export function promptProblems(answer, indexKeys = []) {
+  const have = new Set((answer?.prompts ?? []).map(keyOf).filter(Boolean));
+  const wire = (role) => (answer?.wire_roles ?? []).find((w) => w.role === role)?.wire_role ?? role;
+  const steps = answer?.stages ?? [];
+  const without = steps.filter((s) => !have.has(`${s.role}/${s.action}`) && !have.has(`${wire(s.role)}/${s.action}`)).map((s) => `${s.role}/${s.action}`);
+  const unread = indexKeys.filter((k) => !have.has(k));
+  const problems = [];
+  if (!have.size) problems.push('the app has no role prompts');
+  if (without.length) problems.push(`${without.length} of ${steps.length} steps have no prompt, for example ${without.slice(0, 3).join(', ')}`);
+  if (unread.length) problems.push(`the app did not take ${unread.length} of the ${indexKeys.length} prompts the store lists`);
+  return problems;
+}
+
+/** The prompts listed in the index the app saved under `home`, or [] when there is none yet. */
+function savedIndexKeys(home) {
+  const dir = path.join(home, 'flows');
+  for (const d of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+    try {
+      // A signed envelope: the index itself is base64 in `payload`.
+      const { payload } = readJson(path.join(dir, d, 'index.json'));
+      const { prompts } = JSON.parse(Buffer.from(payload, 'base64').toString('utf8'));
+      if (prompts) return Object.keys(prompts);
+    } catch {
+      // not there yet, or half written
+    }
+  }
+  return [];
+}
+
+/** Starts the build's daemon on `home` (new), waits for the store, and checks every step's prompt. */
+export async function checkPrompts({ tammad, home, logFile, env, waitMs = 60000, stalledMs = 15000 }) {
+  const own = await startDaemon({ tammadBin: tammad, home, logFile, env, sandbox: false });
+  let client = null;
+  try {
+    client = await DaemonClient.connect(home);
+    const end = Date.now() + waitMs;
+    let last = -1;
+    let changedAt = Date.now();
+    for (;;) {
+      const r = await client.tryCall('config.prompts', {});
+      if (!r.ok) return { ok: false, problems: [`the app did not list its prompts: ${r.error}`] };
+      const prompts = (r.result.prompts ?? []).length;
+      // Builds before the store carry their prompts and name no store.
+      if (r.result.source !== 'r2_store') return { ok: prompts > 0, source: 'built in', prompts, problems: prompts ? [] : ['the app has no role prompts'] };
+      const listed = savedIndexKeys(home);
+      const problems = promptProblems(r.result, listed);
+      if (!listed.length) problems.unshift('the flow store index was not downloaded');
+      if (r.result.downloading) problems.push('the prompts were still downloading');
+      if (prompts + listed.length !== last) [last, changedAt] = [prompts + listed.length, Date.now()];
+      // Nothing new for a while with the index already here: more waiting will not help.
+      if (!problems.length || Date.now() > end || (listed.length && Date.now() - changedAt > stalledMs)) {
+        return { ok: !problems.length, source: 'flow store', seq: r.result.seq ?? null, prompts, listed: listed.length, steps: (r.result.stages ?? []).length, problems };
+      }
+      await sleep(1000);
+    }
+  } finally {
+    await stopDaemon(own, client);
+  }
+}

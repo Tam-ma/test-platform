@@ -7,7 +7,7 @@ type Row = Record<string, string | number | boolean | null>
 const columns = {
   task: 'Task', agent: 'Agent', setup: 'Setup', model: 'Model', agentVersion: 'Version',
   runs: 'Runs', passed: 'Passed', measuredPasses: 'Runs with checks', falseDone: 'False done',
-  setupProblems: 'Setup problems', machineLeaks: 'Left files or processes',
+  setupProblems: 'Not valid', setupProblemReasons: 'Why not valid', machineLeaks: 'Left files or processes',
   singleRoleRuns: 'Single role', askedBeforeBuilding: 'Asked first', ambiguityBehaviourPassed: 'Ambiguity checks', medianSeconds: 'Median seconds',
   knownCostUsd: 'Known cost (USD)', partialCost: 'Partial cost',
 }

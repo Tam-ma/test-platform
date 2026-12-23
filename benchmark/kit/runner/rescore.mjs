@@ -14,6 +14,7 @@ import path from 'node:path';
 import { parseArgs, writeJson } from './lib/util.mjs';
 import { loadTask } from './lib/project.mjs';
 import { evaluate } from './lib/evaluate.mjs';
+import { isValid } from './lib/limits.mjs';
 import {
   hasQuestionObservationEvidence,
   linkJudgmentsToRunLists,
@@ -60,7 +61,8 @@ for (const f of fs.readdirSync(dir).filter((x) => /^s\d+__.*\.json$/.test(x) && 
       ...(r.needed_person && Array.isArray(r.needed_person.list) ? { needed_person: { ...r.needed_person, list: linkedNeededList } } : {}),
       ...(Array.isArray(r.person_exchanges) ? { person_exchanges: linkedExchanges } : {}),
       kit_checks: {
-        pass: ev.done_correct,
+        // A run that is not valid never becomes a pass; what the checks say now is kept next to it.
+        ...(isValid(r) ? { pass: ev.done_correct } : { pass: false, pass_before_setup_check: ev.done_correct }),
         acceptance: ev.acceptance_counts,
         ...(ev.ambiguity_checks ? { ambiguity: ev.ambiguity_checks } : {}),
         checks: ev.checks,
