@@ -53,14 +53,16 @@ moved here. The API must be running on `BENCH_API_URL` (default `http://localhos
 ## Start the platform API
 
 ```bash
-benchmark/bin/platform-api.sh           # --check only checks the data folder and starts nothing
+benchmark/bin/platform-api.sh           # port 3187; --port <n> for another
+benchmark/bin/platform-api.sh --check   # check the data folder and migrations, start nothing
 ```
 
 It serves the data in `BENCH_STATE_DIR`, set in `kit/local.env`. **Do not use `npm run dev` for the
 real results:** that opens the checkout's own `packages/api/.wrangler/state`, a separate database, so
 results look lost and imports go to the wrong place. The script stops with a reason if the folder
-holds no benchmark database, if the database and the checkout's migrations differ, or if the port is
-taken. It never creates, migrates or resets data. Back up the folder before you apply a migration.
+holds no benchmark database or can't be written, if the database and the checkout's migrations
+differ, if another server already uses the folder, or if the port is taken. It never creates,
+migrates or resets data. Back up the folder before you apply a migration.
 
 ## Before the app starts: login probes
 

@@ -1,11 +1,15 @@
 import Database from 'better-sqlite3'
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { configuredDatabaseId, d1FileName, inspectState, portInUse } from './platform-api'
+import {
+  assertMigrations, assertWritable, configuredDatabaseId, d1FileName, inspectState, parseArgs, portInUse, processesUsing,
+} from './platform-api'
 
 const DB = d1FileName('test-db')
 let root: string
@@ -51,6 +55,20 @@ describe('inspectState', () => {
     db.close()
   })
 
+  it('never opens the original: a log left by a killed server stays as it was', () => {
+    const { file, db } = makeDb(DB, ['0000_a.sql', '0001_b.sql'])
+    db.pragma('journal_mode = WAL')
+    db.exec("insert into benchmark_runs values ('r2')")
+    // What a killed server leaves: both files, with no process attached. Opening them would merge the log.
+    const killed = ['', '-wal'].map((x) => [file + x, fs.readFileSync(file + x)] as const)
+    db.close()
+    for (const [f, bytes] of killed) fs.writeFileSync(f, bytes)
+    const before = snapshot()
+    expect(before).toHaveLength(2)
+    expect(inspect().runs).toBe(2)
+    expect(snapshot()).toEqual(before)
+  })
+
   it('names missing migrations, and migrations newer than the checkout', () => {
     makeDb(DB, ['0000_a.sql', '0002_c.sql']).db.close()
     expect(inspect()).toMatchObject({ pending: ['0001_b.sql'], unknown: ['0002_c.sql'] })
@@ -94,6 +112,52 @@ describe('database file name', () => {
     expect(() => configuredDatabaseId('{}')).toThrow('found 0')
     expect(() => configuredDatabaseId('{"database_id":"a"},{"database_id":"b"}')).toThrow('found 2')
   })
+})
+
+describe('before starting', () => {
+  const info = { file: 'x', runs: 0, results: 0, pending: [] as string[], unknown: [] as string[] }
+
+  it('refuses a database older or newer than the checkout, and never advises migrating a newer one', () => {
+    expect(() => assertMigrations(info, '/d')).not.toThrow()
+    expect(() => assertMigrations({ ...info, pending: ['1.sql'] }, '/d')).toThrow('behind this checkout')
+    expect(() => assertMigrations({ ...info, pending: ['1.sql'], unknown: ['2.sql'] }, '/d')).toThrow('older than the database')
+  })
+
+  // Root may write to read-only files.
+  it.skipIf(process.getuid?.() === 0)('refuses a database it cannot write', () => {
+    const { file, db } = makeDb(DB, [])
+    db.close()
+    expect(() => assertWritable(file)).not.toThrow()
+    fs.chmodSync(file, 0o400)
+    expect(() => assertWritable(file)).toThrow('read-only')
+  })
+
+  it.skipIf(spawnSync('lsof', ['-v']).error)('sees a process that has the data open', () => {
+    const { file, db } = makeDb(DB, [])
+    db.close()
+    expect(processesUsing(root)).toEqual([])
+    const fd = fs.openSync(file, 'r')
+    expect(processesUsing(root)).toEqual([process.pid])
+    fs.closeSync(fd)
+  })
+
+  it('rejects arguments it does not know', () => {
+    expect(parseArgs([])).toEqual({ port: 3187, check: false })
+    expect(parseArgs(['--port', '3188', '--check'])).toEqual({ port: 3188, check: true })
+    for (const bad of [['--chekc'], ['--port=3188'], ['--port'], ['--port', '0x50'], ['--port', '70000']]) {
+      expect(() => parseArgs(bad)).toThrow()
+    }
+  })
+
+  it('runs its checks when its path contains a symlink', () => {
+    const api = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+    fs.symlinkSync(api, path.join(root, 'api'))
+    const r = spawnSync(process.execPath,
+      ['--import', path.join(api, 'node_modules/tsx/dist/loader.mjs'), path.join(root, 'api/src/cli/platform-api.ts'), '--check'],
+      { encoding: 'utf8', env: { ...process.env, BENCH_STATE_DIR: path.join(root, 'state') } })
+    expect(r.stderr).toContain('no benchmark database')
+    expect(r.status).toBe(1)
+  }, 20_000)
 })
 
 describe('portInUse', () => {
