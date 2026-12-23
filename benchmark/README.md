@@ -7,6 +7,7 @@ Runs the Tamma Desktop agent benchmark and imports the results into the test pla
 |---|---|
 | `kit/` | The benchmark kit: runner, public config, the AX UI driver. See `kit/README.md` and `kit/SETUPS.md`. |
 | `bin/go-ui-setup.sh`, `bin/go-ui-local.sh` | Entry points: one recorded UI run, judged, then imported. |
+| `bin/platform-api.sh` | Start the platform API on the live benchmark data. |
 | `bin/import-pending.sh` | Retry imports that did not reach the platform. |
 | `bin/kit-link.sh` | Links the kit's private files into `kit/`. |
 | `bin/bench.mjs`, `bin/baseline.mjs`, `bin/import-results.mjs` | Task pull CLI, baseline harness, result importer. |
@@ -48,6 +49,18 @@ BENCH_SETUP=1 BENCH_ACCOUNT=opencode BENCH_MODEL=opencode-go/glm-5.4 \
 
 Same flags, result schema (`tamma-benchmark-run/2`), judges and auto-import as the kit had before it
 moved here. The API must be running on `BENCH_API_URL` (default `http://localhost:3187`) for the import.
+
+## Start the platform API
+
+```bash
+benchmark/bin/platform-api.sh           # --check only checks the data folder and starts nothing
+```
+
+It serves the data in `BENCH_STATE_DIR`, set in `kit/local.env`. **Do not use `npm run dev` for the
+real results:** that opens the checkout's own `packages/api/.wrangler/state`, a separate database, so
+results look lost and imports go to the wrong place. The script stops with a reason if the folder
+holds no benchmark database, if the database and the checkout's migrations differ, or if the port is
+taken. It never creates, migrates or resets data. Back up the folder before you apply a migration.
 
 ## Before the app starts: login probes
 

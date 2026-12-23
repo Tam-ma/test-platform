@@ -26,7 +26,7 @@ npm run build        # cd packages/web && next build
 npm test             # cd packages/api && vitest
 
 # API — cd packages/api
-npm run dev          # wrangler dev on port 3187
+npm run dev          # wrangler dev on port 3187, scratch database; live results: benchmark/bin/platform-api.sh
 npm test             # vitest (runs once under CI=true; locally it watches)
 npx vitest run                         # run once
 npx vitest run src/auth/permissions.test.ts   # single file
