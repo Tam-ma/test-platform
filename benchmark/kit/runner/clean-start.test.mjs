@@ -12,7 +12,8 @@ import readline from 'node:readline';
 import { appStorageDirs, clearAppStorage } from './lib/ui/app-storage.mjs';
 import { createRequestGate, markRequestMismatch, sendKind, sameRequest, submittedMismatch } from './lib/ui/request-gate.mjs';
 import { passed } from './lib/limits.mjs';
-import { promptProblems, savedIndex } from './lib/prompt-check.mjs';
+import { loadRecord, loadSample } from './lib/machine-load.mjs';
+import { promptProblems, savedIndex, waitForPrompts } from './lib/prompt-check.mjs';
 import { KIT_DIR } from './lib/util.mjs';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'clean-start-'));
@@ -227,4 +228,32 @@ test('prompt check: the prompts the app has taken are its saved copies with the 
   fs.writeFileSync(path.join(dir, 'prompts', 'architect', 'plan.md'), 'plan');
   fs.writeFileSync(path.join(dir, 'prompts', 'developer', 'fix.md'), 'half');
   assert.deepEqual(savedIndex(home), { seq: 113, keys: Object.keys(prompts), taken: ['architect/plan'] });
+});
+
+test('prompt wait: goes on until every listed prompt is there, also when the list is too large to answer', async () => {
+  const home = tmp();
+  const dir = path.join(home, 'flows', 'abc', 'prompts', 'architect');
+  const sha = (t) => crypto.createHash('sha256').update(t).digest('hex');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(home, 'flows', 'abc', 'index.json'), JSON.stringify({ payload: Buffer.from(JSON.stringify({ seq: 1, prompts: { 'architect/plan': { sha256: sha('plan') }, 'architect/adr': { sha256: sha('adr') } } })).toString('base64') }));
+  let n = 0;
+  const client = { tryCall: async () => {
+    n++;
+    if (n === 1) return { ok: true, result: { source: 'r2_store', prompts: [], downloading: ['architect/plan'], stages: [{ role: 'architect', action: 'plan' }] } };
+    if (n === 2) fs.writeFileSync(path.join(dir, 'plan.md'), 'plan');
+    if (n === 4) fs.writeFileSync(path.join(dir, 'adr.md'), 'adr');
+    return { ok: false, error: 'result exceeds the 1 MiB frame ceiling' };
+  } };
+  const r = await waitForPrompts({ client, home, everyMs: 1 });
+  assert.deepEqual([r.ok, r.prompts, r.listed, n], [true, 2, 2, 4]);
+  n = 10;
+  fs.rmSync(path.join(dir, 'adr.md'));
+  assert.equal((await waitForPrompts({ client, home, everyMs: 1, stalledMs: 5 })).ok, false);
+});
+
+test('machine load: start, mean, highest and end', () => {
+  const r = loadRecord(4);
+  loadSample(r, 10);
+  loadSample(r, 7);
+  assert.deepEqual([r.start, r.mean, r.max, r.end, r.samples], [4, 7, 10, 7, 3]);
 });
