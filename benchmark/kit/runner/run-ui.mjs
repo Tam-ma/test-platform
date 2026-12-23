@@ -53,7 +53,8 @@ import { probeAccount, probeLogins } from './lib/login-probe.mjs';
 import { notStartedFailure } from './lib/not-started.mjs';
 import { clearAppStorage } from './lib/ui/app-storage.mjs';
 import { markInvalid, markRequestMismatch, submittedMismatch } from './lib/ui/request-gate.mjs';
-import { checkPrompts } from './lib/prompt-check.mjs';
+import { loadRecord, loadSample } from './lib/machine-load.mjs';
+import { checkPrompts, waitForPrompts } from './lib/prompt-check.mjs';
 import { ToolClient } from './lib/ui/tool-client.mjs';
 import { VIDEO_METHOD, WindowRecorder } from './lib/ui/recorder.mjs';
 import { ensurePlacer, placeAndCheck, placementAllowed } from './lib/ui/placement.mjs';
@@ -609,6 +610,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
   let classification = null;
   let deadlineMs = Infinity;
   let stoppedWaitingMs = null;
+  let loadTimer = null;
   checkRequest = (r) => {
     let finish = person?.finish ?? null;
     if (!finish) try { finish = readJson(path.join(workDir, 'finish.json')); } catch { /* the person did not finish */ }
@@ -680,6 +682,11 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
         log(`  engine check: expected ${result.engine_check.expected}, sealed on ${result.engine_check.engine ?? '?'} (asked ${result.engine_check.requested ?? '?'})${result.engine_check.problem ? ` -- ${result.engine_check.problem}` : ''}`);
         if (result.engine_check.problem) result.setup_record.problems.push(`engine check: ${result.engine_check.problem}`);
       }
+      // The run's data folder is new: its prompts are here before the person opens the app. This is
+      // before the run's clock starts, so the time is only in prompt_download.
+      result.prompt_download = await waitForPrompts({ client, home });
+      log(`  prompts in the run's folder: ${result.prompt_download.ok ? `${result.prompt_download.prompts} (${result.prompt_download.source}), after ${result.prompt_download.seconds}s` : `FAILED: ${result.prompt_download.problems.join('; ')}`}`);
+      if (!result.prompt_download.ok) result.setup_record.problems.push(`role prompts: ${result.prompt_download.problems.join('; ')}`);
     } finally {
       await stopDaemon(own, client);
     }
@@ -786,6 +793,9 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     observerRun = observer.run();
 
     const startedMs = Date.now();
+    result.machine_load = loadRecord();
+    loadTimer = setInterval(() => loadSample(result.machine_load), 20000);
+    loadTimer.unref();
     deadlineMs = startedMs + policy.limits.run_timeout_minutes * 60000;
     const judgmentsFile = path.join(workDir, 'question-judgments.jsonl');
     // Keep clarification_answer strictly in memory in the private runner process (never on disk),
@@ -853,6 +863,9 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     };
     person = await runPerson({ personCfg, mcpCfg, answerServer, prompt, workDir, deadlineMs, stopCheck, log });
     stoppedWaitingMs = Date.now();
+    loadSample(result.machine_load);
+    clearInterval(loadTimer);
+    log(`  machine load: ${result.machine_load.start} at the start, mean ${result.machine_load.mean}, highest ${result.machine_load.max} (${result.machine_load.cores} cores)`);
     result.person_agent = person;
     log(`  person finished: ${person.finish ? `${person.finish.outcome} — ${mask(person.finish.summary).slice(0, 200)}` : `no finish (${person.stopped_by_runner ?? 'stopped'})`}`);
 
