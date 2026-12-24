@@ -40,6 +40,14 @@ test('a refusal is false only when that holds for every record it may have been 
   assert.equal(verdict([TESTS, [ROOMS, ...TESTS]], { red_tests_sha256: 'newer' }), 'unknown');
 });
 
+test('a list Tamma cleared itself was refused on Tamma AI only', () => {
+  const kept = facts([TESTS, [ROOMS, ...TESTS], [EDITED, TESTS[1]]], { refusal_faults: [{ held_sha256: 's0', step_sha256: 's1' }] });
+  assert.equal(judgeRefusal(kept, start, 'local').verdict, 'real', 'only the real edit was refused');
+  assert.equal(judgeRefusal(kept, start, 'tamma_ai').verdict, 'false');
+  kept.red_snapshots.pop();
+  assert.equal(judgeRefusal(kept, start, 'local').verdict, 'unknown', 'no list of what was refused');
+});
+
 test("the run's events, the app's store and the start commit are read; a false refusal fails the run, not its \"done\"", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tests-edited-'));
   try {
@@ -54,11 +62,11 @@ test("the run's events, the app's store and the start commit are read; a false r
     const kept = facts([TESTS, [['data/rooms.json', rooms], ...TESTS]], { base_oid: git('rev-parse', 'HEAD') });
     const store = storeOf(dir);
     fs.mkdirSync(path.dirname(store));
-    execFileSync('/usr/bin/sqlite3', [store, `create table dev_run_data (run_id text, facts text); insert into dev_run_data values ('cod-1', '${JSON.stringify(kept)}');`]);
+    execFileSync('/usr/bin/sqlite3', [store, `create table dev_runs (run_id text, engine text); insert into dev_runs values ('cod-1', 'local'); create table dev_run_data (run_id text, facts text); insert into dev_run_data values ('cod-1', '${JSON.stringify(kept)}'), ('cod-3', '${JSON.stringify({ ...kept, refusal_faults: [{ step_sha256: 's1' }] })}'); insert into dev_runs values ('cod-3', 'local');`]);
     const step = (runId, rerunReason, recorded_at) => ({ type: 'DEVRUN.RUN.STEPPED', recorded_at, payload: { runId, rerunReason } });
-    const events = [step('cod-1', 'red_tests_edited', '15:54'), step('cod-1', 'red_tests_edited', '15:55'), step('cod-1', 'wrong_fail_reason', '15:56'), step('cod-2', 'red_tests_edited', '16:00')];
+    const events = [step('cod-1', 'red_tests_edited', '15:54'), step('cod-1', 'red_tests_edited', '15:55'), step('cod-1', 'wrong_fail_reason', '15:56'), step('cod-2', 'red_tests_edited', '16:00'), step('cod-3', 'red_tests_edited', '16:01')];
     const found = testsEditedRefusals(events, { store, projectDir: project });
-    assert.deepEqual(found.map((r) => [r.run_id, r.verdict, r.refused_at.length]), [['cod-1', 'false', 2], ['cod-2', 'unknown', 1]]);
+    assert.deepEqual(found.map((r) => [r.run_id, r.verdict, r.refused_at.length]), [['cod-1', 'false', 2], ['cod-2', 'unknown', 1], ['cod-3', 'unknown', 1]]);
 
     const result = { outcome: 'done', too_slow: false, kit_checks: { pass: true, checks: [{ id: 'acceptance_tests', ok: true }] } };
     assert.match(applyTestsEdited(result, found), /refused the work 2 time\(s\).*data\/rooms\.json/);

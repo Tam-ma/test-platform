@@ -43,11 +43,16 @@ function compareLists(record, refused, startBlob) {
  * file is missing from it, or the record in force or an approved list is not among them).
  * Whole files are compared, so a changed source file with tests inside it counts as a changed test,
  * even if its tests did not change: such a false refusal is missed, never invented.
+ * refusal_faults (tamma-desktop #1135) names the lists whose hash differed though no file did. A run
+ * on this machine (engine 'local') goes on then, so such a list was not refused and does not count;
+ * Tamma AI still refuses it.
  * startBlob(file) is the file's blob in the start commit, null when it was not there.
  */
-export function judgeRefusal(facts, startBlob) {
+export function judgeRefusal(facts, startBlob, engine) {
   const unknown = { verdict: 'unknown', changed: [], only_in_one_list: [] };
-  const [first, ...later] = facts?.red_snapshots ?? [];
+  const [first, ...kept] = facts?.red_snapshots ?? [];
+  const cleared = new Set(engine === 'local' ? (facts?.refusal_faults ?? []).map((f) => f.step_sha256) : []);
+  const later = kept.filter((s) => !cleared.has(s.sha256));
   if (!first || !later.length) return unknown;
   const approved = new Set((facts.approved_red_changes ?? []).map((a) => a.sha256));
   const records = [first, ...later.filter((s) => approved.has(s.sha256))];
@@ -74,12 +79,12 @@ export function testsEditedRefusals(events, { store, projectDir }) {
   const facts = new Map();
   let error = null;
   try {
-    for (const r of queryStore(store, 'select run_id, facts from dev_run_data')) facts.set(r.run_id, JSON.parse(r.facts));
+    for (const r of queryStore(store, 'select d.run_id, d.facts, r.engine from dev_run_data d left join dev_runs r on r.run_id = d.run_id')) facts.set(r.run_id, { ...JSON.parse(r.facts), engine: r.engine });
   } catch (e) { error = String(e.message ?? e); }
   return [...byRun].map(([runId, at]) => {
     const f = facts.get(runId);
     let j;
-    try { j = judgeRefusal(f, blobAt(projectDir, f?.base_oid)); } catch (e) { j = { verdict: 'unknown', changed: [], only_in_one_list: [], error: String(e.message ?? e) }; }
+    try { j = judgeRefusal(f, blobAt(projectDir, f?.base_oid), f?.engine); } catch (e) { j = { verdict: 'unknown', changed: [], only_in_one_list: [], error: String(e.message ?? e) }; }
     return { run_id: runId, refused_at: at, ...j, ...(f ? {} : { facts_gone: true }), ...(error ? { error } : {}) };
   });
 }
