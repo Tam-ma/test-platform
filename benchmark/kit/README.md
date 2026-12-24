@@ -512,7 +512,9 @@ two lists of test files the app kept (`tests_edited_refusals` in the results fil
 refused work with that reason and no test file had changed, the run fails: the check
 `tests_edited_refusal` is added to `kit_checks` with the reason, and `kit_checks.pass` is false. It
 says something about the app, not the work: it is not counted as a false "done". When the app kept
-no second list, the verdict is `unknown` and nothing fails. `amend-results.mjs --refusals` checks
+no second list, or two that are the same, the verdict is `unknown` and nothing fails. A list the app cleared itself
+(`refusal_faults`, from tamma-desktop #1135) was not refused in a run on this machine, so it does not
+count there. `amend-results.mjs --refusals` checks
 finished runs again, as long as the run's events and app store are kept (`retain-runs.mjs` removes them).
 
 ## Known limits
