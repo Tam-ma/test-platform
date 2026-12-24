@@ -7,15 +7,22 @@ import path from 'node:path';
 import { DaemonClient, startDaemon, stopDaemon } from './daemon.mjs';
 import { readJson, sleep } from './util.mjs';
 
-const keyOf = (p) => p?.key ?? (p?.role && p?.action ? `${p.role}/${p.action}` : null);
+// 0.1.71 writes a key as roles/<role>/<action>; the store's index and earlier builds as <role>/<action>.
+const keyOf = (p) => p?.key?.replace(/^roles\//, '') ?? (p?.role && p?.action ? `${p.role}/${p.action}` : null);
 
-/** `answer`: the daemon's `config.prompts`; `indexKeys`: the prompts the downloaded index lists. */
-export function promptProblems(answer, indexKeys = []) {
-  const have = new Set((answer?.prompts ?? []).map(keyOf).filter(Boolean));
+/**
+ * `answer`: the daemon's `config.prompts`; `indexKeys`: the prompts the downloaded index lists;
+ * `taken`: those whose saved copy is right. 0.1.71 does not list every prompt it took (none of the
+ * roles orchestrator and reviewer), and lists the ones it refused.
+ */
+export function promptProblems(answer, indexKeys = [], taken = []) {
+  const refused = new Set((answer?.refused ?? []).map((k) => String(k?.key ?? k).replace(/^roles\//, '')));
+  const have = new Set((answer?.prompts ?? []).map(keyOf).filter((k) => k && !refused.has(k)));
   const wire = (role) => (answer?.wire_roles ?? []).find((w) => w.role === role)?.wire_role ?? role;
   const steps = answer?.stages ?? [];
   const without = steps.filter((s) => !have.has(`${s.role}/${s.action}`) && !have.has(`${wire(s.role)}/${s.action}`)).map((s) => `${s.role}/${s.action}`);
-  const unread = indexKeys.filter((k) => !have.has(k));
+  const saved = new Set(taken);
+  const unread = indexKeys.filter((k) => refused.has(k) || !(have.has(k) || saved.has(k)));
   const problems = [];
   if (!have.size) problems.push('the app has no role prompts');
   if (without.length) problems.push(`${without.length} of ${steps.length} steps have no prompt, for example ${without.slice(0, 3).join(', ')}`);
@@ -50,6 +57,21 @@ export function savedIndex(home) {
   return { seq: null, keys: [], taken: [] };
 }
 
+/** The whole of `config.prompts`: 0.1.71 answers in pages when the list is long. */
+async function listPrompts(client) {
+  const first = await client.tryCall('config.prompts', {});
+  if (!first.ok) return first;
+  const prompts = [...(first.result.prompts ?? [])];
+  for (let after = first.result.next_after; after;) {
+    const page = await client.tryCall('config.prompts', { after });
+    if (!page.ok) return page;
+    prompts.push(...(page.result.prompts ?? []));
+    if (page.result.next_after === after) return { ok: false, error: `the list of prompts does not go on after ${after}` };
+    after = page.result.next_after;
+  }
+  return { ok: true, result: { ...first.result, prompts } };
+}
+
 /**
  * Waits until the daemon on `home` has every prompt the store lists, and says what is missing if it
  * does not get there. `seconds`: how long that took (a new data folder downloads about 50 s).
@@ -61,7 +83,7 @@ export async function waitForPrompts({ client, home, waitMs = 240000, stalledMs 
   let changedAt = from;
   let head = null; // the steps the build plans with, from an answer small enough to come through
   for (;;) {
-    let r = await client.tryCall('config.prompts', {});
+    let r = await listPrompts(client);
     if (r.ok) head = r.result;
     else if (/frame ceiling/.test(r.error)) {
       // With most prompts loaded, 0.1.70's list is larger than one answer may be: count its saved copies.
@@ -72,12 +94,13 @@ export async function waitForPrompts({ client, home, waitMs = 240000, stalledMs 
     const prompts = (r.result.prompts ?? []).length;
     // Builds before the store carry their prompts and name no store.
     if (r.result.source !== 'r2_store') return done({ ok: prompts > 0, source: 'built in', prompts, problems: prompts ? [] : ['the app has no role prompts'] });
-    const listed = savedIndex(home).keys;
-    const problems = promptProblems(r.result, listed);
+    const { keys: listed, taken } = savedIndex(home);
+    const problems = promptProblems(r.result, listed, taken);
     if (!listed.length) problems.unshift('the flow store index was not downloaded');
     if (!(r.result.stages ?? []).length) problems.push('the app did not say which steps it plans with');
     if (Array.isArray(r.result.downloading) ? r.result.downloading.length : r.result.downloading) problems.push('the prompts were still downloading');
-    if (prompts + listed.length !== last) [last, changedAt] = [prompts + listed.length, Date.now()];
+    const got = prompts + listed.length + taken.length;
+    if (got !== last) [last, changedAt] = [got, Date.now()];
     // Nothing new for a while with the index already here: more waiting will not help. (One request
     // may take 30 s, and the app tries a failed download again after about 60 s.)
     if (!problems.length || Date.now() - from > waitMs || (listed.length && Date.now() - changedAt > stalledMs)) {
