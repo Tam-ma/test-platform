@@ -29,6 +29,9 @@ function compareLists(record, refused, startBlob) {
     const was = record.has(file) ? record.get(file) : startBlob(file);
     if ((was ?? null) !== (refused.get(file) ?? null)) changed.push(file);
   }
+  // The same files with the same blobs, yet another hash: something the lists leave out differs (a
+  // symlink, say). The app refuses that, and the lists cannot show whether it was right.
+  if (!oneList.length) unclear = true;
   return { verdict: changed.length ? 'real' : unclear ? 'unknown' : 'false', changed, one_list: oneList };
 }
 
@@ -40,7 +43,7 @@ function compareLists(record, refused, startBlob) {
  * record it may have been refused against, and only what holds for all of them counts.
  * Returns { verdict, changed, only_in_one_list }: 'false' (at least one refusal with nothing changed),
  * 'real' (a test file changed every time) or 'unknown' (the app kept no list of the refused tests, a
- * file is missing from it, or the record in force or an approved list is not among them).
+ * file is missing from it, both lists are the same, or the record in force or an approved list is not among them).
  * Whole files are compared, so a changed source file with tests inside it counts as a changed test,
  * even if its tests did not change: such a false refusal is missed, never invented.
  * refusal_faults (tamma-desktop #1135) names the lists whose hash differed though no file did. A run

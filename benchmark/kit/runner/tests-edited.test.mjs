@@ -25,6 +25,7 @@ test('a refusal is false when only the lists differ, real when a test did, unkno
   assert.equal(verdict([TESTS, [TESTS[0]]]), 'unknown', 'gone from the list: deleted or only not listed');
   assert.equal(verdict([TESTS, [['test/ics.test.js', null], TESTS[1]]]), 'real', 'a deleted test is a change');
   assert.equal(verdict([TESTS]), 'unknown');
+  assert.equal(verdict([TESTS, TESTS]), 'unknown', 'same lists, another hash: a symlink may have changed');
   assert.equal(judgeRefusal(undefined, start).verdict, 'unknown');
 });
 
