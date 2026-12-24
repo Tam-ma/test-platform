@@ -238,7 +238,7 @@ test('run cards: counted per reason with the time Tamma waited; what the Orchest
 test('the person gets the card rules: edited tests are approved only when the request asks for the change', () => {
   assert.match(STOP_CARD_RULE, /"Approve the change to the tests" only when .* your request asks for exactly that/);
   assert.match(STOP_CARD_RULE, /Otherwise, or when you can't tell, choose "Restore the tests and try again"/);
-  assert.match(STOP_CARD_RULE, /the choice that stops it is "Stop this run", among the card's choices/);
+  assert.match(STOP_CARD_RULE, /the choice that stops it is one of the card's choices, labelled "Cancel" or "Stop this run"/);
   assert.match(STOP_CARD_RULE, /The "Cancel" at the top of the card.* stays off limits/);
   const words = policyInWords(readJson(path.join(KIT_DIR, 'config', 'policy.json')), { id: 't', hidden: {} }, { project: '/p', worktrees: '/w' });
   assert.ok(words.includes(STOP_CARD_RULE));
