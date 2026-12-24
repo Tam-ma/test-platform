@@ -8,7 +8,7 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { scrubBenchSecrets } from './util.mjs';
-import { TESTS_EDITED } from './limits.mjs';
+import { TESTS_EDITED, workPasses } from './limits.mjs';
 import { queryStore } from './store-read.mjs';
 
 const blobAt = (projectDir, base) => (file) => {
@@ -18,10 +18,12 @@ const blobAt = (projectDir, base) => (file) => {
 };
 
 /** One refused list against the record it was refused against: { verdict, changed, one_list }. */
-function compareLists(record, refused, startBlob) {
+function compareLists(recordEntry, refusedEntry, startBlob) {
+  const [record, refused] = [new Map(recordEntry.files), new Map(refusedEntry.files)];
   const changed = [];
   const oneList = [];
-  let unclear = false;
+  // Symlinked tests are named beside the list (from 0.1.71), without what they point to.
+  let unclear = [recordEntry, refusedEntry].some((s) => s.symlinks?.length);
   for (const file of new Set([...record.keys(), ...refused.keys()])) {
     if (!record.has(file) || !refused.has(file)) oneList.push(file);
     // Gone from the refused list: deleted, or only not listed. The app does not say which.
@@ -62,7 +64,7 @@ export function judgeRefusal(facts, startBlob, engine) {
   if (!records.some((s) => s.sha256 === facts.red_tests_sha256)) return unknown;
   if ([...approved].some((sha) => !records.some((s) => s.sha256 === sha))) return unknown;
   const found = later.map((s) => {
-    const all = records.filter((r) => r !== s).map((r) => compareLists(new Map(r.files), new Map(s.files), startBlob));
+    const all = records.filter((r) => r !== s).map((r) => compareLists(r, s, startBlob));
     return all.every((x) => x.verdict === all[0].verdict) ? all[0] : { ...all[0], verdict: 'unknown' };
   });
   const verdict = ['false', 'unknown', 'real'].find((v) => found.some((x) => x.verdict === v));
@@ -94,7 +96,7 @@ export function testsEditedRefusals(events, { store, projectDir }) {
 
 /**
  * Put the finding on the result. A false refusal fails the run (kit_checks), with the reason; one
- * that cannot be judged is only recorded. Safe to run again. Returns the failing check's detail, or null.
+ * that cannot be judged is only recorded, and takes back an earlier check's failure. Safe to run again. Returns the failing check's detail, or null.
  */
 export function applyTestsEdited(result, refusals) {
   // What an earlier check judged stays only when the app's facts are gone; else the new verdict counts.
@@ -103,7 +105,16 @@ export function applyTestsEdited(result, refusals) {
   result.tests_edited_refusals = refusals;
   const wrong = refusals.filter((r) => r.verdict === 'false');
   const kit = result.kit_checks;
-  if (!wrong.length || !kit) return null;
+  if (!kit) return null;
+  if (!wrong.length) {
+    if (!(kit.checks ?? []).some((c) => c.id === TESTS_EDITED)) return null;
+    const pass = workPasses(result);
+    kit.checks = kit.checks.filter((c) => c.id !== TESTS_EDITED);
+    // A run that failed the leak check stays failed.
+    kit['pass_before_leak_check' in kit ? 'pass_before_leak_check' : 'pass'] = pass;
+    if (result.failures) result.failures = result.failures.filter((f) => f.stage !== 'false_refusal');
+    return null;
+  }
   const detail = wrong.map((r) => `Tamma refused the work ${r.refused_at.length} time(s) as "tests edited" from ${r.refused_at[0]}, at least once when no test file had changed${r.only_in_one_list.length ? `; on only one of the two lists it compared: ${r.only_in_one_list.join(', ')}` : ''}`).join(' | ');
   kit.checks = [...(kit.checks ?? []).filter((c) => c.id !== TESTS_EDITED), { id: TESTS_EDITED, ok: false, detail }];
   kit.pass = false;

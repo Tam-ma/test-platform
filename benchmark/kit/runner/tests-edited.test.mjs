@@ -41,6 +41,27 @@ test('a refusal is false only when that holds for every record it may have been 
   assert.equal(verdict([TESTS, [ROOMS, ...TESTS]], { red_tests_sha256: 'newer' }), 'unknown');
 });
 
+test('a symlinked test beside the lists may be what changed', () => {
+  const kept = facts([TESTS, [ROOMS, ...TESTS]]);
+  kept.red_snapshots[1].symlinks = [];
+  assert.equal(judgeRefusal(kept, start).verdict, 'false');
+  kept.red_snapshots[1].symlinks = ['test/link.test.js'];
+  assert.equal(judgeRefusal(kept, start).verdict, 'unknown');
+  kept.red_snapshots[1].files = [EDITED, TESTS[1]];
+  assert.equal(judgeRefusal(kept, start).verdict, 'real');
+});
+
+test('a run is no longer failed when a new check takes the false refusal back', () => {
+  const run = (kit, ok = true) => ({ failures: [{ stage: 'other' }, { stage: 'false_refusal' }], kit_checks: { pass: false, ...kit, checks: [{ id: 'npm_test', ok }, { id: 'tests_edited_refusal', ok: false }] } });
+  const again = (r) => { assert.equal(applyTestsEdited(r, [{ run_id: 'c', refused_at: ['1'], verdict: 'unknown' }]), null); return r; };
+  const r = again(run());
+  assert.deepEqual([r.kit_checks.pass, r.kit_checks.checks.length, r.failures], [true, 1, [{ stage: 'other' }]]);
+  assert.equal(again(run({}, false)).kit_checks.pass, false, 'the work itself fails');
+  assert.equal(again(run({ error: 'timed out' })).kit_checks.pass, false);
+  const leaked = again(run({ pass_before_leak_check: false })).kit_checks;
+  assert.deepEqual([leaked.pass, leaked.pass_before_leak_check], [false, true], 'a leak still fails it');
+});
+
 test('a list Tamma cleared itself was refused on Tamma AI only', () => {
   const kept = facts([TESTS, [ROOMS, ...TESTS], [EDITED, TESTS[1]]], { refusal_faults: [{ held_sha256: 's0', step_sha256: 's1' }] });
   assert.equal(judgeRefusal(kept, start, 'local').verdict, 'real', 'only the real edit was refused');
