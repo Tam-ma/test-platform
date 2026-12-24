@@ -236,17 +236,22 @@ test('prompt check: 0.1.71 names keys roles/..., lists refused prompts, leaves s
   const prompts = [{ key: 'roles/architect/plan' }, { key: 'roles/tester/write' }];
   assert.deepEqual(promptProblems({ stages, prompts }, index, index), []);
   assert.match(promptProblems({ stages, prompts }, index, index.slice(0, 2)).join(), /did not take 1 of the 3/, 'neither listed nor saved');
+  assert.match(promptProblems({ stages, prompts: [{ ...prompts[0], fallback: 'refused' }, prompts[1]] }, index, index)[0], /1 of 1 steps have no prompt/);
   assert.equal(promptProblems({ stages, prompts, refused: ['architect/plan'] }, index, index).length, 2, 'refused: the step has no prompt, though it is listed and saved');
 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'kit-pages-'));
   const dir = path.join(home, 'flows', 'abc', 'prompts');
   const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
-  for (const k of index) { fs.mkdirSync(path.dirname(path.join(dir, k)), { recursive: true }); fs.writeFileSync(path.join(dir, `${k}.md`), k); }
-  fs.writeFileSync(path.join(home, 'flows', 'abc', 'index.json'), JSON.stringify({ payload: Buffer.from(JSON.stringify({ seq: 2, prompts: Object.fromEntries(index.map((k) => [k, { sha256: sha(k) }])) })).toString('base64') }));
-  const page = (p, next_after) => ({ ok: true, result: { source: 'r2_store', stages, prompts: [p], next_after } });
-  const client = { tryCall: async (_m, { after }) => (after ? page(prompts[1], null) : { ...page(prompts[0], 'roles/architect/plan') }) };
+  const file = (k) => (k.startsWith('orch') ? `${k}/${sha(k)}.md` : `${k}.md`); // the index may name a file by its hash
+  for (const k of index) { fs.mkdirSync(path.dirname(path.join(dir, file(k))), { recursive: true }); fs.writeFileSync(path.join(dir, file(k)), k); }
+  fs.writeFileSync(path.join(home, 'flows', 'abc', 'index.json'), JSON.stringify({ payload: Buffer.from(JSON.stringify({ seq: 2, prompts: Object.fromEntries(index.map((k) => [k, { sha256: sha(k), ...(k.startsWith('orch') ? { path: `prompts/${file(k)}` } : {}) }])) })).toString('base64') }));
+  const page = (p, next_after, seq = 2) => ({ ok: true, result: { source: 'r2_store', seq, stages, prompts: [p], next_after } });
+  const asked = [];
+  // The store changes after the first page: the list starts again.
+  const client = { tryCall: async (_m, { after }) => { asked.push(after ?? 'start'); return after ? page(prompts[1], null) : page(prompts[0], 'roles/architect/plan', asked.length === 1 ? 1 : 2); } };
   const r = await waitForPrompts({ client, home, everyMs: 1, stalledMs: 5 });
   assert.deepEqual([r.ok, r.prompts, r.listed], [true, 2, 3]);
+  assert.deepEqual(asked, ['start', 'roles/architect/plan', 'start', 'roles/architect/plan']);
   const stuck = { tryCall: async () => page(prompts[0], 'roles/architect/plan') };
   assert.equal((await waitForPrompts({ client: stuck, home, everyMs: 1 })).ok, false, 'a list that never ends');
   fs.rmSync(home, { recursive: true, force: true });

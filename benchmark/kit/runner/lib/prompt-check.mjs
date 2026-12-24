@@ -17,7 +17,8 @@ const keyOf = (p) => p?.key?.replace(/^roles\//, '') ?? (p?.role && p?.action ? 
  */
 export function promptProblems(answer, indexKeys = [], taken = []) {
   const refused = new Set((answer?.refused ?? []).map((k) => String(k?.key ?? k).replace(/^roles\//, '')));
-  const have = new Set((answer?.prompts ?? []).map(keyOf).filter((k) => k && !refused.has(k)));
+  // `fallback`: another prompt answers for it.
+  const have = new Set((answer?.prompts ?? []).filter((p) => !p?.fallback).map(keyOf).filter((k) => k && !refused.has(k)));
   const wire = (role) => (answer?.wire_roles ?? []).find((w) => w.role === role)?.wire_role ?? role;
   const steps = answer?.stages ?? [];
   const without = steps.filter((s) => !have.has(`${s.role}/${s.action}`) && !have.has(`${wire(s.role)}/${s.action}`)).map((s) => `${s.role}/${s.action}`);
@@ -44,7 +45,7 @@ export function savedIndex(home) {
       if (!prompts) continue;
       const taken = Object.keys(prompts).filter((key) => {
         try {
-          return crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, d, 'prompts', `${key}.md`))).digest('hex') === prompts[key].sha256;
+          return crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, d, prompts[key].path ?? `prompts/${key}.md`))).digest('hex') === prompts[key].sha256;
         } catch {
           return false;
         }
@@ -58,13 +59,15 @@ export function savedIndex(home) {
 }
 
 /** The whole of `config.prompts`: 0.1.71 answers in pages when the list is long. */
-async function listPrompts(client) {
+async function listPrompts(client, tries = 3) {
   const first = await client.tryCall('config.prompts', {});
   if (!first.ok) return first;
   const prompts = [...(first.result.prompts ?? [])];
   for (let after = first.result.next_after; after;) {
     const page = await client.tryCall('config.prompts', { after });
     if (!page.ok) return page;
+    // The store changed meanwhile: what the first page says is refused or downloading is out of date.
+    if (page.result.seq !== first.result.seq) return tries > 1 ? listPrompts(client, tries - 1) : { ok: false, error: 'the store kept changing while it was listed' };
     prompts.push(...(page.result.prompts ?? []));
     if (page.result.next_after === after) return { ok: false, error: `the list of prompts does not go on after ${after}` };
     after = page.result.next_after;
