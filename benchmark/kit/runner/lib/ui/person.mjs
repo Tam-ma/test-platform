@@ -53,11 +53,13 @@ export function policyInWords(policy, task, places) {
   return [
     `- If the Orchestrator asks to start the work (a start approval, "Start …?", "Approve"), approve it.`,
     `- Plans, documents, reviews, merges and other decisions the app asks you to accept: accept / approve them, except a change to tests written earlier (see the rule for a stuck run's card).`,
+    // From 0.1.72 only the word alone approves in chat (TammaDesktop #1109); earlier builds take it too.
+    `- To approve something, press Approve on its card. If you approve in the chat instead, send the one word "approve" as the whole message, with nothing before or after it: "looks good" or "yes, go ahead" may not count. If the app says it is not approved yet, do what it says there.`,
     clarRule,
     `- If the app asks you to confirm a project setting it found or proposes (for example a command to run), confirm it. If it asks you to type one, use only what the request above says; if the request does not say, answer that you don't know.`,
     escRule,
     STOP_CARD_RULE,
-    `- If the Orchestrator answers without starting any work, say exactly "${policy.start.nudge_text}" once. If it still does not start, call finish with outcome "failed".`,
+    `- If the Orchestrator answers without starting any work and is not waiting for your approval or an answer, say exactly "${policy.start.nudge_text}" once. If it still does not start, call finish with outcome "failed".`,
     `- Tool approvals (an agent asks to use a tool): choose "allow once" (never "always") for: read-only tools (${t.allow_tools_always.join(', ')});`,
     `  file edits (${t.allow_edit_tools.join(', ')}) inside the project folder ${places.project} or inside Tamma's worktrees ${places.worktrees}, but never inside a .git folder;`,
     `  shell commands, unless they use sudo, curl, wget, ssh, scp, nc, git push / git remote / git config --global, npm publish / login / adduser, rm -rf on / or ~ or $HOME, chmod -R, killall, osascript, open -a, defaults write or launchctl.`,
