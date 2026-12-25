@@ -52,7 +52,7 @@ export function readTurns(turns, events = []) {
     const wf = String(first.event.workflow_id ?? '');
     out.push({
       id,
-      stage: stage.get(id) ?? (/^orc-/.test(wf) ? 'orchestrator' : wf.split(':')[1] || (/^investigation-/.test(wf) ? 'investigation' : 'other')),
+      stage: stage.get(id) ?? (/^orc-judge-/.test(wf) ? 'orchestrator judge' : /^orc-/.test(wf) ? 'orchestrator' : wf.split(':')[1] || (/^investigation-/.test(wf) ? 'investigation' : 'other')),
       role: res.executed_role ?? null,
       account: res.selected?.instance_id ?? null,
       model: res.model_reported ?? res.model_launched ?? null,
@@ -89,6 +89,20 @@ function turnsFromResult(result) {
     span: [ms(t.started_at), ms(t.started_at) + t.seconds * 1000], status: t.ok === false ? 'failed' : 'finished', error: null,
     output_tokens: t.output_tokens ?? null, calls: [],
   })).sort((a, b) => a.span[0] - b.span[0]);
+}
+
+/**
+ * Whether the app's own visual check really ran: "ran", "partly" (the page was checked, but the
+ * click-through was not), "not done", or null when the app recorded none. The last check counts.
+ */
+export function visualCheck(events) {
+  const all = (events ?? []).filter((e) => e.type === 'WORKFLOW.VISUAL_VERIFY.COMPLETED').map(payloadOf);
+  if (!all.length) return null;
+  const p = all.at(-1);
+  const clicked = p.checks?.interactions?.executed_count ?? 0;
+  const why = p.flow_skipped_reason ?? null;
+  const ran = p.skipped || !p.screenshot_count ? 'not done' : clicked > 0 || p.flow_no_flow ? 'ran' : 'partly';
+  return { ran, times: all.length, status: p.status ?? null, passed: p.passed ?? null, clicked, reason: ran === 'ran' ? null : oneLine(why ?? p.summary, 300), blocks: p.blocks_completion ?? null };
 }
 
 const STEP = /^(DEVRUN|REQUIREMENTS)\.RUN\.(STARTED|STEPPED|COMPLETED|ESCALATED|HALTED)$/;
@@ -169,7 +183,7 @@ const group = (list, key, more = () => ({})) => {
 /** A run on a Mac this busy cannot prove a time: its load average was over half its cores. */
 export const isBusy = (load) => (load?.cores && Number.isFinite(load.mean) ? load.mean > load.cores / 2 : null);
 
-export function analyseRun({ result, events = null, turns = null, previous = null, beatMinutes = null }) {
+export function analyseRun({ result, events = null, turns = null, previous = null, previousEvents = null, beatMinutes = null }) {
   const missing = [];
   if (!events?.length) missing.push('app events: the steps, retries and waits below are incomplete');
   const recorded = turnsFromResult(result);
@@ -196,6 +210,7 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
   });
   // Output tokens per second of model time: low on a slow model or Mac; normal with many tokens means a wordy step.
   const written = inWindow.filter((t) => t.output_tokens > 0);
+  const judged = inWindow.filter((t) => t.stage === 'orchestrator judge');
   const steps = window ? runSteps(events ?? [], window, inWindow, waits) : [];
   const breakdown = window && turns?.ids?.().length
     ? timeBreakdown({ events: events ?? [], turns, waits: waitList, from, to })
@@ -223,10 +238,12 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
     },
     previous: previous && {
       run_id: previous.run_id, app_version: previous.app?.version ?? null, outcome: previous.outcome, wall_s: previous.wall_time_s,
-      busy_mac: isBusy(previous.machine_load), by_stage: previous.time_breakdown?.by_stage ?? [],
+      busy_mac: isBusy(previous.machine_load), events_known: Boolean(previousEvents?.length), visual_check: visualCheck(previousEvents), by_stage: previous.time_breakdown?.by_stage ?? [],
     },
     machine: { ...(result.machine_load ?? {}), busy },
     models: result.stage_models ?? {},
+    visual_check: events?.length ? visualCheck(events) : null,
+    orchestrator_judge: { turns: judged.length, failed: judged.filter((t) => t.status === 'failed').length },
     fallbacks: (result.role_fallbacks?.fallbacks ?? []).map((f) => ({ role: f.role, ran_on: f.ran_on, reason: oneLine(f.reason, 200) })),
     steps,
     by_stage: breakdown?.by_stage ?? [],
@@ -274,6 +291,13 @@ export function analysisMarkdown(a, cause = null) {
   const M = a.machine;
   out.push(M.busy == null ? '- **Machine load:** not recorded' : `- **Machine load:** mean ${M.mean}, highest ${M.max}, on ${M.cores} cores${M.busy ? '. **Measured on a busy Mac: this time cannot prove a win over Opus.**' : ''}`);
   out.push(`- **Models:** ${Object.entries(a.models).map(([r, u]) => `${r}: ${Object.entries(u).map(([k, n]) => `${k} (${n})`).join(', ')}`).join('; ') || 'none ran'}`);
+  const seen = (v) => (v ? `${v.ran}${v.reason ? ` (${v.reason})` : ''}` : 'never reached');
+  const known = !a.missing.some((m) => m.startsWith('app events'));
+  out.push(`- **Tamma's visual check:** ${known ? seen(a.visual_check) : 'not known'}`);
+  if (a.orchestrator_judge.failed) out.push(`- **Tamma's Orchestrator judge:** ${a.orchestrator_judge.failed} of its ${a.orchestrator_judge.turns} turns failed`);
+  if (known && a.previous?.events_known && a.visual_check?.ran !== a.previous.visual_check?.ran) {
+    out.push(`- **Not a fair comparison:** the previous run's visual check: ${seen(a.previous.visual_check)}`);
+  }
   for (const f of a.failures) out.push(`- **Failure, ${f.stage}:** ${f.reason}`);
   for (const m of a.missing) out.push(`- **Missing:** ${m}`);
   out.push('', '## Cause', '', (cause ?? CAUSE_TEMPLATE).trim(), '');

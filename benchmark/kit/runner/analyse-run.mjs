@@ -22,6 +22,7 @@ const isRun = (f) => /^s\d+__orch-.+__run-\d+\.json$/.test(f);
 const list = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
 const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
+const eventsOf = (r) => { const raw = r.artifacts?.events ? readJson(r.artifacts.events) : null; return Array.isArray(raw) ? raw : raw?.events ?? null; };
 const limits = readJson(new URL('../config/policy.json', import.meta.url)).limits.beat_minutes;
 const outDir = path.join(dir, 'analysis');
 fs.mkdirSync(outDir, { recursive: true });
@@ -34,10 +35,10 @@ for (const f of files) {
   const parent = path.dirname(dir);
   const others = list(parent).filter((d) => d.startsWith('results')).flatMap((d) => list(path.join(parent, d)).filter(isRun).map((x) => path.join(parent, d, x)))
     .filter((x) => x !== path.join(dir, f)).map(readJson).filter(Boolean);
-  const raw = result.artifacts?.events ? readJson(result.artifacts.events) : null;
+  const previous = previousRun(result, others);
   const turnsDir = result.artifacts?.data_folder && path.join(result.artifacts.data_folder, 'turns', result.configuration?.project_id || 'default');
   const analysis = analyseRun({
-    result, events: Array.isArray(raw) ? raw : raw?.events ?? null, turns: turnsDir ? turnTranscripts(turnsDir) : null, previous: previousRun(result, others), beatMinutes: limits[result.task?.id] ?? null,
+    result, events: eventsOf(result), turns: turnsDir ? turnTranscripts(turnsDir) : null, previous, previousEvents: previous && eventsOf(previous), beatMinutes: limits[result.task?.id] ?? null,
   });
   const base = path.join(outDir, f.slice(0, -'.json'.length));
   fs.writeFileSync(`${base}.json`, `${JSON.stringify(analysis, null, 2)}\n`);

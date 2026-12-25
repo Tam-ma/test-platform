@@ -202,7 +202,8 @@ that was.
 for every run: finished, cut at the time limit, failed or never started. They give the steps in order
 with model, tool and waiting time, the longest turns and what they ran, steps done again and why,
 gaps with nobody working, failed turns, the machine load, and the time next to Opus alone and to the
-previous run with the same models. What a run did not leave behind is listed as missing. A run with
+previous run with the same models, and whether Tamma's own visual check really ran (a run that
+skipped it is not compared as an equal). What a run did not leave behind is listed as missing. A run with
 no result file gets `analysis/no-result.md`; add `--log <file>` to include the end of its log.
 
 The **cause** is written by whoever looks at the run: put it in `analysis/<run>.cause.md` and run the

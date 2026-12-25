@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analyseRun, analysisMarkdown, likeWithLike, previousRun } from './lib/run-analysis.mjs';
+import { analyseRun, analysisMarkdown, likeWithLike, previousRun, visualCheck } from './lib/run-analysis.mjs';
 import { turnTranscripts } from './lib/ui/person-waits.mjs';
 
 const T0 = Date.parse('2026-01-01T10:00:00.000Z');
@@ -57,6 +57,7 @@ test('a cut run: steps in order that add up to the wall time, the retry, and wha
   assert.deepEqual(a.turns.total, 3);
   assert.deepEqual([a.turns.failed, a.turns.cut], [1, 1]);
   assert.equal(a.failed_turns[0].key, 'no sandbox');
+  assert.deepEqual(a.orchestrator_judge, { turns: 1, failed: 1 });
   assert.equal(a.at_the_end.step, 'coding: tdd');
   assert.deepEqual(a.at_the_end.turns[0].slowest_calls, [{ what: 'Read src/a.js', seconds: 50, unfinished: true }]);
   assert.deepEqual(a.nobody_working.map((g) => g.start_s).sort((x, y) => x - y), [0, 32, 90]);
@@ -101,6 +102,20 @@ test('the previous run is the latest earlier one with the same models; the revie
     earlier(5, { stage_models: other }), earlier(6, { outcome: 'not_started' }), earlier(7, { task: { id: 'other' } }), earlier(2000)]).run_id, 'r3');
   assert.equal(previousRun(now, [earlier(5, { stage_models: other })]), null);
   assert.equal(likeWithLike(result({ stage_models: { developer: { 'codex/undefined': 1 } } }), result({ stage_models: { developer: { 'codex/undefined': 1 } } })), false);
+});
+
+test('the visual check: ran, partly, not done or never reached, and a warning when two runs differ', () => {
+  const check = (more) => ev(150, 'WORKFLOW.VISUAL_VERIFY.COMPLETED', { screenshot_count: 1, checks: { interactions: { executed_count: 0 } }, ...more });
+  const partly = check({ flow_skipped_reason: 'planner error' });
+  const full = check({ checks: { interactions: { executed_count: 3 } } });
+  assert.equal(visualCheck([]), null);
+  assert.deepEqual([visualCheck([partly]).ran, visualCheck([partly]).reason], ['partly', 'planner error']);
+  assert.equal(visualCheck([partly, full]).ran, 'ran');
+  assert.equal(visualCheck([check({ skipped: true })]).ran, 'not done');
+  const md = (previousEvents) => analysisMarkdown(analyseRun({ result: result(), events: [...EVENTS, partly], turns, previous: result(), previousEvents, beatMinutes: 7.7 }));
+  assert.match(md([full]), /visual check:\*\* partly \(planner error\)[\s\S]*Not a fair comparison/);
+  assert.doesNotMatch(md([partly]), /Not a fair/);
+  assert.doesNotMatch(md(null), /Not a fair/);
 });
 
 test('the command: writes beside the result, keeps the written cause, and reports a folder with no result', () => {
