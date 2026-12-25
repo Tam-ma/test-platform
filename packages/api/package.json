@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@hono/zod-validator": "^0.9.1",
-    "@tsndr/cloudflare-worker-jwt": "^3.2.0",
+    "@tsndr/cloudflare-worker-jwt": "^4.0.0",
     "date-fns": "^4.1.0",
     "drizzle-orm": "^0.45.4",
     "express-validator": "^7.3.0",
