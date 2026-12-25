@@ -118,7 +118,8 @@ export function createSecretRedactor(initialSecrets = []) {
   const flexRegexes = [];
   const runs = new Set(); // every RUN consecutive words of a secret: a cut or quoted part is hidden too
   const RUN = 8;
-  const words = (s) => [...s.matchAll(/[\p{L}\p{N}]+/gu)].map((m) => ({ w: m[0].toLowerCase(), from: m.index, to: m.index + m[0].length }));
+  // A line break written as \n in JSON is a gap, not part of the next word; the offsets stay the same.
+  const words = (s) => [...s.replace(/\\+[nrt]/g, (m) => ' '.repeat(m.length)).matchAll(/[\p{L}\p{N}]+/gu)].map((m) => ({ w: m[0].toLowerCase(), from: m.index, to: m.index + m[0].length }));
   const runAt = (ws, i) => ws.slice(i, i + RUN).map((x) => x.w).join(' ');
   const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

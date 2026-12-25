@@ -60,9 +60,8 @@ export function createRequirementsReader({ request = '' } = {}) {
       'Take each sentence of your answers and of the request in turn. Find every place in the document about the same thing, the assumptions included, and compare the words: does it cover the same cases, or does it leave some out, add an exception or say otherwise? The document may say it right in one place and wrong in another; one wrong place is a contradiction. Write the comparison down in a line or two for each before you act.',
     ].join('\n'),
     /** A press on Approve before the document was read is refused. */
-    beforeClick(label, contains = null) {
-      const part = norm(contains);
-      if (label !== APPROVE_REQUIREMENTS && !(part.length >= 7 && norm(APPROVE_REQUIREMENTS).includes(part))) return null;
+    beforeClick(label) {
+      if (label !== APPROVE_REQUIREMENTS) return null;
       if (shown == null) return 'Read the whole requirements document first: call read_requirements. Then approve it, or object if it contradicts the request or an answer of yours.';
       shown = null;
       return null;
@@ -76,14 +75,19 @@ export function createRequirementsReader({ request = '' } = {}) {
       const answer = source === 'my_answer' ? answers.findLast((a) => norm(a.answer).includes(own)) : null;
       if (source === 'my_answer' && !answer) return no('said is not in an answer you gave about the product in this session; if there is none, there is nothing to object to');
       if (source !== 'my_answer' && !norm(request).includes(own)) return no('said is not in the request; quote its exact words');
-      const times = (objections.get(doc) ?? 0) + 1;
-      if (times > MAX_SAME || all >= MAX_ALL) return no('you have objected often enough: approve the document as it is');
-      objections.set(doc, times);
+      // A shorter or longer quote of the same words is the same contradiction.
+      const key = [...objections.keys()].find((k) => k.includes(doc) || doc.includes(k)) ?? doc;
+      const times = (objections.get(key) ?? 0) + 1;
+      const record = { document_says: String(document_says).trim(), source: answer ? 'my_answer' : 'request', question: answer?.question ?? null, request_says: answer ? null : String(said).trim(), times };
+      const enough = times > MAX_SAME || all >= MAX_ALL;
+      objections.set(key, times);
+      // A new contradiction still counts when there are no objections left to send.
+      if (enough) return { ...no('you have objected often enough: approve the document as it is'), ...(times === 1 ? { record } : {}) };
       all += 1;
       shown = null;
       // The whole answer, not the quoted part: only a whole answer is recognised and removed from the logs.
       const message = `The document says: "${String(document_says).trim()}". That contradicts ${answer ? `my answer: "${answer.answer}"` : `my request: "${String(said).trim()}"`}. Please correct it.`;
-      return { ok: true, message, record: { document_says: String(document_says).trim(), source: answer ? 'my_answer' : 'request', question: answer?.question ?? null, request_says: answer ? null : String(said).trim(), times } };
+      return { ok: true, message, record };
     },
   };
 }

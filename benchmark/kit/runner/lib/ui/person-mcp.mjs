@@ -260,12 +260,12 @@ async function runTool(name, args, entry, num) {
     }
     case 'object_to_requirements': {
       const o = requirements.object(args);
+      if (o.record && cfg.requirements_file) append(cfg.requirements_file, { at: new Date().toISOString(), ...o.record });
       if (!o.ok) {
         entry.ok = false;
         entry.error = o.error;
         return errorText(o.error);
       }
-      if (cfg.requirements_file) append(cfg.requirements_file, { at: new Date().toISOString(), ...o.record });
       return text(JSON.stringify({ message: o.message }));
     }
     case 'report_defect': {
@@ -368,8 +368,14 @@ async function runTool(name, args, entry, num) {
   }
   if (!ACTIONS.has(name)) return errorText(`unknown tool ${name}`);
   if (/click$/.test(name)) {
-    const label = args.target?.label ?? /^button (?:title=)?"([^"]*)"/.exec(refLines.get(args.target?.ref) ?? '')?.[1];
-    const refusal = requirements.beforeClick(label, args.target?.label_contains);
+    let label = args.target?.label ?? /^button (?:title=)?"([^"]*)"/.exec(refLines.get(args.target?.ref) ?? '')?.[1];
+    if (label == null && (args.target?.label_contains || args.target?.id)) {
+      // Named by a part of its label or by its id: look up which element that is.
+      const { ref, ...query } = args.target;
+      const f = await (await getClient()).call('find', query, { timeoutMs: 60000 });
+      label = f.ok ? f.result.matches?.[query.index ?? 0]?.label : null;
+    }
+    const refusal = requirements.beforeClick(label);
     if (refusal) {
       entry.ok = false;
       entry.error = refusal;

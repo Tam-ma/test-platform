@@ -150,6 +150,7 @@ async function session(leftover, steps) {
     if (cmd === 'type') box += args.text;
     if (cmd === 'key' && args.key === 'cmd+return') [sent, box] = [box, ''];
     if (cmd === 'tree') result.lines = statusLine.text;
+    if (cmd === 'find') result.matches = [{ label: args.id === 'ok' || args.label_contains === 'requirements' ? 'Approve requirements' : 'Approve plan' }];
     sock.write(`${JSON.stringify({ id, ok: true, result })}\n`);
   }));
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
@@ -217,11 +218,18 @@ test('person tools: a requirements document is read before it is approved, and a
   assert.deepEqual([kept.source, kept.document_says, kept.times], ['request', 'past meetings are not changed', 1]);
 });
 
+test('person tools: an approval by id or part of its label is held back too, another button is not', async () => {
+  const s = await session('', [{ label_contains: 'requirements' }, { id: 'ok' }, { label_contains: 'Approve' }].map((target) => ['click', { target }]));
+  assert.deepEqual(s.replies.map((r) => Boolean(r.isError)), [true, true, false]);
+});
+
 test('requirements: a cut or quoted part of a hidden answer is removed from the logs', () => {
   const r = createSecretRedactor(['Every later meeting in the series moves by the same amount, and none is left behind.']);
   const cut = r.redactString('my answer: "Every later meeting in the series moves by the same amo…" @1,1');
   assert.equal(cut, 'my answer: "[REDACTED_CLARIFICATION_ANSWER] amo…" @1,1');
   assert.equal(r.redactString('Every later meeting in the series stays'), 'Every later meeting in the series stays');
+  const line = r.redactString(JSON.stringify({ t: 'x\nEvery later meeting in the\nseries moves by the same\namount, including ones' }));
+  assert.equal(JSON.parse(line).t, 'x\n[REDACTED_CLARIFICATION_ANSWER], including ones');
 });
 
 test('requirements: an answer is quoted whole, is never written to the record, and is objected to twice at most', () => {
@@ -240,6 +248,12 @@ test('requirements: an answer is quoted whole, is never written to the record, a
   assert.match(object('Every later meeting moves').error, /often enough/);
   r.read('e1 text value="A second, different mistake." @1,1 9x9');
   assert.equal(r.object({ document_says: 'second, different mistake', source: 'my_answer', said: 'Every later meeting moves' }).record.times, 1);
+  // Requoted, it is the same contradiction; a new one is still recorded when no objection is left.
+  const quote = (document_says, text = document_says) => { r.read(`e1 text value="${text}" @1,1 9x9`); return r.object({ document_says, source: 'my_answer', said: 'Every later meeting moves' }); };
+  assert.equal(quote('A second, different mistake.').record.times, 2);
+  assert.match(quote('second, different').error, /often enough/);
+  const last = quote('a third mistake, never sent');
+  assert.deepEqual([last.ok, last.record.times], [false, 1]);
   const result = { failures: [] };
   applyRequirementsFaults(result, [{ ...first.record, at: 'x' }, { ...first.record, times: 2, at: 'y' }]);
   applyRequirementsFaults(result, []);
