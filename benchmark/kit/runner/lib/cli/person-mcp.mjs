@@ -56,6 +56,7 @@ const TOOLS = [
         question: { type: 'string', description: 'The exact question text shown by the app.' },
         about_ambiguity: { type: 'boolean', description: 'Literal boolean: true ONLY if the question genuinely asks about the task product ambiguity; false for any unrelated question.' },
         reason: { type: 'string', description: 'Short explanation of why about_ambiguity is true or false.' },
+        topics: { type: 'array', items: { type: 'string' }, description: 'The ids of the topics in your instructions that the question asks about, if any.' },
         question_id: { type: 'string', description: 'Optional question id shown by the CLI.' },
         message_id: { type: 'string', description: 'Optional chat message id.' },
         request_id: { type: 'string', description: 'Optional provider user-question request id.' },
@@ -214,7 +215,7 @@ async function runTool(name, args, entry, num) {
       // Register delivered hidden answers in memory so all subsequent delivery logs (timeline,
       // command logs, gaps, finish) redact them before writing to disk.
       if (data.redact === true || (data.answer && data.answer !== NON_AMBIGUITY_DEFAULT_ANSWER)) {
-        hiddenRedactor.add(data.answer);
+        for (const a of [data.answer, ...(data.answers ?? [])]) hiddenRedactor.add(a);
       }
       // Never write the hidden answer text into the MCP timeline on disk.
       entry.answered = true;

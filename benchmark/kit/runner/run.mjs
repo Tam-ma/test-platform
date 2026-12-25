@@ -28,7 +28,7 @@ import { drive } from './lib/drive.mjs';
 import { collectMetrics, loadPricing } from './lib/metrics.mjs';
 import { codingModels, formatCodingModels, roleFallbacks, stageModels } from './lib/role-fallbacks.mjs';
 import { evaluate } from './lib/evaluate.mjs';
-import { hasQuestionObservationEvidence, reconcileDaemonEscalations, summarizeRunAmbiguity } from './lib/ambiguity.mjs';
+import { answersVersion, hasQuestionObservationEvidence, reconcileDaemonEscalations, summarizeRunAmbiguity } from './lib/ambiguity.mjs';
 import { assertRunIsolation } from './lib/isolation.mjs';
 import { judgeRun } from './lib/judges.mjs';
 import { makeFixture } from './dryrun/fixture.mjs';
@@ -181,7 +181,7 @@ async function oneRun({ taskId, n }) {
     ranking: { id: rankingId(ranking), file: path.relative(KIT_DIR, rankingFile), taken_at: ranking.taken_at ?? null, taken_from: ranking.taken_from ?? null, saved_orders: (ranking.chains || []).length, accounts: ranking.accounts.map((a) => a.account) },
     judges: (roles.judges || []).map((j) => ({ name: j.name, model: j.model, tool: j.cli, account_folder: mask(String(j.env?.CLAUDE_CONFIG_DIR ?? '(tool default)')) })),
     automation_level: null,
-    task: { id: task.id, slug: task.slug, kind: task.kind, project: task.project, title: task.title, request: task.request },
+    task: { id: task.id, slug: task.slug, answers_version: answersVersion(task), kind: task.kind, project: task.project, title: task.title, request: task.request },
     run_index: n,
     app: { version: app.version, cli_version: app.cli_version, version_from: versionCheck.from, kit_written_for: setups.app_version ?? null, build: app.build, path: app.path, tammad_sha256: app.tammad_sha256, cli_sha256: app.cli_sha256, driven_through: app.driven_through },
     run_key: runKey,

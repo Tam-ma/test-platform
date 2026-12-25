@@ -229,7 +229,7 @@ export async function drive(
       workflow_id: out.workflow_id ?? null,
       ...ids,
     });
-    const { answer: _inMemoryAnswer, ...savedJudgment } = j;
+    const { answer: _inMemoryAnswer, answers: _inMemoryAnswers, ...savedJudgment } = j;
     out.question_judgments.push(savedJudgment);
     return j;
   };
@@ -547,7 +547,7 @@ export async function drive(
       let clarificationRecords = null;
       if (t.kind === 'clarification') {
         const questions = findQuestions(t);
-        let anyAboutAmbiguity = false;
+        const known = new Set(); // the product answers given
         const answerList = [];
         clarificationRecords = [];
         for (const q of questions) {
@@ -555,7 +555,7 @@ export async function drive(
           const qId = q.id ?? q.questionId ? String(q.id ?? q.questionId) : nextQuestionId();
           const qHash = questionTextHash(qText);
           const judged = await judgeQuestion(qText, 'daemon-clarification-gate', { task_id: t.task_id, question_id: qId });
-          if (judged.about_ambiguity === true) anyAboutAmbiguity = true;
+          for (const a of judged.answers) known.add(a);
           answerList.push({
             questionId: q.id ?? q.questionId,
             answer: judged.answer,
@@ -583,7 +583,7 @@ export async function drive(
           const qId = nextQuestionId();
           const qHash = questionTextHash(gateText);
           const judged = await judgeQuestion(gateText, 'daemon-clarification-gate', { task_id: t.task_id, question_id: qId });
-          anyAboutAmbiguity = judged.about_ambiguity === true;
+          for (const a of judged.answers) known.add(a);
           clarificationRecords.push({
             kind: 'clarification',
             action_key: t.action_key,
@@ -604,9 +604,7 @@ export async function drive(
         }
         params.response = 'accept';
         params.answers = answerList;
-        params.clarified_requirement = anyAboutAmbiguity && task.clarification_answer
-          ? `${task.request}\n\n${task.clarification_answer}`
-          : task.request;
+        params.clarified_requirement = [task.request, ...known].join('\n\n');
       } else if (t.kind === 'escalation') {
         escalationAnswers++;
         const escText = `${t.title ?? ''} ${t.summary ?? ''} ${t.reason ?? ''}`.trim();
@@ -640,7 +638,7 @@ export async function drive(
         params.response = policy.decisions.escalation.response;
         // Never leak clarification_answer on a generic escalation or unrelated question.
         params.feedback = escAboutAmbiguity === true && task.clarification_answer
-          ? policy.decisions.escalation.feedback.replace('{clarification_answer}', task.clarification_answer).trim()
+          ? policy.decisions.escalation.feedback.replace('{clarification_answer}', escJudged.answer).trim()
           : (escJudged?.answer || "I don't know; the ticket doesn't say. Use your best judgment and keep to the original request.");
         answer = `${params.response}: "${params.feedback}"`;
         questionMeta = {

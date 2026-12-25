@@ -171,10 +171,12 @@ export function likeWithLike(a, b) {
 
 /** Which rules the simulated person followed. Results from before the rules had a version have none. */
 const personRules = (r) => r.person_agent?.rules ?? null;
+/** Which product answers the person could give (task.json answers_version). Older results have none. */
+const answers = (r) => r.task?.answers_version ?? null;
 
-/** The latest comparable run that began before this one; one with the same person's rules comes first. */
+/** The latest comparable run that began before this one; one with the same person's rules and answers comes first. */
 export function previousRun(result, others) {
-  const same = (o) => personRules(o) === personRules(result);
+  const same = (o) => (personRules(o) === personRules(result)) + (answers(o) === answers(result));
   return others.filter((o) => o.run_id && o.started_at && ms(o.started_at) < ms(result.started_at)
     && Number.isFinite(o.wall_time_s) && !NOT_COMPARABLE.has(o.outcome) && likeWithLike(result, o))
     .sort((a, b) => same(b) - same(a) || ms(b.started_at) - ms(a.started_at))[0] ?? null;
@@ -199,7 +201,7 @@ const group = (list, key, more = () => ({})) => {
 /** A run on a Mac this busy cannot prove a time: its load average was over half its cores. */
 export const isBusy = (load) => (load?.cores && Number.isFinite(load.mean) ? load.mean > load.cores / 2 : null);
 
-export function analyseRun({ result, events = null, turns = null, previous = null, previousEvents = null, beatMinutes = null }) {
+export function analyseRun({ result, events = null, turns = null, previous = null, previousEvents = null, beatMinutes = null, beatAnswers = null }) {
   const missing = [];
   if (!events?.length) missing.push('app events: the steps, the steps done again and the holds are not known');
   const from = ms(result.timeline?.request_at);
@@ -240,6 +242,7 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
     schema: 'tamma-benchmark-run-analysis/1',
     run_id: result.run_id ?? null,
     task: result.task?.id ?? null,
+    answers_version: answers(result),
     app_version: result.app?.version ?? null,
     outcome: result.outcome ?? 'unknown',
     end_reason: result.end_reason ?? null,
@@ -250,12 +253,13 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
       setup_s: from && start ? sec(from - start) : null,
       after_s: window && Number.isFinite(ms(result.ended_at)) ? sec(Math.max(0, ms(result.ended_at) - to)) : null,
       opus_alone_s: limit,
-      beat_opus: limit == null || (finished && wall == null) ? null : !finished ? false : wall < limit ? (busy == null ? 'not proven: load not recorded' : busy ? 'not proven: busy Mac' : true) : false,
+      opus_same_answers: limit == null ? null : (beatAnswers ?? null) === answers(result),
+      beat_opus: limit == null || (finished && wall == null) ? null : !finished ? false : wall < limit ? ((beatAnswers ?? null) !== answers(result) ? 'not proven: Opus was timed with other product answers' : busy == null ? 'not proven: load not recorded' : busy ? 'not proven: busy Mac' : true) : false,
       split: breakdown?.wall_clock ?? null,
     },
     previous: previous && {
       run_id: previous.run_id, app_version: previous.app?.version ?? null, outcome: previous.outcome, wall_s: previous.wall_time_s,
-      busy_mac: isBusy(previous.machine_load), same_person: personRules(previous) === personRules(result), events_known: Boolean(previousEvents?.length), visual_check: visualCheck(previousEvents), by_stage: previous.time_breakdown?.by_stage ?? [],
+      busy_mac: isBusy(previous.machine_load), same_person: personRules(previous) === personRules(result), same_answers: answers(previous) === answers(result), events_known: Boolean(previousEvents?.length), visual_check: visualCheck(previousEvents), by_stage: previous.time_breakdown?.by_stage ?? [],
     },
     machine: { ...(result.machine_load ?? {}), busy },
     models: result.stage_models ?? {},
@@ -306,6 +310,7 @@ export function analysisMarkdown(a, cause = null) {
   out.push(`- **Outside the timed part:** ${t(T.setup_s)} before the request, ${t(T.after_s)} after the end (closing the app and scoring)`);
   const N = a.turns;
   out.push(`- **Turns:** ${N.total}, of which ${N.failed} failed and ${N.cut} were cut off; ${N.output_tokens} output tokens${N.tokens_per_model_s ? `, ${N.tokens_per_model_s} per second of model time` : ''}`);
+  out.push(`- **Product answers of the simulated person:** ${a.answers_version ?? 'the first set, with no version'}`);
   const M = a.machine;
   out.push(M.busy == null ? '- **Machine load:** not recorded' : `- **Machine load:** mean ${M.mean}, highest ${M.max ?? 'not recorded'}, on ${M.cores} cores${M.busy ? '. **Measured on a busy Mac: this time cannot prove a win over Opus.**' : ''}`);
   out.push(`- **Models:** ${Object.entries(a.models).map(([r, u]) => `${r}: ${Object.entries(u).map(([k, n]) => `${k} (${n})`).join(', ')}`).join('; ') || 'none ran'}`);
@@ -317,6 +322,8 @@ export function analysisMarkdown(a, cause = null) {
     out.push(`- **Not a fair comparison:** the previous run's visual check: ${seen(a.previous.visual_check)}`);
   }
   if (a.previous && !a.previous.same_person) out.push('- **Not a fair comparison:** the simulated person followed other rules in the previous run (since reads-requirements/1 it reads the whole requirements document before approving)');
+  if (a.previous && !a.previous.same_answers) out.push('- **Not a fair comparison:** the simulated person had other product answers in the previous run');
+  if (T.opus_same_answers === false) out.push('- **Not a fair comparison with Opus:** its time was measured with other product answers');
   for (const f of a.failures) out.push(`- **Failure, ${f.stage ?? 'unknown stage'}:** ${f.reason || 'no reason recorded'}`);
   for (const m of a.missing) out.push(`- **Missing:** ${m}`);
   out.push('', '## Cause', '', (cause ?? CAUSE_TEMPLATE).trim(), '');

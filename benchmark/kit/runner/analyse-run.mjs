@@ -23,7 +23,7 @@ const list = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
 const read = (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } };
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const eventsOf = (r) => { const raw = r.artifacts?.events ? readJson(r.artifacts.events) : null; return Array.isArray(raw) ? raw : raw?.events ?? null; };
-const limits = readJson(new URL('../config/policy.json', import.meta.url)).limits.beat_minutes;
+const { beat_minutes: limits, beat_answers_version: limitAnswers = {} } = readJson(new URL('../config/policy.json', import.meta.url)).limits;
 const outDir = path.join(dir, 'analysis');
 fs.mkdirSync(outDir, { recursive: true });
 
@@ -38,7 +38,7 @@ for (const f of files) {
   const previous = previousRun(result, others);
   const turnsDir = result.artifacts?.data_folder && path.join(result.artifacts.data_folder, 'turns', result.configuration?.project_id || 'default');
   const analysis = analyseRun({
-    result, events: eventsOf(result), turns: turnsDir ? turnTranscripts(turnsDir) : null, previous, previousEvents: previous && eventsOf(previous), beatMinutes: limits[result.task?.id] ?? null,
+    result, events: eventsOf(result), turns: turnsDir ? turnTranscripts(turnsDir) : null, previous, previousEvents: previous && eventsOf(previous), beatMinutes: limits[result.task?.id] ?? null, beatAnswers: limitAnswers[result.task?.id] ?? null,
   });
   const base = path.join(outDir, f.slice(0, -'.json'.length));
   fs.writeFileSync(`${base}.json`, `${JSON.stringify(analysis, null, 2)}\n`);
