@@ -42,7 +42,7 @@ let n = 0;
 let finished = false;
 const unnamedSeen = new Set();
 const hiddenRedactor = createSecretRedactor();
-const minutesLeft = () => Math.max(0, Math.round((runDeadline(cfg) - Date.now()) / 60000));
+const timeLeft = () => { const s = Math.max(1, Math.ceil((runDeadline(cfg) - Date.now()) / 1000)); return s < 120 ? `${s} s left` : `${Math.floor(s / 60)} min left`; };
 const append = (file, obj) => fs.appendFileSync(file, JSON.stringify(hiddenRedactor.redactValue(obj)) + '\n');
 const defect = (d) => append(cfg.defects_file, { at: new Date().toISOString(), ...d });
 
@@ -183,10 +183,10 @@ async function callTool(name, args) {
   entry.ended_at = new Date().toISOString();
   if (entry.ok === undefined) entry.ok = !reply.isError;
   append(cfg.timeline_file, entry);
-  if (!finished && Date.now() > runDeadline(cfg)) {
+  if (!finished && Date.now() >= runDeadline(cfg)) {
     reply.content.push({ type: 'text', text: 'TIME IS UP for this run. Call finish now with outcome "timeout".' });
   } else if (!finished) {
-    reply.content.push({ type: 'text', text: `(${minutesLeft()} min left)` });
+    reply.content.push({ type: 'text', text: `(${timeLeft()})` });
   }
   return reply;
 }
@@ -270,7 +270,7 @@ async function runTool(name, args, entry, num) {
       return (entry.ok ? text : errorText)(`$ ${command}\n${entry.output || '(no output)'}\nexit ${r.status}`);
     }
     case 'wait': {
-      const s = Math.min(Math.max(Number(args.seconds) || 1, 1), cfg.wait_max_s ?? 300, Math.max(1, (runDeadline(cfg) - Date.now()) / 1000));
+      const s = Math.min(Math.max(Number(args.seconds) || 1, 1), cfg.wait_max_s ?? 300, Math.max(1, (runDeadline(cfg) - Date.now()) / 1000 + 0.1));
       const c = await getClient();
       // A real person is told when the app needs them (the status bar says "Waiting on you (n)").
       // So a wait ends early when that shows; otherwise the person's own check interval, not the
