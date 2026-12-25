@@ -55,7 +55,7 @@
     "@types/react-dom": "^19.3.0",
     "axe-core": "^4.10.2",
     "axe-playwright": "^2.0.3",
-    "eslint": "^9.39.0",
+    "eslint": "^10.17.0",
     "eslint-config-next": "^16.2.9",
     "jest": "^30.4.2",
     "jest-environment-jsdom": "^30.4.1",
