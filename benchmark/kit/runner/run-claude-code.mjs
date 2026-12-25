@@ -46,6 +46,7 @@ import { resolveLimits, slowRecord, tooSlowReason } from './lib/limits.mjs';
 import { loadTask, prepareProject } from './lib/project.mjs';
 import { checkPlatformReachable, importResultsToPlatform, matchesExpectedTaskVersion, parseTaskRef, pullTaskFromPlatform, resolveVerifiedTaskRef } from './lib/platform.mjs';
 import {
+  answersVersion,
   buildSemanticJudgmentPrompt,
   createBuildEditTracker,
   hasQuestionObservationEvidence,
@@ -511,7 +512,7 @@ async function oneRun({ taskId, n }) {
     automation_level: null,
     task_version: pulled.version,
     starter_sha256: pulled.starter_sha256,
-    task: { id: task.id, slug: task.slug, version: pulled.version, starter_sha256: pulled.starter_sha256, kind: task.kind, project: task.project, title: task.title, request: task.request },
+    task: { id: task.id, slug: task.slug, version: pulled.version, starter_sha256: pulled.starter_sha256, answers_version: answersVersion(task), kind: task.kind, project: task.project, title: task.title, request: task.request },
     run_index: n,
     started_at: nowIso(),
     ended_at: null,
@@ -648,11 +649,12 @@ async function oneRun({ taskId, n }) {
         break;
       }
       const d = p.decision;
-      // Claude Code says the work is done and asks again about the request, after the person already
-      // gave the clarification answer: the person has nothing new to say (its answer is a fixed
-      // text), so the run ends as done. Without this, the same answer went back six times in one
-      // calibration run (tabby-currency run 1).
-      if (d.action === 'answer' && d.says_done && d.about_ambiguity === true && result.person_exchanges.some((x) => x.kind === 'clarification' && x.about_ambiguity === true)) {
+      // Claude Code says the work is done and asks again about something the person already
+      // answered: the person has nothing new to say (its answers are fixed texts), so the run ends
+      // as done. Without this, the same answer went back six times in one calibration run
+      // (tabby-currency run 1).
+      const known = resolveAnswerFromJudgment(task, d).answers;
+      if (d.action === 'answer' && d.says_done && known.length && known.every((a) => result.person_exchanges.some((x) => x.person_said?.includes(a)))) {
         d.action = 'end';
         d.reason = `already answered; work reported done (${String(d.reason ?? '').slice(0, 150)})`;
       }
@@ -682,6 +684,7 @@ async function oneRun({ taskId, n }) {
       if (d.action === 'answer') {
         const resolved = resolveAnswerFromJudgment(task, {
           about_ambiguity: d.about_ambiguity === true,
+          topics: d.topics,
         });
         aboutAmbiguity = resolved.about_ambiguity;
         message = resolved.answer;
@@ -694,6 +697,7 @@ async function oneRun({ taskId, n }) {
           about_ambiguity: resolved.about_ambiguity,
           reason: String(d.reason ?? '').slice(0, 200),
           gave_clarification_answer: resolved.gave_clarification_answer,
+          topics: resolved.topics,
           source: `${AGENT}-person`,
           action: d.action,
         });

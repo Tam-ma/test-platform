@@ -36,6 +36,7 @@ import { RUN_ENGINE_EVENT, engineRecord, expectedEngine } from './lib/engine.mjs
 import { codingModels, formatCodingModels, roleFallbacks, stageModels } from './lib/role-fallbacks.mjs';
 import { evaluate } from './lib/evaluate.mjs';
 import {
+  answersVersion,
   hasQuestionObservationEvidence,
   readQuestionJudgments,
   startPrivateAnswerServer,
@@ -429,7 +430,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     automation_level: null,
     task_version: pulled.version,
     starter_sha256: pulled.starter_sha256,
-    task: { id: task.id, slug: task.slug, version: pulled.version, starter_sha256: pulled.starter_sha256, kind: task.kind, project: task.project, title: task.title, request: task.request },
+    task: { id: task.id, slug: task.slug, version: pulled.version, starter_sha256: pulled.starter_sha256, answers_version: answersVersion(task), kind: task.kind, project: task.project, title: task.title, request: task.request },
     run_index: n,
     app: { version: app.version, cli_version: app.cli_version, version_from: versionCheck.from, kit_written_for: setups.app_version ?? null, build: app.build, path: app.path, release_path: app.release_path, bundle_id: app.bundle_id, tammad_sha256: app.tammad_sha256, cli_sha256: app.cli_sha256, driven_through: KIND === 'ax' ? 'the Tamma Desktop window, by a person agent through Accessibility actions on the Tamma process only (AX tool server; no XCUITest, no Automation Mode)' : 'the Tamma Desktop window, by a person agent with real mouse and keyboard events (XCUITest)', tool_server: KIND },
     policy: { file: path.basename(args.policy || 'config/policy.json'), preset_project_commands: policy.preset_project_commands.enabled, run_timeout_minutes: policy.limits.run_timeout_minutes, on_time_minutes: limits.on_time_minutes, limits_from: limits.source },

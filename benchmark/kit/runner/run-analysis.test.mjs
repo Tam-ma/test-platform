@@ -121,6 +121,12 @@ test('the previous run is the latest earlier one with the same models; the revie
   assert.equal(previousRun({ ...now, ...careful }, [earlier(1, careful), earlier(3)]).run_id, 'r1');
   const other_person = analyseRun({ result: { ...now, ...careful }, events: EVENTS, turns, previous: earlier(3), beatMinutes: 7.7 });
   assert.match(analysisMarkdown(other_person), /the simulated person followed other rules/);
+  const v2 = { task: { ...now.task, answers_version: 'v2' } };
+  assert.equal(previousRun({ ...now, ...v2 }, [earlier(1, v2), earlier(3)]).run_id, 'r1');
+  const other_answers = (over, beatAnswers) => analyseRun({ result: { ...now, ...v2, outcome: 'done', machine_load: { cores: 28, mean: 3 }, ...over }, events: EVENTS, turns, previous: earlier(3), beatMinutes: 7.7, beatAnswers });
+  assert.match(analysisMarkdown(other_answers()), /other product answers in the previous run[\s\S]*Not a fair comparison with Opus/);
+  assert.match(other_answers({ wall_time_s: 100 }).time.beat_opus, /other product answers/);
+  assert.equal(other_answers({ wall_time_s: 100 }, 'v2').time.beat_opus, true);
   assert.equal(previousRun(now, [earlier(5, { stage_models: other }), earlier(6, { outcome: 'aborted_quota', stage_models: {} })]), null);
   assert.equal(likeWithLike(result({ stage_models: { developer: { 'codex/undefined': 1 } } }), result({ stage_models: { developer: { 'codex/undefined': 1 } } })), false);
 });

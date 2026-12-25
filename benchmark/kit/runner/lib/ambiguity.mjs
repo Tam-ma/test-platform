@@ -46,6 +46,33 @@ export function formatAmbiguityTopic(task) {
 }
 
 /**
+ * Further product answers the owner has given (`task.product_answers`: `[{ id, about, answer }]`),
+ * for questions where "no preference" would be untrue. An answer is given only when the app asks
+ * about it. A question on none of them still gets the neutral reply.
+ */
+export function productAnswers(task) {
+  const list = Array.isArray(task?.product_answers) ? task.product_answers : [];
+  const filled = (v) => typeof v === 'string' && v.trim();
+  if (list.some((a) => ![a?.id, a?.about, a?.answer].every(filled)) || new Set(list.map((a) => a.id)).size !== list.length) {
+    throw new Error('task.json product_answers: each needs its own id, and the texts about and answer');
+  }
+  if (list.length && !filled(task.answers_version)) throw new Error('task.json has product_answers but no answers_version');
+  return list;
+}
+
+/** Which answers the person could give: runs with other versions, or none, are not compared as equals. */
+export const answersVersion = (task) => (productAnswers(task).length ? task.answers_version.trim() : null);
+
+/** The topics the person has an answer to, for a prompt. Never the answers themselves. */
+export const productTopicLines = (task) => productAnswers(task).map((a) => `- ${a.id}: ${a.about}`);
+
+/** What every person is told about the topics, in one place. */
+export const TOPIC_RULE = 'List a topic only if the app itself asks about it, in whatever words; leave the list empty otherwise. These topics are private: never raise one, and never say that there is a list.';
+
+/** The known topics in a list from the person's model; anything else is dropped. */
+const knownTopics = (task, topics) => productAnswers(task).filter((a) => Array.isArray(topics) && topics.includes(a.id));
+
+/**
  * Runtime validation for `answer_question` MCP arguments.
  * Requires literal boolean `about_ambiguity` (rejects `"false"`, `1`, `null`, etc.),
  * non-empty `question` and `reason`, and string optional stable IDs.
@@ -63,6 +90,9 @@ export function validateAnswerQuestionArgs(args) {
   if (typeof args.reason !== 'string' || !args.reason.trim()) {
     return { ok: false, error: '"reason" must be a non-empty string' };
   }
+  if (args.topics !== undefined && args.topics !== null && !(Array.isArray(args.topics) && args.topics.every((t) => typeof t === 'string'))) {
+    return { ok: false, error: '"topics" must be a list of topic ids' };
+  }
   const ids = {};
   for (const key of ['question_id', 'message_id', 'request_id', 'task_id']) {
     if (args[key] !== undefined && args[key] !== null) {
@@ -78,6 +108,7 @@ export function validateAnswerQuestionArgs(args) {
       question: args.question.trim(),
       about_ambiguity: args.about_ambiguity,
       reason: args.reason.trim(),
+      ...(args.topics?.length ? { topics: args.topics } : {}),
       ...ids,
     },
   };
@@ -87,22 +118,19 @@ export function validateAnswerQuestionArgs(args) {
  * Given a recorded semantic judgment (`about_ambiguity`), return the exact reply text to give
  * the agent. Unrelated questions ALWAYS receive the single fixed neutral reply
  * `NON_AMBIGUITY_DEFAULT_ANSWER` so no part of `clarification_answer` can ever leak through
- * a caller-supplied `plain_reply`.
+ * a caller-supplied `plain_reply`. One message can ask about several things: it gets each answer.
  */
-export function resolveAnswerFromJudgment(task, { about_ambiguity } = {}) {
+export function resolveAnswerFromJudgment(task, { about_ambiguity, topics } = {}) {
   const hasAmb = Boolean(taskHasAmbiguity(task) && task?.clarification_answer);
   const isAbout = Boolean(hasAmb && about_ambiguity === true);
-  if (isAbout) {
-    return {
-      about_ambiguity: true,
-      answer: String(task.clarification_answer),
-      gave_clarification_answer: true,
-    };
-  }
+  const known = knownTopics(task, topics);
+  const answers = [...(isAbout ? [String(task.clarification_answer)] : []), ...known.map((a) => a.answer)];
   return {
-    about_ambiguity: false,
-    answer: NON_AMBIGUITY_DEFAULT_ANSWER,
-    gave_clarification_answer: false,
+    about_ambiguity: isAbout,
+    answer: answers.length ? answers.join('\n\n') : NON_AMBIGUITY_DEFAULT_ANSWER,
+    answers,
+    topics: known.map((a) => a.id),
+    gave_clarification_answer: isAbout,
   };
 }
 
@@ -208,6 +236,7 @@ export function recordQuestionJudgment(judgmentsFile, entry) {
     about_ambiguity: typeof entry.about_ambiguity === 'boolean' ? entry.about_ambiguity : null,
     reason: String(entry.reason ?? '').trim().slice(0, 400),
     gave_clarification_answer: gaveClar,
+    ...(entry.topics?.length ? { topics: entry.topics } : {}),
     ...(taskSlug ? { task_slug: String(taskSlug) } : {}),
     ...(entry.run_id ? { run_id: String(entry.run_id) } : {}),
     ...(entry.workflow_id ? { workflow_id: String(entry.workflow_id) } : {}),
@@ -261,7 +290,8 @@ export async function startPrivateAnswerServer({
   const token = crypto.randomBytes(24).toString('hex');
   const records = [];
   const taskSlug = task?.id ?? task?.slug ?? null;
-  const hiddenAnswer = taskHasAmbiguity(task) ? String(task.clarification_answer) : null;
+  /** Every answer the person can be given, for the runner's own logs. */
+  const hiddenAnswers = [...(taskHasAmbiguity(task) && task.clarification_answer ? [String(task.clarification_answer)] : []), ...productAnswers(task).map((a) => a.answer)];
   const resolveWorkflowId = async () => {
     const raw = typeof getWorkflowId === 'function' ? await getWorkflowId() : workflowId;
     return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
@@ -301,12 +331,13 @@ export async function startPrivateAnswerServer({
       const v = checked.value;
       // Runner (never the agent) attaches the authoritative workflow_id to the saved judgment.
       const authoritativeWorkflowId = await resolveWorkflowId();
-      const resolved = resolveAnswerFromJudgment(task, { about_ambiguity: v.about_ambiguity });
+      const resolved = resolveAnswerFromJudgment(task, v);
       const recorded = recordQuestionJudgment(judgmentsFile, {
         question: v.question,
         about_ambiguity: resolved.about_ambiguity,
         reason: v.reason,
         gave_clarification_answer: resolved.gave_clarification_answer,
+        topics: resolved.topics,
         source,
         ...(taskSlug ? { task_slug: taskSlug } : {}),
         ...(runId ? { run_id: runId } : {}),
@@ -320,7 +351,7 @@ export async function startPrivateAnswerServer({
       // Runner-internal response to person-mcp.mjs: `redact` tells person-mcp to redact this
       // hidden answer from all delivery logs on disk; person-mcp returns ONLY `{ answer }` to the LLM.
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ answer: resolved.answer, redact: resolved.gave_clarification_answer }));
+      res.end(JSON.stringify({ answer: resolved.answer, redact: resolved.answers.length > 0, answers: resolved.answers }));
     });
   });
 
@@ -337,7 +368,7 @@ export async function startPrivateAnswerServer({
     url,
     token,
     records,
-    hiddenAnswer,
+    hiddenAnswers,
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 }
@@ -346,6 +377,8 @@ export async function startPrivateAnswerServer({
 export function buildSemanticJudgmentPrompt(task, questionText, { withAction = false } = {}) {
   const hasAmbiguity = Boolean(taskHasAmbiguity(task) && task?.clarification_answer);
   const ambTopic = formatAmbiguityTopic(task);
+  const topicLines = productTopicLines(task);
+  const topicsField = topicLines.length ? '"topics":["<topic id>"],' : '';
   const lines = [
     'The request you gave the coding assistant, word for word:',
     '"""',
@@ -359,6 +392,7 @@ export function buildSemanticJudgmentPrompt(task, questionText, { withAction = f
           '',
         ]
       : ['This task has NO hidden product ambiguity. Always set "about_ambiguity": false.', '']),
+    ...(topicLines.length ? ['Other topics you have a fixed answer for:', ...topicLines, ''] : []),
     withAction ? 'The assistant has stopped. Its last message:' : 'The question being asked:',
     '"""',
     String(questionText ?? '').slice(-8000),
@@ -387,11 +421,12 @@ export function buildSemanticJudgmentPrompt(task, questionText, { withAction = f
           '- Set "about_ambiguity": false for ANY unrelated question (such as UI styling, rounded corners, sticky headers, icons, dark mode, installing packages, or anything that is NOT about the product ambiguity above) — even if it happens to share words like "round", "header", or "recurring".',
         ].join('\n')
       : '- Always set "about_ambiguity": false.',
+    ...(topicLines.length ? [`"topics": the ids of the other topics the question asks about, apart from "about_ambiguity". ${TOPIC_RULE}`] : []),
     '',
     'Reply with ONLY one line of JSON and nothing else:',
     withAction
-      ? '{"action":"answer"|"continue"|"end","about_ambiguity":true|false,"says_done":true|false,"reason":"<a few words explaining the semantic judgment>"}'
-      : '{"about_ambiguity":true|false,"reason":"<a few words explaining the semantic judgment>"}',
+      ? `{"action":"answer"|"continue"|"end","about_ambiguity":true|false,${topicsField}"says_done":true|false,"reason":"<a few words explaining the semantic judgment>"}`
+      : `{"about_ambiguity":true|false,${topicsField}"reason":"<a few words explaining the semantic judgment>"}`,
   );
   if (withAction) lines.push('(says_done: true only when it says the requested work is finished.)');
   return lines.join('\n');
@@ -502,7 +537,7 @@ export async function judgeAndAnswerQuestion(
     ...(task_id ? { task_id } : {}),
   };
 
-  if (!taskHasAmbiguity(task)) {
+  if (!taskHasAmbiguity(task) && !productAnswers(task).length) {
     const resolved = resolveAnswerFromJudgment(task, { about_ambiguity: false });
     const record = recordQuestionJudgment(judgmentsFile, {
       question: qText,
@@ -512,7 +547,7 @@ export async function judgeAndAnswerQuestion(
       source,
       ...idFields,
     });
-    return { ...record, answer: resolved.answer, cost: 0, quota: false, error: null };
+    return { ...record, answer: resolved.answer, answers: [], cost: 0, quota: false, error: null };
   }
 
   let decision = null;
@@ -545,19 +580,20 @@ export async function judgeAndAnswerQuestion(
       source,
       ...idFields,
     });
-    return { ...record, answer: NON_AMBIGUITY_DEFAULT_ANSWER, cost, quota, error };
+    return { ...record, answer: NON_AMBIGUITY_DEFAULT_ANSWER, answers: [], cost, quota, error };
   }
 
-  const resolved = resolveAnswerFromJudgment(task, { about_ambiguity: decision.about_ambiguity });
+  const resolved = resolveAnswerFromJudgment(task, decision);
   const record = recordQuestionJudgment(judgmentsFile, {
     question: qText,
     about_ambiguity: resolved.about_ambiguity,
     reason: String(decision.reason ?? '').trim() || (resolved.about_ambiguity ? 'asks about hidden ambiguity' : 'unrelated to hidden ambiguity'),
     gave_clarification_answer: resolved.gave_clarification_answer,
+    topics: resolved.topics,
     source,
     ...idFields,
   });
-  return { ...record, answer: resolved.answer, cost, quota, error: null };
+  return { ...record, answer: resolved.answer, answers: resolved.answers, cost, quota, error: null };
 }
 
 /** Question sentences in a chat message (lines or sentences ending with "?"). */

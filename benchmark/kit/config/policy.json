@@ -71,11 +71,13 @@
     "_beat_minutes_about": "Owner, 2026-12-04: the target is to beat Claude Opus time. Per task: the median minutes plain Claude Code with Opus took (setup 0, with person, 3 results each, results-calibration-person). For Tamma setups this is the task's on-time limit; slower counts as too slow. Tasks not listed use on_time_minutes.",
     "beat_minutes": {
       "gridcalc-sort": 5.7,
-      "roombook-move": 7.7,
+      "roombook-move": 7.73,
       "tabby-currency": 7.5,
       "gridcalc-workbook": 28.4,
       "roombook-platform": 14.1
     },
+    "_beat_answers_version_about": "Per task: the answers_version (task.json) the simulated person had in the runs beat_minutes was measured from. A task not listed was measured before the answers had a version. A run with another version is not compared as an equal.",
+    "beat_answers_version": {},
     "run_timeout_minutes": 180,
     "poll_interval_ms": 1000,
     "stop_batch_after_unfinished_runs": 2

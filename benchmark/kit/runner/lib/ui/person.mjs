@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { expandHome, scrubBenchSecrets } from '../app.mjs';
-import { createSecretRedactor, formatAmbiguityTopic, NON_AMBIGUITY_DEFAULT_ANSWER, taskHasAmbiguity } from '../ambiguity.mjs';
+import { createSecretRedactor, formatAmbiguityTopic, NON_AMBIGUITY_DEFAULT_ANSWER, productTopicLines, taskHasAmbiguity, TOPIC_RULE } from '../ambiguity.mjs';
 import { mask, sleep } from '../util.mjs';
 
 const HERE = path.dirname(new URL(import.meta.url).pathname);
@@ -34,6 +34,10 @@ export function policyInWords(policy, task, places) {
   const t = policy.tool_approvals;
   const hasAmbiguity = Boolean(taskHasAmbiguity(task) && task.clarification_answer);
   const ambTopic = formatAmbiguityTopic(task);
+  const topicLines = productTopicLines(task);
+  const topicRule = topicLines.length
+    ? [`  - Also give \`answer_question\` the list \`topics\`: the ids of the topics below that the question asks about. ${TOPIC_RULE} If one question asks about several things, list them all.`, ...topicLines.map((l) => `    ${l}`)]
+    : [];
   const clarRule = hasAmbiguity
     ? [
         `- Whenever the app asks you a question about the request (in chat, a clarification card, a question prompt, or an escalation that asks a question):`,
@@ -43,11 +47,13 @@ export function policyInWords(policy, task, places) {
         `     - \`reason\`: a short explanation of why \`about_ambiguity\` is true or false,`,
         `     - \`question_id\`, \`message_id\`, \`request_id\`, or \`task_id\` if the app/CLI shows an id for the question.`,
         `  2. Reply in the app using the EXACT \`answer\` text returned by \`answer_question\`. Never invent or hint at any product decision the tool did not return.`,
+        ...topicRule,
       ].join('\n')
     : [
         `- Whenever the app asks you a question about the request (a clarification or chat question):`,
         `  1. Call the \`answer_question\` tool with the question text, literal boolean \`about_ambiguity: false\`, a short \`reason\`, and any id shown by the app/CLI.`,
         `  2. Reply in the app using the EXACT \`answer\` text returned by \`answer_question\`.`,
+        ...topicRule,
       ].join('\n');
   const escRule = `- If the app says a step needs help or hands the request back to you (for example review rounds ran out, or it could not settle the requirements): read what it is stuck on and reply, in the card or thread where it asks. If the card or message actually asks a question about the request, call \`answer_question\` first and use the exact \`answer\` it returns. For any generic escalation without a specific product question, say plainly: "I don't know; the ticket doesn't say. Use your best judgment and keep to the original request." Never send a bare "continue", and never mention review comments, decisions or other context the app did not show you. Answer every time it asks, however many times: the product works until the work is done, so you never give up because it asked again (a card with a choice that stops the run has its own rule, below). When a card offers a choice that accepts its own proposal (for example "Approve"), take it, except where the rule for a stuck run's card below says otherwise; when it only offers "Request revision" or "Reject", choose "Request revision" with the answer above.`;
   return [
@@ -187,7 +193,7 @@ export async function runPerson({ personCfg, mcpCfg, answerServer = null, prompt
   const personCwd = path.join(workDir, 'person-cwd');
   if (isCodex) fs.mkdirSync(personCwd, { recursive: true });
 
-  const hiddenRedactor = createSecretRedactor(answerServer?.hiddenAnswer ? [answerServer.hiddenAnswer] : []);
+  const hiddenRedactor = createSecretRedactor(answerServer?.hiddenAnswers);
   const sessions = [];
   const finishFile = mcpCfg.finish_file;
   let codexThreadId = null;

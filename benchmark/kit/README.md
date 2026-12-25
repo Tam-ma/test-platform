@@ -207,6 +207,21 @@ careful person would have let it through. `person_agent.rules` names these rules
 (`reads-requirements/1`); results without it were made with a person who approved without reading, and
 the time analysis says so when it compares the two.
 
+### The person's product answers
+
+The person answers a question about the task's open point with `clarification_answer`. A task can hold
+more answers in `product_answers` (`[{ id, by, about, answer }]`), for questions where "no preference"
+would be untrue because the hidden tests do expect something. The person knows the topics
+(`about`), not the answers, and gets an answer only when the app asks about that topic. They never
+raise a topic themselves. `by` says whose words an answer is: `owner`, or `kit` when it was written from
+the request, the project's spec and the hidden tests. Everything else still gets the one neutral reply.
+
+Change `answers_version` in `task.json` with every change to these answers. It is saved in each result
+as `task.answers_version`; the time analysis names it, and says so when two runs, or a run and Opus's
+time (`limits.beat_answers_version`), had different answers. When you add a hidden test, check
+that every question it depends on has an answer. `question-judgments.jsonl` records which topics were
+asked about, never the answers.
+
 ## Where the time went
 
 `runner/analyse-run.mjs --dir <results folder>` writes `analysis/<run>.md` and `.json` in that folder,
@@ -220,6 +235,11 @@ no result file gets `analysis/no-result.md`; add `--log <file>` to include the e
 The **cause** is written by whoever looks at the run: put it in `analysis/<run>.cause.md` and run the
 command again. It is copied into the report and never overwritten. Transcripts hold local paths, so
 the analysis stays on the machine; the import does not read this folder.
+
+**Known cause:** `red_hash_missing` followed by `DEVRUN.RED.RESTORED` in the events, with a repeated
+`tdd` step, can be a false "tests edited" refusal: a new helper added at the top level of an existing
+test file is taken for a change to it (TammaDesktop #1275, planned for 0.1.76). The refusal itself is
+only in the prompt of the repeated turn.
 
 ## The summary
 
