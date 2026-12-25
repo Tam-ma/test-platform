@@ -139,7 +139,8 @@ export function prepareProject(task, dest, options = {}) {
   if (baseline.npm_test !== want.npm_test || baseline.npm_lint !== want.npm_lint) {
     throw new Error(
       `template for task ${task.id} is not in its expected starting state: ` +
-        `test ${baseline.npm_test} (want ${want.npm_test}), lint ${baseline.npm_lint} (want ${want.npm_lint})`,
+        `test ${baseline.npm_test} (want ${want.npm_test}), lint ${baseline.npm_lint} (want ${want.npm_lint})` +
+        (test.ok ? '' : `\n${test.output.split('\n').filter((l) => /^\s*(✖|not ok)|Error/.test(l)).slice(0, 12).join('\n') || test.output.slice(-800)}`),
     );
   }
   if (baseline.remotes !== '') throw new Error('demo project must not have a git remote');
