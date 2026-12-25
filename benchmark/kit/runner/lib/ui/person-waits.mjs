@@ -42,6 +42,34 @@ export function turnTranscripts(dir) {
   };
 }
 
+/**
+ * The transcripts, with the turns that have none filled in from the app's events. The app writes a
+ * transcript only when its turn ends, so the turn a time limit cut, often the longest, has none. Such
+ * a turn lasts until its end event, or else until `until`, when the kit stopped waiting (the app is
+ * reopened later and writes more events), or the last event if that came first.
+ */
+export function turnsWithEvents(turns, events, until = null) {
+  const known = new Set(turns?.ids?.() ?? []);
+  const extra = new Map();
+  const add = (id, e, event) => { if (!extra.has(id)) extra.set(id, []); extra.get(id).push({ at_ms: toMs(e.recorded_at), event }); };
+  let last = null;
+  for (const e of events ?? []) {
+    const p = e.payload || {};
+    const at = toMs(e.recorded_at);
+    if (Number.isFinite(at) && (last == null || at > last)) last = at;
+    const id = p.turnId;
+    if (!id || known.has(id) || !Number.isFinite(at)) continue;
+    if (e.type === 'PROVIDER_RUN.TURN.STREAMED' && /^turn_(started|failed|finished)$/.test(p.event?.type)) add(id, e, p.event);
+    else if (!extra.has(id)) continue; // only turns whose start is known
+    else if (e.type === 'ACT.TOOL.STARTED') add(id, e, { type: 'tool_call_started', call_id: p.toolCallId, name: p.kind, input: { command: p.command } });
+    else if (e.type === 'ACT.TOOL.COMPLETED') add(id, e, { type: 'tool_call_completed', call_id: p.toolCallId, is_error: p.status !== 'ok' });
+  }
+  for (const rows of extra.values()) {
+    if (!rows.some((r) => r.event.type === 'turn_finished' || r.event.type === 'turn_failed')) rows.push({ at_ms: Math.max(rows.at(-1).at_ms, Math.min(last, until ? toMs(until) : last)), event: { type: 'still_running' } });
+  }
+  return { ids: () => [...known, ...extra.keys()], get: (id) => extra.get(id) ?? turns?.get?.(id) ?? null };
+}
+
 /** The transcript's question and answer for a user_question_requested request: { questions, asked_ms, answered_ms, answered }. */
 export function questionFromTranscript(rows, requestId) {
   if (!Array.isArray(rows) || !requestId) return null;

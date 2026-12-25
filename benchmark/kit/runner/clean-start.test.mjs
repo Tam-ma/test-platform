@@ -186,10 +186,15 @@ test('person tools: with an empty box the request goes out as it is, and later m
   assert.ok(s.replies.every((r) => !r.isError));
 });
 
-test('person tools: only the status bar button with its count ends a wait early', async () => {
+test('person tools: the status bar button with its count, or an ongoing run waiting for you, ends a wait early', async () => {
   const s = await session('', [['wait', { seconds: 2 }], ['wait', { seconds: 12 }, '   e353 button title="Waiting on you (1)" @1,1 9x9']]);
   assert.match(s.replies[0].content[0].text, /^Waited 2 s\.$/);
   assert.match(s.replies[1].content[0].text, /waiting on you/);
+  const lines = ['   e11 button "Open Gathering requirements (Move a booking) in roombook: Waiting for you" @1,1 9x9',
+    '   e11 button "Open Gathering requirements (Move a booking) in roombook: Writing" @1,1 9x9\n   e12 button title="Work brief Waiting on you" @1,1 9x9\n   e13 text value="Waiting for you" @1,1 9x9'];
+  const [card, other] = await Promise.all(lines.map((l) => session('', [['wait', { seconds: 5 }, l]])));
+  assert.match(card.replies[0].content[0].text, /waiting on you/);
+  assert.match(other.replies[0].content[0].text, /^Waited 5 s\.$/);
 });
 
 test('prompt check: an index the app cannot read is a problem; a full store is none', () => {

@@ -59,9 +59,12 @@ const gate = createRequestGate({
   noteSent: () => cfg.request_sent_file && fs.writeFileSync(cfg.request_sent_file, new Date().toISOString()),
 });
 
-// The status bar's own button. Other places ("Merge Waiting on you", cards already answered) say the
-// same words, so only the button with the count means the app needs the person now.
-const WAITING_BUTTON = /^\s*e\d+ button (?:title=)?"Waiting on you \(\d+\)"/m;
+// The status bar's own button, or a run in the Ongoing list that waits for the person: a requirements
+// card shows only the second. Other places ("Merge Waiting on you", cards already answered) say
+// nearly the same words, so only these two mean the app needs the person now.
+const WAITING_BUTTON = /^\s*e\d+ button (?:title=)?"(?:Waiting on you \(\d+\)"|Open .*: Waiting for you")/m;
+// How often a wait looks for it: every second here is added to each approval's time.
+const LOOK_EVERY_S = 3;
 
 const TARGET = {
   type: 'object',
@@ -270,7 +273,7 @@ async function runTool(name, args, entry, num) {
       const until = Date.now() + s * 1000;
       const startedWaiting = Date.now();
       while (Date.now() < until) {
-        const chunk = Math.min(10, Math.max(1, (until - Date.now()) / 1000));
+        const chunk = Math.min(LOOK_EVERY_S, Math.max(1, (until - Date.now()) / 1000));
         const r = await c.call('wait', { seconds: chunk }, { timeoutMs: (chunk + 60) * 1000 });
         if (!r.ok) return errorText(r.error);
         if (Date.now() >= until) break;
@@ -320,7 +323,7 @@ async function runTool(name, args, entry, num) {
       const until = startedAt + t * 1000;
       let r;
       for (;;) {
-        const piece = Math.max(1, Math.min(10, (until - Date.now()) / 1000));
+        const piece = Math.max(1, Math.min(LOOK_EVERY_S, (until - Date.now()) / 1000));
         r = await c.call('wait_for', { target: args.target, timeout: piece, gone: Boolean(args.gone) }, { timeoutMs: (piece + 60) * 1000 });
         if (!r.ok) return errorText(r.error);
         const after = Math.round((Date.now() - startedAt) / 1000);
