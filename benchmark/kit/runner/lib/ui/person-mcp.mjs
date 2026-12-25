@@ -56,7 +56,8 @@ const gate = createRequestGate({
   },
   targetText: (t) => refLines.get(t?.ref) ?? '',
   isSent: () => Boolean(cfg.request_sent_file) && fs.existsSync(cfg.request_sent_file),
-  noteSent: () => cfg.request_sent_file && fs.writeFileSync(cfg.request_sent_file, new Date().toISOString()),
+  // The first time written counts: the time limit starts there.
+  noteSent: () => cfg.request_sent_file && !fs.existsSync(cfg.request_sent_file) && fs.writeFileSync(cfg.request_sent_file, new Date().toISOString()),
 });
 
 // The status bar's own button, or a run in the Ongoing list that waits for the person: a requirements
