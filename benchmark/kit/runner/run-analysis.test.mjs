@@ -71,6 +71,21 @@ test("a turn's tokens come from the result file, not a resumed session's running
   assert.deepEqual([a.turns.output_tokens, a.turns.tokens_per_model_s], [400, 10]);
 });
 
+test('the turn the limit cut has no transcript: it is read from the events, up to the last one', () => {
+  const on = (s, type, more) => ev(s, type, { turnId: 't9', ...more });
+  const events = [...EVENTS.filter((e) => ms(0) + 400e3 > Date.parse(e.recorded_at)), on(105, 'PROVIDER_RUN.TURN.STREAMED', { event: { type: 'turn_started', workflow_id: 'wf-1' } }),
+    on(105, 'ACT.SESSION.STARTED', { role: 'developer', stage: 'tdd' }), on(110, 'ACT.TOOL.STARTED', { toolCallId: 'x', kind: 'shell', command: 'npm test' }),
+    on(120, 'ACT.TOOL.COMPLETED', { toolCallId: 'x', status: 'ok' }), ev(170, 'DAEMON.STOPPED')];
+  const only = { ids: () => ['t1'], get: (id) => (id === 't1' ? TURNS.t1 : null) };
+  const a = analyseRun({ result: result(), events, turns: only, beatMinutes: 7.7 });
+  const cut = a.longest_turns[0];
+  assert.deepEqual([cut.stage, cut.role, cut.status, cut.start_s, cut.seconds, cut.tool_s], ['tdd', 'developer', 'cut', 105, 65, 10]);
+  assert.equal(cut.slowest_calls[0].what, 'shell npm test');
+  assert.deepEqual([a.steps.at(-1).model_s, a.steps.at(-1).nobody_s], [45, 5]);
+  assert.equal(a.at_the_end.turns.length, 1);
+  assert.deepEqual(a.turns, { ...a.turns, total: 2, cut: 1 });
+});
+
 test('a fast run on a busy Mac does not prove a win; the same time on a quiet Mac does', () => {
   const time = (machine_load, over) => analyseRun({ result: result({ outcome: 'done', machine_load, ...over }), events: EVENTS, turns, beatMinutes: 7.7 }).time.beat_opus;
   assert.equal(time({ cores: 28, mean: 70 }), 'not proven: busy Mac');

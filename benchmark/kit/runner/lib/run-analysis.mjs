@@ -1,7 +1,7 @@
 // Where a run's time went, step by step: the automatic part of the written analysis every run gets.
 // It reads what the run left behind (result file, app events, turn transcripts). A run that was cut,
 // failed or never started may have left only some of it: what is missing is named, never guessed.
-import { mergeSpans, timeBreakdown, waitSpan } from './ui/person-waits.mjs';
+import { mergeSpans, timeBreakdown, turnsWithEvents, waitSpan } from './ui/person-waits.mjs';
 
 const ms = (t) => (t == null ? NaN : typeof t === 'number' ? t : Date.parse(t));
 const sec = (m) => Number((m / 1000).toFixed(1));
@@ -28,6 +28,7 @@ export function readTurns(turns, events = []) {
     const p = payloadOf(e);
     for (const id of [p.turn_id, p.live_turn_id]) if (id && p.stage_id && !stage.has(String(id))) stage.set(String(id), String(p.stage_id));
   }
+  const sessions = new Map(events.filter((e) => e.type === 'ACT.SESSION.STARTED').map((e) => [payloadOf(e).turnId, payloadOf(e)]));
   const out = [];
   for (const id of turns?.ids?.() ?? []) {
     const rows = turns.get(id);
@@ -52,8 +53,8 @@ export function readTurns(turns, events = []) {
     const wf = String(first.event.workflow_id ?? '');
     out.push({
       id,
-      stage: stage.get(id) ?? (/^orc-judge-/.test(wf) ? 'orchestrator judge' : /^orc-/.test(wf) ? 'orchestrator' : wf.split(':')[1] || (/^investigation-/.test(wf) ? 'investigation' : 'other')),
-      role: res.executed_role ?? null,
+      stage: stage.get(id) ?? sessions.get(id)?.stage ?? (/^orc-judge-/.test(wf) ? 'orchestrator judge' : /^orc-/.test(wf) ? 'orchestrator' : wf.split(':')[1] || (/^investigation-/.test(wf) ? 'investigation' : 'other')),
+      role: res.executed_role ?? sessions.get(id)?.role ?? null,
       account: res.selected?.instance_id ?? null,
       model: res.model_reported ?? res.model_launched ?? null,
       span: [first.at_ms, end.at_ms],
@@ -198,7 +199,8 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
   const missing = [];
   if (!events?.length) missing.push('app events: the steps, the steps done again and the holds are not known');
   const recorded = turnsFromResult(result);
-  let list = addTokens(readTurns(turns, events ?? []), recorded);
+  const allTurns = turnsWithEvents(turns, events);
+  let list = addTokens(readTurns(allTurns, events ?? []), recorded);
   if (!list.length) {
     list = recorded;
     missing.push(list.length ? 'turn transcripts: turns come from the result file, so no tool calls are known' : 'turn transcripts: no turn is known');
@@ -223,8 +225,8 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
   const written = inWindow.filter((t) => t.output_tokens > 0);
   const judged = inWindow.filter((t) => t.stage === 'orchestrator judge');
   const steps = window && events?.length ? runSteps(events, window, inWindow, waits) : [];
-  const breakdown = window && turns?.ids?.().length
-    ? timeBreakdown({ events: events ?? [], turns, waits: waitList, from, to })
+  const breakdown = window && allTurns.ids().length
+    ? timeBreakdown({ events: events ?? [], turns: allTurns, waits: waitList, from, to })
     : result.time_breakdown ?? null;
   const limit = Number.isFinite(beatMinutes) ? Math.round(beatMinutes * 60) : null;
   const finished = result.outcome === 'done';
