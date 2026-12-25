@@ -51,11 +51,8 @@ test('config/ranking.json has explicit non-empty model ids for every role chain'
   assert.equal(byRole.get('writer')[0].instance_id, 'opencode');
 });
 
-test('configure replays ranking.chains via provider.roles.set with explicit models and no problems', { skip }, async () => {
-  const ranking = JSON.parse(fs.readFileSync(path.join(KIT_DIR, 'config', 'ranking.json'), 'utf8'));
-  const roles = JSON.parse(fs.readFileSync(path.join(KIT_DIR, 'config', 'roles.json'), 'utf8'));
-  const policy = { automation_level: 75 };
-
+/** A stand-in for the app: takes the accounts and the ranking, and answers from them. */
+function fakeApp() {
   let savedRolesPayload = null;
   const workRoles = ['chat', 'developer', 'tester', 'architect', 'reviewer', 'writer', 'ux_designer', 'lead'];
   const fakeClient = {
@@ -135,14 +132,23 @@ test('configure replays ranking.chains via provider.roles.set with explicit mode
       return { ok: false, error: `unexpected ${method}` };
     },
   };
+  return { client: fakeClient, saved: () => savedRolesPayload };
+}
 
-  const rec = await configure(fakeClient, {
+test('configure replays ranking.chains via provider.roles.set with explicit models and no problems', { skip }, async () => {
+  const ranking = JSON.parse(fs.readFileSync(path.join(KIT_DIR, 'config', 'ranking.json'), 'utf8'));
+  const roles = JSON.parse(fs.readFileSync(path.join(KIT_DIR, 'config', 'roles.json'), 'utf8'));
+  const policy = { automation_level: 75 };
+
+  const { client, saved } = fakeApp();
+  const rec = await configure(client, {
     roles,
     ranking,
     policy,
     projectDir: '/tmp/fake-proj',
     appVersion: '0.1.65',
   });
+  const savedRolesPayload = saved();
 
   assert.deepEqual(rec.problems, [], `expected zero problems, got: ${JSON.stringify(rec.problems)}`);
   assert.equal(rec.roles_ranking.source, 'ranking_chains');
@@ -154,4 +160,17 @@ test('configure replays ranking.chains via provider.roles.set with explicit mode
   assert.equal(revSaved.entries[0].model, 'gpt-6.3-astra');
   const chatSaved = savedRolesPayload.find((r) => r.role === 'chat');
   assert.deepEqual(chatSaved.entries, [{ instance_id: roles.orchestrator.account, model: roles.orchestrator.model }]);
+});
+
+test('with every role on one model, a fallback account runs its named model, else its default', async () => {
+  const file = JSON.parse(fs.readFileSync(path.join(KIT_DIR, 'config', 'ranking.json'), 'utf8'));
+  const accounts = file.accounts.filter((a) => ['claude', 'claude-2', 'antigravity'].includes(a.account)).map((a) => (a.driver === 'claudeAgent' ? { ...a, fallback_model: 'claude-opus-5-5' } : a));
+  const { client, saved } = fakeApp();
+  const rec = await configure(client, { roles: { orchestrator: { account: 'claude-2', model: 'claude-opus-5-5' } }, ranking: { ...file, accounts }, policy: { automation_level: 75 }, projectDir: '/tmp/fake-proj', appVersion: '0.1.74', allRolesModel: true });
+  assert.deepEqual(rec.problems, []);
+  assert.deepEqual(saved().find((r) => r.role === 'reviewer').entries, [
+    { instance_id: 'claude-2', model: 'claude-opus-5-5' },
+    { instance_id: 'claude', model: 'claude-opus-5-5' },
+    { instance_id: 'antigravity', model: '' },
+  ]);
 });
