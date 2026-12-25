@@ -243,7 +243,7 @@ test('the person gets the card rules: edited tests are approved only when the re
   const words = policyInWords(readJson(path.join(KIT_DIR, 'config', 'policy.json')), { id: 't', hidden: {} }, { project: '/p', worktrees: '/w' });
   assert.ok(words.includes(STOP_CARD_RULE));
   assert.match(words, /send the one word "approve" as the whole message/);
-  assert.match(words, /not waiting for your approval or an answer, say exactly "Yes, go ahead/);
+  assert.match(words, /not waiting for your approval or an answer \(or asks again whether to start after you approved\), say exactly "Yes, go ahead/);
 });
 
 test('a hand-off to debugging is no card; a halted run ends its card', () => {

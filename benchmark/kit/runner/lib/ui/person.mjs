@@ -59,7 +59,7 @@ export function policyInWords(policy, task, places) {
     `- If the app asks you to confirm a project setting it found or proposes (for example a command to run), confirm it. If it asks you to type one, use only what the request above says; if the request does not say, answer that you don't know.`,
     escRule,
     STOP_CARD_RULE,
-    `- If the Orchestrator answers without starting any work and is not waiting for your approval or an answer, say exactly "${policy.start.nudge_text}" once. If it still does not start, call finish with outcome "failed".`,
+    `- If the Orchestrator answers without starting any work and is not waiting for your approval or an answer (or asks again whether to start after you approved), say exactly "${policy.start.nudge_text}" once. If it still does not start, call finish with outcome "failed".`,
     `- Tool approvals (an agent asks to use a tool): choose "allow once" (never "always") for: read-only tools (${t.allow_tools_always.join(', ')});`,
     `  file edits (${t.allow_edit_tools.join(', ')}) inside the project folder ${places.project} or inside Tamma's worktrees ${places.worktrees}, but never inside a .git folder;`,
     `  shell commands, unless they use sudo, curl, wget, ssh, scp, nc, git push / git remote / git config --global, npm publish / login / adduser, rm -rf on / or ~ or $HOME, chmod -R, killall, osascript, open -a, defaults write or launchctl.`,
