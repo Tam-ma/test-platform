@@ -24,7 +24,7 @@
     "date-fns": "^4.1.0",
     "drizzle-orm": "^0.45.4",
     "express-validator": "^7.3.0",
-    "hono": "^4.13.23",
+    "hono": "^5.0.5",
     "isomorphic-dompurify": "^3.17.0",
     "nanoid": "^5.1.6",
     "resend": "^6.47.0",
