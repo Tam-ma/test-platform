@@ -75,6 +75,7 @@ test('a fast run on a busy Mac does not prove a win; the same time on a quiet Ma
   const time = (machine_load, over) => analyseRun({ result: result({ outcome: 'done', machine_load, ...over }), events: EVENTS, turns, beatMinutes: 7.7 }).time.beat_opus;
   assert.equal(time({ cores: 28, mean: 70 }), 'not proven: busy Mac');
   assert.equal(time({ cores: 28, mean: 10 }), true);
+  assert.equal(time({ cores: 28, mean: 10 }, { wall_time_s: null }), null);
   assert.equal(time(undefined), 'not proven: load not recorded');
   assert.equal(time({ cores: 28, mean: 10 }, { wall_time_s: 500 }), false);
 });
@@ -82,6 +83,7 @@ test('a fast run on a busy Mac does not prove a win; the same time on a quiet Ma
 test('without events or transcripts it still reports, and names what is missing', () => {
   const a = analyseRun({ result: result(), beatMinutes: 7.7 });
   assert.equal(a.missing.length, 2);
+  assert.deepEqual(a.steps, []);
   assert.equal(a.longest_turns[0].seconds, 50);
   assert.match(analysisMarkdown(a), /Missing:\*\* turn transcripts/);
 });
@@ -100,8 +102,15 @@ test('the previous run is the latest earlier one with the same models; the revie
   const other = { developer: { 'codex/astra': 2 } };
   assert.equal(previousRun(now, [earlier(1), earlier(3, { stage_models: { developer: { 'claude-3/opus': 9 }, reviewer: { 'codex/astra': 1 } } }),
     earlier(5, { stage_models: other }), earlier(6, { outcome: 'not_started' }), earlier(7, { task: { id: 'other' } }), earlier(2000)]).run_id, 'r3');
-  assert.equal(previousRun(now, [earlier(5, { stage_models: other })]), null);
+  assert.equal(previousRun(now, [earlier(5, { stage_models: other }), earlier(6, { outcome: 'aborted_quota', stage_models: {} })]), null);
   assert.equal(likeWithLike(result({ stage_models: { developer: { 'codex/undefined': 1 } } }), result({ stage_models: { developer: { 'codex/undefined': 1 } } })), false);
+});
+
+test('a wait listed twice is shown once, with its stage; missing fields are named, not printed as undefined', () => {
+  const span = { wait_started_at: at(12), wait_ended_at: at(32) };
+  const a = analyseRun({ result: result({ needed_person: { list: [{ kind: 'question', ...span }, { kind: 'requirements_question', stage: 'ask', ...span }] }, machine_load: { cores: 28, mean: 3 }, failures: [{}] }), events: EVENTS, turns });
+  assert.deepEqual(a.waits, [{ kind: 'requirements_question', stage: 'ask', start_s: 12, seconds: 20 }]);
+  assert.doesNotMatch(analysisMarkdown(a), /undefined|NaN/);
 });
 
 test('the visual check: ran, partly, not done or never reached, and a warning when two runs differ', () => {

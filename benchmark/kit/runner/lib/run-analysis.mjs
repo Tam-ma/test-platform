@@ -158,13 +158,14 @@ export function modelsByRole(result) {
   return out;
 }
 
-/** Same task, driver and setup, and the same model in every role both runs reached. */
+/** Same task, driver and setup, and the same model in every role both runs reached (at least one). */
 export function likeWithLike(a, b) {
   const same = (f) => f(a) === f(b);
   if (!same((r) => r.task?.id) || !same((r) => r.task_version) || !same((r) => r.driver) || !same((r) => r.setup?.id ?? r.setup)) return false;
   if (a.orchestrator?.model !== b.orchestrator?.model || Boolean(a.all_roles_model) !== Boolean(b.all_roles_model)) return false;
   const [x, y] = [modelsByRole(a), modelsByRole(b)];
-  return Object.keys(x).filter((r) => y[r]).every((r) => x[r].join() === y[r].join() && !x[r].includes('undefined'));
+  const shared = Object.keys(x).filter((r) => y[r]);
+  return shared.length > 0 && shared.every((r) => x[r].join() === y[r].join() && !x[r].includes('undefined'));
 }
 
 /** The latest comparable run that began before this one. */
@@ -172,6 +173,16 @@ export function previousRun(result, others) {
   return others.filter((o) => o.run_id && o.started_at && ms(o.started_at) < ms(result.started_at)
     && Number.isFinite(o.wall_time_s) && !NOT_COMPARABLE.has(o.outcome) && likeWithLike(result, o))
     .sort((a, b) => ms(b.started_at) - ms(a.started_at))[0] ?? null;
+}
+
+/** One wait can be listed twice, as the run's question and as the message about it: the staged entry is kept. */
+function distinctWaits(list) {
+  const bySpan = new Map();
+  for (const w of list) {
+    const key = waitSpan(w)?.join();
+    if (key && (!bySpan.has(key) || (w.stage && !bySpan.get(key).stage))) bySpan.set(key, w);
+  }
+  return [...bySpan.values()].sort((a, b) => waitSpan(a)[0] - waitSpan(b)[0]);
 }
 
 const group = (list, key, more = () => ({})) => {
@@ -185,7 +196,7 @@ export const isBusy = (load) => (load?.cores && Number.isFinite(load.mean) ? loa
 
 export function analyseRun({ result, events = null, turns = null, previous = null, previousEvents = null, beatMinutes = null }) {
   const missing = [];
-  if (!events?.length) missing.push('app events: the steps, retries and waits below are incomplete');
+  if (!events?.length) missing.push('app events: the steps, the steps done again and the holds are not known');
   const recorded = turnsFromResult(result);
   let list = addTokens(readTurns(turns, events ?? []), recorded);
   if (!list.length) {
@@ -211,7 +222,7 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
   // Output tokens per second of model time: low on a slow model or Mac; normal with many tokens means a wordy step.
   const written = inWindow.filter((t) => t.output_tokens > 0);
   const judged = inWindow.filter((t) => t.stage === 'orchestrator judge');
-  const steps = window ? runSteps(events ?? [], window, inWindow, waits) : [];
+  const steps = window && events?.length ? runSteps(events, window, inWindow, waits) : [];
   const breakdown = window && turns?.ids?.().length
     ? timeBreakdown({ events: events ?? [], turns, waits: waitList, from, to })
     : result.time_breakdown ?? null;
@@ -233,7 +244,7 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
       setup_s: from && start ? sec(from - start) : null,
       after_s: window && Number.isFinite(ms(result.ended_at)) ? sec(Math.max(0, ms(result.ended_at) - to)) : null,
       opus_alone_s: limit,
-      beat_opus: limit == null ? null : !finished ? false : wall < limit ? (busy == null ? 'not proven: load not recorded' : busy ? 'not proven: busy Mac' : true) : false,
+      beat_opus: limit == null || (finished && wall == null) ? null : !finished ? false : wall < limit ? (busy == null ? 'not proven: load not recorded' : busy ? 'not proven: busy Mac' : true) : false,
       split: breakdown?.wall_clock ?? null,
     },
     previous: previous && {
@@ -254,7 +265,7 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
       (xs) => ({ seconds: sec(xs.reduce((s, t) => s + t.span[1] - t.span[0], 0)), stages: [...new Set(xs.map((t) => t.stage))] })),
     retries: group(steps.filter((s) => s.retry), (s) => `${s.step}: ${s.retry}${s.detail ? ` (${s.detail})` : ''}`,
       (xs) => ({ seconds: sec(xs.reduce((s, x) => s + x.seconds * 1000, 0)) })),
-    waits: waitList.filter(waitSpan).map((w) => ({ kind: w.kind ?? null, stage: w.stage ?? null, start_s: offset(waitSpan(w)[0]), seconds: sec(waitSpan(w)[1] - waitSpan(w)[0]) })),
+    waits: distinctWaits(waitList).map((w) => ({ kind: w.kind ?? null, stage: w.stage ?? null, start_s: offset(waitSpan(w)[0]), seconds: sec(waitSpan(w)[1] - waitSpan(w)[0]) })),
     held: (events ?? []).filter((e) => e.type === 'DEVRUN.RUN.WAITING').map((e) => ({ at_s: offset(ms(e.recorded_at)), stage: payloadOf(e).stage ?? null, reason: payloadOf(e).reasonCode ?? null, for: payloadOf(e).heldFor ?? null })),
     nobody_working: window && inWindow.length ? gaps(window, [...inWindow.map((t) => t.span), ...waits]) : [],
     at_the_end: window ? { step: steps.at(-1)?.step ?? null, turns: inWindow.filter((t) => t.span[1] >= to - 1000 || t.status === 'cut').map(turnRow) } : null,
@@ -281,7 +292,7 @@ export function analysisMarkdown(a, cause = null) {
   const out = [`# Where the time went: ${a.run_id ?? 'no run'}`, ''];
   const T = a.time;
   out.push(`- **Outcome:** ${a.outcome}${a.end_reason ? ` (${oneLine(a.end_reason, 300)})` : ''}, Tamma ${a.app_version ?? 'unknown version'}`);
-  out.push(`- **Time:** ${t(T.wall_s)}${a.outcome === 'done' ? '' : ' until the kit stopped waiting; the task was not finished'}. Opus alone: ${t(T.opus_alone_s)}. Beat Opus: ${T.beat_opus == null ? 'no Opus time for this task' : T.beat_opus === true ? 'yes' : T.beat_opus || 'no'}.`);
+  out.push(`- **Time:** ${t(T.wall_s)}${a.outcome === 'done' ? '' : ' until the kit stopped waiting; the task was not finished'}. Opus alone: ${t(T.opus_alone_s)}. Beat Opus: ${T.beat_opus == null ? 'not known' : T.beat_opus === true ? 'yes' : T.beat_opus || 'no'}.`);
   if (a.previous) out.push(`- **Previous run with the same models:** ${t(a.previous.wall_s)}, ${a.previous.outcome}, Tamma ${a.previous.app_version ?? '?'}${a.previous.busy_mac ? ', on a busy Mac' : ''} (${a.previous.run_id})`);
   else out.push('- **Previous run with the same models:** none found');
   if (T.split) out.push(`- **Wall time:** agents worked ${t(T.split.agents_working_s)}, waiting for the person ${t(T.split.person_wait_s)}, nobody working ${t(T.split.neither_s)}`);
@@ -289,7 +300,7 @@ export function analysisMarkdown(a, cause = null) {
   const N = a.turns;
   out.push(`- **Turns:** ${N.total}, of which ${N.failed} failed and ${N.cut} were cut off; ${N.output_tokens} output tokens${N.tokens_per_model_s ? `, ${N.tokens_per_model_s} per second of model time` : ''}`);
   const M = a.machine;
-  out.push(M.busy == null ? '- **Machine load:** not recorded' : `- **Machine load:** mean ${M.mean}, highest ${M.max}, on ${M.cores} cores${M.busy ? '. **Measured on a busy Mac: this time cannot prove a win over Opus.**' : ''}`);
+  out.push(M.busy == null ? '- **Machine load:** not recorded' : `- **Machine load:** mean ${M.mean}, highest ${M.max ?? 'not recorded'}, on ${M.cores} cores${M.busy ? '. **Measured on a busy Mac: this time cannot prove a win over Opus.**' : ''}`);
   out.push(`- **Models:** ${Object.entries(a.models).map(([r, u]) => `${r}: ${Object.entries(u).map(([k, n]) => `${k} (${n})`).join(', ')}`).join('; ') || 'none ran'}`);
   const seen = (v) => (v ? `${v.ran}${v.reason ? ` (${v.reason})` : ''}` : 'never reached');
   const known = !a.missing.some((m) => m.startsWith('app events'));
@@ -298,7 +309,7 @@ export function analysisMarkdown(a, cause = null) {
   if (known && a.previous?.events_known && a.visual_check?.ran !== a.previous.visual_check?.ran) {
     out.push(`- **Not a fair comparison:** the previous run's visual check: ${seen(a.previous.visual_check)}`);
   }
-  for (const f of a.failures) out.push(`- **Failure, ${f.stage}:** ${f.reason}`);
+  for (const f of a.failures) out.push(`- **Failure, ${f.stage ?? 'unknown stage'}:** ${f.reason || 'no reason recorded'}`);
   for (const m of a.missing) out.push(`- **Missing:** ${m}`);
   out.push('', '## Cause', '', (cause ?? CAUSE_TEMPLATE).trim(), '');
   if (a.steps.length) {
@@ -326,7 +337,7 @@ export function analysisMarkdown(a, cause = null) {
   if (a.nobody_working.length) out.push('## Longest gaps with nobody working', '', ...table(['Start', 'Took'], a.nobody_working.slice(0, 6).map((g) => [t(g.start_s), t(g.seconds)])));
   if (a.fallbacks.length) out.push('## Roles that moved to another account', '', ...table(['Role', 'Ran on', 'Why'], a.fallbacks.map((f) => [f.role, f.ran_on, f.reason])));
   if (a.at_the_end && a.outcome !== 'done') {
-    out.push('## When it stopped', '', `Last step: ${a.at_the_end.step ?? 'none'}.`, '');
+    out.push('## When it stopped', '', `Last step: ${a.at_the_end.step ?? 'not known'}.`, '');
     if (a.at_the_end.turns.length) out.push(...table(['Turn', 'Had run for', 'Slowest call'], a.at_the_end.turns.map((x) => [`${x.stage} (${x.status})`, t(x.seconds), x.slowest_calls[0] ? `${t(x.slowest_calls[0].seconds)} ${x.slowest_calls[0].what}` : '–'])));
   }
   return `${out.join('\n').trimEnd()}\n`;
@@ -335,6 +346,6 @@ export function analysisMarkdown(a, cause = null) {
 /** For a run that left no result file: what its log last said. */
 export function noResultMarkdown({ dir, log = '', cause = null }) {
   const lines = log.split('\n').filter((l) => l.trim()).slice(-40).map((l) => oneLine(l, 300).replace(/```/g, "'''"));
-  return ['# No result: the run did not start properly', '', `No result file was found in ${dir}.`, '', '## Cause', '', (cause ?? CAUSE_TEMPLATE).trim(), '',
+  return ['# No result file: the run never started, or was interrupted', '', `No result file was found in ${dir}.`, '', '## Cause', '', (cause ?? CAUSE_TEMPLATE).trim(), '',
     '## The end of the log', '', ...(lines.length ? ['```text', ...lines, '```'] : ['No log was given, or it is empty.']), ''].join('\n');
 }
