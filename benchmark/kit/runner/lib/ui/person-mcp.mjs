@@ -16,6 +16,7 @@ import { ToolClient } from './tool-client.mjs';
 import { placeAndCheck } from './placement.mjs';
 import { createSecretRedactor, NON_AMBIGUITY_DEFAULT_ANSWER, validateAnswerQuestionArgs } from '../ambiguity.mjs';
 import { scrubBenchSecrets } from '../util.mjs';
+import { createRequirementsReader, REQUIREMENTS_TOOLS } from './requirements-card.mjs';
 import { COMPOSER_ID, createRequestGate, REQUEST_MISMATCH } from './request-gate.mjs';
 
 const cfg = JSON.parse(fs.readFileSync(process.env.UI_PERSON_CONFIG, 'utf8'));
@@ -42,6 +43,7 @@ let n = 0;
 let finished = false;
 const unnamedSeen = new Set();
 const hiddenRedactor = createSecretRedactor();
+const requirements = createRequirementsReader({ request: cfg.request ?? '' });
 const minutesLeft = () => Math.max(0, Math.round((cfg.deadline_ms - Date.now()) / 60000));
 const append = (file, obj) => fs.appendFileSync(file, JSON.stringify(hiddenRedactor.redactValue(obj)) + '\n');
 const defect = (d) => append(cfg.defects_file, { at: new Date().toISOString(), ...d });
@@ -116,6 +118,7 @@ const TOOLS = [
       required: ['question', 'about_ambiguity', 'reason'],
     },
   },
+  ...REQUIREMENTS_TOOLS,
   { name: 'report_defect', description: 'Note a problem with the app\'s interface: a control with no name, a stuck or confusing card, something you could not find or that did not respond.', inputSchema: { type: 'object', properties: { kind: { type: 'string', enum: ['missing_name', 'stuck', 'confusing', 'not_responding', 'not_found', 'other'] }, description: { type: 'string' }, target: TARGET }, required: ['kind', 'description'] } },
   { name: 'finish', description: 'End your session: the Orchestrator said the work is done, or it failed, or you cannot go on.', inputSchema: { type: 'object', properties: { outcome: { type: 'string', enum: ['done', 'failed', 'gave_up', 'stuck', 'timeout'] }, summary: { type: 'string' } }, required: ['outcome', 'summary'] } },
 ];
@@ -243,8 +246,26 @@ async function runTool(name, args, entry, num) {
       }
       // Never write the hidden answer text into the MCP timeline on disk.
       entry.answered = true;
+      requirements.answered(args.question, data.answer);
       // Return ONLY `answer`; `reason`, `about_ambiguity`, and `redact` stay private.
       return text(JSON.stringify({ answer: data.answer }));
+    }
+    case 'read_requirements': {
+      const r = await (await getClient()).call('tree', { max_nodes: 4000, text_limit: 20000 }, { timeoutMs: 120000 });
+      if (!r.ok) return errorText(r.error);
+      const shown = requirements.read(r.result.lines);
+      entry.characters = shown.length;
+      return { content: [{ type: 'text', text: shown || '(no text)' }, { type: 'text', text: requirements.checklist() }] };
+    }
+    case 'object_to_requirements': {
+      const o = requirements.object(args);
+      if (!o.ok) {
+        entry.ok = false;
+        entry.error = o.error;
+        return errorText(o.error);
+      }
+      if (cfg.requirements_file) append(cfg.requirements_file, { at: new Date().toISOString(), ...o.record });
+      return text(JSON.stringify({ message: o.message }));
     }
     case 'report_defect': {
       defect({ kind: `reported:${args.kind}`, n: num, description: args.description, target: args.target ?? null });
@@ -345,6 +366,15 @@ async function runTool(name, args, entry, num) {
       break;
   }
   if (!ACTIONS.has(name)) return errorText(`unknown tool ${name}`);
+  if (/click$/.test(name)) {
+    const label = args.target?.label ?? /^button (?:title=)?"([^"]*)"/.exec(refLines.get(args.target?.ref) ?? '')?.[1];
+    const refusal = requirements.beforeClick(label);
+    if (refusal) {
+      entry.ok = false;
+      entry.error = refusal;
+      return errorText(refusal);
+    }
+  }
   const c = await getClient();
   // Keep the full text of what the person is answering: the approval card's command is often cut
   // off in the picture ("Show every line"), and the app's own events do not hold it.

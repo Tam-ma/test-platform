@@ -11,6 +11,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { appStorageDirs, clearAppStorage } from './lib/ui/app-storage.mjs';
 import { createRequestGate, markRequestMismatch, sendKind, sameRequest, submittedMismatch } from './lib/ui/request-gate.mjs';
+import { applyRequirementsFaults, createRequirementsReader } from './lib/ui/requirements-card.mjs';
+import { NON_AMBIGUITY_DEFAULT_ANSWER } from './lib/ambiguity.mjs';
 import { passed } from './lib/limits.mjs';
 import { loadRecord, loadSample } from './lib/machine-load.mjs';
 import { promptProblems, savedIndex, waitForPrompts } from './lib/prompt-check.mjs';
@@ -152,7 +154,7 @@ async function session(leftover, steps) {
   }));
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   const dir = tmp();
-  const cfg = { port: app.address().port, shots_dir: path.join(dir, 's'), trees_dir: path.join(dir, 't'), timeline_file: path.join(dir, 'tl'), defects_file: path.join(dir, 'd'), finish_file: path.join(dir, 'finish.json'), project_dir: dir, deadline_ms: Date.now() + 60000, screenshot_after_actions: false, request: REQUEST, request_sent_file: path.join(dir, 'request-sent') };
+  const cfg = { port: app.address().port, shots_dir: path.join(dir, 's'), trees_dir: path.join(dir, 't'), timeline_file: path.join(dir, 'tl'), defects_file: path.join(dir, 'd'), requirements_file: path.join(dir, 'req'), finish_file: path.join(dir, 'finish.json'), project_dir: dir, deadline_ms: Date.now() + 60000, screenshot_after_actions: false, request: REQUEST, request_sent_file: path.join(dir, 'request-sent') };
   fs.writeFileSync(path.join(dir, 'cfg.json'), JSON.stringify(cfg));
   const mcp = spawn(process.execPath, [path.join(KIT_DIR, 'runner/lib/ui/person-mcp.mjs')], { env: { PATH: process.env.PATH, UI_PERSON_CONFIG: path.join(dir, 'cfg.json') }, stdio: ['pipe', 'pipe', 'inherit'] });
   const lines = readline.createInterface({ input: mcp.stdout })[Symbol.asyncIterator]();
@@ -195,6 +197,43 @@ test('person tools: the status bar button with its count, or an ongoing run wait
   const [card, other] = await Promise.all(lines.map((l) => session('', [['wait', { seconds: 5 }, l]])));
   assert.match(card.replies[0].content[0].text, /waiting on you/);
   assert.match(other.replies[0].content[0].text, /^Waited 5 s\.$/);
+});
+
+test('person tools: a requirements document is read before it is approved, and an objection must quote both sides', async () => {
+  const doc = '   e99 text value="Assumptions: past meetings are not changed. ⏎ Keep the \\"history\\"." @1,1 9x9\n   e105 button title="Approve requirements" @1,1 9x9';
+  const approve = ['click', { target: { label: 'Approve requirements' } }];
+  const s = await session('', [
+    [...approve, doc], ['read_requirements', {}],
+    ['object_to_requirements', { document_says: 'past meetings are not changed', source: 'request', said: 'you should also cover holidays' }],
+    ['object_to_requirements', { document_says: 'the document never said this', source: 'request', said: 'Keep the history.' }],
+    ['object_to_requirements', { document_says: 'past meetings are not changed', source: 'my_answer', said: 'Keep the history.' }],
+    ['object_to_requirements', { document_says: 'past meetings are not changed', source: 'request', said: 'Keep the history.' }],
+    approve, ['read_requirements', {}], approve,
+  ]);
+  assert.deepEqual(s.replies.map((r) => Boolean(r.isError)), [true, false, true, true, true, false, true, false, false]);
+  assert.match(s.replies[1].content[0].text, /^Assumptions: past meetings are not changed\.\nKeep/);
+  assert.match(s.replies[5].content[0].text, /contradicts my request/);
+  const kept = JSON.parse(fs.readFileSync(path.join(s.dir, 'req'), 'utf8'));
+  assert.deepEqual([kept.source, kept.document_says, kept.times], ['request', 'past meetings are not changed', 1]);
+});
+
+test('requirements: an answer is quoted whole, is never written to the record, and is objected to twice at most', () => {
+  const r = createRequirementsReader({ request: REQUEST });
+  const line = 'e1 text value="Meetings already past are not changed." @1,1 9x9';
+  const answer = 'Every later meeting moves, and they stay in the series.';
+  r.answered('Which meetings move?', answer);
+  r.answered('Colour?', NON_AMBIGUITY_DEFAULT_ANSWER);
+  const object = (said) => { r.read(line); return r.object({ document_says: 'already past are not changed', source: 'my_answer', said }); };
+  const first = object('every later  meeting MOVES');
+  assert.ok(first.message.includes(answer));
+  assert.ok(!JSON.stringify(first.record).includes('later meeting'));
+  assert.equal(first.record.question, 'Which meetings move?');
+  assert.equal(object(NON_AMBIGUITY_DEFAULT_ANSWER).ok, false);
+  assert.equal(object('Every later meeting moves').record.times, 2);
+  assert.match(object('Every later meeting moves').error, /2 times already/);
+  const result = { failures: [] };
+  applyRequirementsFaults(result, [{ ...first.record, at: 'x' }, { ...first.record, times: 2, at: 'y' }]);
+  assert.deepEqual([result.requirements_faults.length, result.failures.map((f) => f.stage)], [2, ['requirements_fault']]);
 });
 
 test('prompt check: an index the app cannot read is a problem; a full store is none', () => {
