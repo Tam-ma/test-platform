@@ -196,6 +196,19 @@ money spent. A turn on a model with no price shows as **unknown**, never as zero
 common: when a sub-agent runs on an account's default model, the app does not record which model
 that was.
 
+## Where the time went
+
+`runner/analyse-run.mjs --dir <results folder>` writes `analysis/<run>.md` and `.json` in that folder,
+for every run: finished, cut at the time limit, failed or never started. They give the steps in order
+with model, tool and waiting time, the longest turns and what they ran, steps done again and why,
+gaps with nobody working, failed turns, the machine load, and the time next to Opus alone and to the
+previous run with the same models. What a run did not leave behind is listed as missing. A run with
+no result file gets `analysis/no-result.md`; add `--log <file>` to include the end of its log.
+
+The **cause** is written by whoever looks at the run: put it in `analysis/<run>.cause.md` and run the
+command again. It is copied into the report and never overwritten. Transcripts hold local paths, so
+the analysis stays on the machine; the import does not read this folder.
+
 ## The summary
 
 `runner/summarize.mjs` writes `summary.md`, `summary.csv` and `summary.json` next to the results:
@@ -264,6 +277,7 @@ runner/
   run.mjs               the runner
   judge.mjs             calls the judges on finished runs (AI calls)
   summarize.mjs         the summary tables
+  analyse-run.mjs       where a run's time went, step by step
   snapshot-ranking.mjs  takes config/ranking.json from the person's app (read-only)
   selftest.mjs          checks the kit's own judging, policy and summary (no app, no AI)
   get-app.sh            downloads a released app build
