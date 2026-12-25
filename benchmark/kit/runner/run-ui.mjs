@@ -476,6 +476,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
   // Ctrl-C, SIGTERM or SIGHUP mid-run (endOnSignals): the run is recorded as interrupted next to the
   // setup-problem files, not as a result, so the batch runs it again.
   ctx.writeInterrupted = (sig) => {
+    applyRequirementsFaults(result, readJsonl(path.join(workDir, 'requirements-faults.jsonl')));
     result.failures.push({ stage: 'interrupted', reason: `the runner was stopped (${sig}) before the run ended`, detail: '', at: nowIso() });
     result.outcome = 'aborted_interrupted';
     result.end_reason = 'interrupted';
@@ -1078,6 +1079,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     saveCheckpoint();
   } catch (e) {
     fail('runner', 'the runner hit an error', e.stack || e);
+    applyRequirementsFaults(result, readJsonl(path.join(workDir, 'requirements-faults.jsonl')));
     classification = preserveClassificationOnError({ classification, person, result, deadlineMs, stoppedWaitingMs });
     saveCheckpoint();
   } finally {

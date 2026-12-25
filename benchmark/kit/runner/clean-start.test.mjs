@@ -12,7 +12,7 @@ import readline from 'node:readline';
 import { appStorageDirs, clearAppStorage } from './lib/ui/app-storage.mjs';
 import { createRequestGate, markRequestMismatch, sendKind, sameRequest, submittedMismatch } from './lib/ui/request-gate.mjs';
 import { applyRequirementsFaults, createRequirementsReader } from './lib/ui/requirements-card.mjs';
-import { NON_AMBIGUITY_DEFAULT_ANSWER } from './lib/ambiguity.mjs';
+import { createSecretRedactor, NON_AMBIGUITY_DEFAULT_ANSWER } from './lib/ambiguity.mjs';
 import { passed } from './lib/limits.mjs';
 import { loadRecord, loadSample } from './lib/machine-load.mjs';
 import { promptProblems, savedIndex, waitForPrompts } from './lib/prompt-check.mjs';
@@ -217,6 +217,13 @@ test('person tools: a requirements document is read before it is approved, and a
   assert.deepEqual([kept.source, kept.document_says, kept.times], ['request', 'past meetings are not changed', 1]);
 });
 
+test('requirements: a cut or quoted part of a hidden answer is removed from the logs', () => {
+  const r = createSecretRedactor(['Every later meeting in the series moves by the same amount, and none is left behind.']);
+  const cut = r.redactString('my answer: "Every later meeting in the series moves by the same amo…" @1,1');
+  assert.equal(cut, 'my answer: "[REDACTED_CLARIFICATION_ANSWER] amo…" @1,1');
+  assert.equal(r.redactString('Every later meeting in the series stays'), 'Every later meeting in the series stays');
+});
+
 test('requirements: an answer is quoted whole, is never written to the record, and is objected to twice at most', () => {
   const r = createRequirementsReader({ request: REQUEST });
   const line = 'e1 text value="Meetings already past are not changed." @1,1 9x9';
@@ -230,9 +237,12 @@ test('requirements: an answer is quoted whole, is never written to the record, a
   assert.equal(first.record.question, 'Which meetings move?');
   assert.equal(object(NON_AMBIGUITY_DEFAULT_ANSWER).ok, false);
   assert.equal(object('Every later meeting moves').record.times, 2);
-  assert.match(object('Every later meeting moves').error, /2 times already/);
+  assert.match(object('Every later meeting moves').error, /often enough/);
+  r.read('e1 text value="A second, different mistake." @1,1 9x9');
+  assert.equal(r.object({ document_says: 'second, different mistake', source: 'my_answer', said: 'Every later meeting moves' }).record.times, 1);
   const result = { failures: [] };
   applyRequirementsFaults(result, [{ ...first.record, at: 'x' }, { ...first.record, times: 2, at: 'y' }]);
+  applyRequirementsFaults(result, []);
   assert.deepEqual([result.requirements_faults.length, result.failures.map((f) => f.stage)], [2, ['requirements_fault']]);
 });
 

@@ -116,6 +116,10 @@ export const REDACTED_CLARIFICATION_PLACEHOLDER = '[REDACTED_CLARIFICATION_ANSWE
 export function createSecretRedactor(initialSecrets = []) {
   const exactStrings = new Set();
   const flexRegexes = [];
+  const runs = new Set(); // every RUN consecutive words of a secret: a cut or quoted part is hidden too
+  const RUN = 8;
+  const words = (s) => [...s.matchAll(/[\p{L}\p{N}]+/gu)].map((m) => ({ w: m[0].toLowerCase(), from: m.index, to: m.index + m[0].length }));
+  const runAt = (ws, i) => ws.slice(i, i + RUN).map((x) => x.w).join(' ');
   const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
   const add = (secret) => {
@@ -123,6 +127,8 @@ export function createSecretRedactor(initialSecrets = []) {
     const raw = secret;
     const trimmed = raw.trim();
     if (!trimmed) return;
+    const ws = words(trimmed);
+    for (let i = 0; i + RUN <= ws.length; i += 1) runs.add(runAt(ws, i));
     const forms = [raw, trimmed];
     const jsonEscaped = JSON.stringify(raw).slice(1, -1);
     if (jsonEscaped && jsonEscaped !== raw) forms.push(jsonEscaped);
@@ -157,6 +163,16 @@ export function createSecretRedactor(initialSecrets = []) {
     for (const re of flexRegexes) {
       out = out.replace(re, REDACTED_CLARIFICATION_PLACEHOLDER);
     }
+    if (!runs.size) return out;
+    const ws = words(out);
+    const spans = [];
+    for (let i = 0; i + RUN <= ws.length; i += 1) {
+      if (!runs.has(runAt(ws, i))) continue;
+      const [from, to] = [ws[i].from, ws[i + RUN - 1].to];
+      if (spans.length && from <= spans.at(-1)[1]) spans.at(-1)[1] = to;
+      else spans.push([from, to]);
+    }
+    for (const [from, to] of spans.reverse()) out = out.slice(0, from) + REDACTED_CLARIFICATION_PLACEHOLDER + out.slice(to);
     return out;
   };
 

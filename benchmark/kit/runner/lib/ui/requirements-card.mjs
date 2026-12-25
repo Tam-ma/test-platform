@@ -6,7 +6,8 @@ import { NON_AMBIGUITY_DEFAULT_ANSWER } from '../ambiguity.mjs';
 /** Written into every result: runs with another version, or none, were not made with the same person. */
 export const PERSON_RULES = 'reads-requirements/1';
 export const APPROVE_REQUIREMENTS = 'Approve requirements';
-const MAX_OBJECTIONS = 2;
+const MAX_SAME = 2; // to the same words in the document
+const MAX_ALL = 4;
 
 const norm = (s) => String(s ?? '').replace(/⏎/g, ' ').replace(/[“”„]/g, '"').replace(/[‘’]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
 
@@ -18,6 +19,12 @@ export function shownText(lines) {
     if (m && m[1].trim() && !out.includes(m[1])) out.push(m[1]);
   }
   return out.join('\n').replace(/ ?⏎ ?/g, '\n');
+}
+
+/** From the document's own heading on, when the window shows one: earlier text is chat and answers. */
+function documentPart(text) {
+  const at = text.lastIndexOf('requirements document planning follows');
+  return at < 0 ? text : text.slice(at);
 }
 
 export const REQUIREMENTS_TOOLS = [
@@ -41,6 +48,7 @@ export function createRequirementsReader({ request = '' } = {}) {
   let shown = null; // the text last read, until the document is approved or sent back
   const answers = []; // {question, answer} given in this session
   const objections = new Map();
+  let all = 0;
   return {
     answered: (question, answer) => { if (answer !== NON_AMBIGUITY_DEFAULT_ANSWER) answers.push({ question, answer }); },
     read(lines) { shown = shownText(lines); return shown; },
@@ -52,8 +60,9 @@ export function createRequirementsReader({ request = '' } = {}) {
       'Take each sentence of your answers and of the request in turn. Find every place in the document about the same thing, the assumptions included, and compare the words: does it cover the same cases, or does it leave some out, add an exception or say otherwise? The document may say it right in one place and wrong in another; one wrong place is a contradiction. Write the comparison down in a line or two for each before you act.',
     ].join('\n'),
     /** A press on Approve before the document was read is refused. */
-    beforeClick(label) {
-      if (label !== APPROVE_REQUIREMENTS) return null;
+    beforeClick(label, contains = null) {
+      const part = norm(contains);
+      if (label !== APPROVE_REQUIREMENTS && !(part.length >= 7 && norm(APPROVE_REQUIREMENTS).includes(part))) return null;
       if (shown == null) return 'Read the whole requirements document first: call read_requirements. Then approve it, or object if it contradicts the request or an answer of yours.';
       shown = null;
       return null;
@@ -62,15 +71,15 @@ export function createRequirementsReader({ request = '' } = {}) {
       const [doc, own] = [norm(document_says), norm(said)];
       const no = (error) => ({ ok: false, error });
       if (shown == null) return no('call read_requirements first');
-      if (doc.length < 12 || !norm(shown).includes(doc)) return no('document_says is not in the document you read; quote its exact words');
+      if (doc.length < 12 || !documentPart(norm(shown)).includes(doc)) return no('document_says is not in the document you read; quote its exact words');
       if (own.length < 12) return no('said is too short; quote the exact words');
       const answer = source === 'my_answer' ? answers.findLast((a) => norm(a.answer).includes(own)) : null;
       if (source === 'my_answer' && !answer) return no('said is not in an answer you gave about the product in this session; if there is none, there is nothing to object to');
       if (source !== 'my_answer' && !norm(request).includes(own)) return no('said is not in the request; quote its exact words');
-      const key = answer ? `answer:${norm(answer.question)}` : `request:${own}`;
-      const times = (objections.get(key) ?? 0) + 1;
-      if (times > MAX_OBJECTIONS) return no(`you have objected to this ${MAX_OBJECTIONS} times already: approve the document as it is`);
-      objections.set(key, times);
+      const times = (objections.get(doc) ?? 0) + 1;
+      if (times > MAX_SAME || all >= MAX_ALL) return no('you have objected often enough: approve the document as it is');
+      objections.set(doc, times);
+      all += 1;
       shown = null;
       // The whole answer, not the quoted part: only a whole answer is recognised and removed from the logs.
       const message = `The document says: "${String(document_says).trim()}". That contradicts ${answer ? `my answer: "${answer.answer}"` : `my request: "${String(said).trim()}"`}. Please correct it.`;
@@ -84,6 +93,7 @@ export function createRequirementsReader({ request = '' } = {}) {
  * does: the person caught it, and a less careful one would not have.
  */
 export function applyRequirementsFaults(result, records) {
+  if (result.requirements_faults) return; // also called when a run is interrupted or fails
   result.requirements_faults = records;
   for (const r of records.filter((x) => x.times === 1)) {
     result.failures.push({

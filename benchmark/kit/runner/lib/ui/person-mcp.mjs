@@ -255,6 +255,7 @@ async function runTool(name, args, entry, num) {
       if (!r.ok) return errorText(r.error);
       const shown = requirements.read(r.result.lines);
       entry.characters = shown.length;
+      entry.truncated = Boolean(r.result.truncated);
       return { content: [{ type: 'text', text: shown || '(no text)' }, { type: 'text', text: requirements.checklist() }] };
     }
     case 'object_to_requirements': {
@@ -368,7 +369,7 @@ async function runTool(name, args, entry, num) {
   if (!ACTIONS.has(name)) return errorText(`unknown tool ${name}`);
   if (/click$/.test(name)) {
     const label = args.target?.label ?? /^button (?:title=)?"([^"]*)"/.exec(refLines.get(args.target?.ref) ?? '')?.[1];
-    const refusal = requirements.beforeClick(label);
+    const refusal = requirements.beforeClick(label, args.target?.label_contains);
     if (refusal) {
       entry.ok = false;
       entry.error = refusal;
