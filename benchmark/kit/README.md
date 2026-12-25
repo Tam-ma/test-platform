@@ -210,10 +210,11 @@ the time analysis says so when it compares the two.
 ### The person's product answers
 
 The person answers a question about the task's open point with `clarification_answer`. A task can hold
-more answers in `product_answers` (`[{ id, about, answer }]`), for questions where "no preference"
+more answers in `product_answers` (`[{ id, by, about, answer }]`), for questions where "no preference"
 would be untrue because the hidden tests do expect something. The person knows the topics
 (`about`), not the answers, and gets an answer only when the app asks about that topic. They never
-raise a topic themselves. Everything else still gets the one neutral reply.
+raise a topic themselves. `by` says whose words an answer is: `owner`, or `kit` when it was written from
+the request, the project's spec and the hidden tests. Everything else still gets the one neutral reply.
 
 Change `answers_version` in `task.json` with every change to these answers. It is saved in each result
 as `task.answers_version`; the time analysis names it, and says so when two runs, or a run and Opus's

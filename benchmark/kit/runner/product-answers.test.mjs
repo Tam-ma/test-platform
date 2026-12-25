@@ -7,7 +7,8 @@ import { test } from 'node:test';
 import {
   answersVersion, buildSemanticJudgmentPrompt, judgeAndAnswerQuestion, NON_AMBIGUITY_DEFAULT_ANSWER, productAnswers, resolveAnswerFromJudgment, startPrivateAnswerServer,
 } from './lib/ambiguity.mjs';
-import { policyInWords } from './lib/ui/person.mjs';
+import { runPerson as runCliPerson } from './lib/cli/person.mjs';
+import { policyInWords, runPerson } from './lib/ui/person.mjs';
 import { KIT_DIR, readJson } from './lib/util.mjs';
 
 const COLOUR = 'Any colour can be used, the dark ones as well.';
@@ -39,7 +40,7 @@ test("the person is told the topics, never the answers; a task without them has 
   assert.doesNotMatch(policyInWords(policy, PLAIN, places) + buildSemanticJudgmentPrompt(PLAIN, 'x'), /topics/);
 });
 
-test('the answer server: gives the answer, records the topic without it, refuses an unknown topic', async () => {
+test('the answer server: gives the answer, records the topic without it, and drops an unknown topic', async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'answers-')), 'judgments.jsonl');
   const server = await startPrivateAnswerServer({ task: TASK, judgmentsFile: file });
   const ask = async (body) => {
@@ -49,12 +50,13 @@ test('the answer server: gives the answer, records the topic without it, refuses
   try {
     assert.deepEqual(await ask({ topics: ['colours'] }), { status: 200, answer: COLOUR, redact: true, answers: [COLOUR] });
     assert.deepEqual(await ask({}), { status: 200, answer: NON_AMBIGUITY_DEFAULT_ANSWER, redact: false, answers: [] });
-    assert.equal((await ask({ topics: ['sound'] })).status, 400);
+    assert.equal((await ask({ topics: ['sound', 'size'] })).answer, SIZE);
+    assert.equal((await ask({ topics: ['none'] })).answer, NON_AMBIGUITY_DEFAULT_ANSWER);
     assert.equal((await ask({ topics: 'colours' })).status, 400);
   } finally { await server.close(); }
   const kept = fs.readFileSync(file, 'utf8');
   assert.ok(!kept.includes(COLOUR));
-  assert.deepEqual(kept.trim().split('\n').map((l) => JSON.parse(l).topics), [['colours'], undefined]);
+  assert.deepEqual(kept.trim().split('\n').map((l) => JSON.parse(l).topics), [['colours'], undefined, ['size'], undefined]);
 });
 
 test('a task with topics but no open point is judged too', async () => {
@@ -67,4 +69,20 @@ test('answers need a version, and each its own id', () => {
   assert.deepEqual([answersVersion(TASK), answersVersion(PLAIN)], ['t/2', null]);
   assert.throws(() => productAnswers({ ...TASK, answers_version: '' }), /answers_version/);
   assert.throws(() => productAnswers({ ...TASK, product_answers: [TASK.product_answers[0], TASK.product_answers[0]] }), /own id/);
+});
+
+test("the runner's own log of the person and the result hold no answer", async () => {
+  for (const run of [runPerson, runCliPerson]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'answers-'));
+    const cli = path.join(dir, 'fake-person.mjs');
+    const said = JSON.stringify({ type: 'result', subtype: 'success', result: `I said: ${COLOUR} And: ${TASK.clarification_answer}` });
+    fs.writeFileSync(cli, `#!${process.execPath}\nprocess.stdin.resume(); process.stdin.on('end', () => console.log(${JSON.stringify(said)}));\n`, { mode: 0o755 });
+    const answerServer = await startPrivateAnswerServer({ task: TASK, judgmentsFile: path.join(dir, 'j.jsonl') });
+    try {
+      const person = await run({ personCfg: { cli, model: 'm', max_resumes: 0 }, mcpCfg: { finish_file: path.join(dir, 'finish.json') }, answerServer, prompt: 'p', workDir: dir, deadlineMs: Date.now() + 20000 });
+      const kept = fs.readFileSync(person.stream_log, 'utf8') + JSON.stringify(person);
+      assert.match(kept, /I said: \[REDACTED/);
+      for (const a of [COLOUR, TASK.clarification_answer]) assert.ok(!kept.includes(a));
+    } finally { await answerServer.close(); }
+  }
 });

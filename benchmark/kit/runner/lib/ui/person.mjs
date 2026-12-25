@@ -193,7 +193,7 @@ export async function runPerson({ personCfg, mcpCfg, answerServer = null, prompt
   const personCwd = path.join(workDir, 'person-cwd');
   if (isCodex) fs.mkdirSync(personCwd, { recursive: true });
 
-  const hiddenRedactor = createSecretRedactor(answerServer?.hiddenAnswer ? [answerServer.hiddenAnswer] : []);
+  const hiddenRedactor = createSecretRedactor(answerServer?.hiddenAnswers);
   const sessions = [];
   const finishFile = mcpCfg.finish_file;
   let codexThreadId = null;

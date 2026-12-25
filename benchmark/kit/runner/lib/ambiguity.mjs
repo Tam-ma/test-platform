@@ -290,8 +290,8 @@ export async function startPrivateAnswerServer({
   const token = crypto.randomBytes(24).toString('hex');
   const records = [];
   const taskSlug = task?.id ?? task?.slug ?? null;
-  const hiddenAnswer = taskHasAmbiguity(task) ? String(task.clarification_answer) : null;
-  const topicIds = productAnswers(task).map((a) => a.id);
+  /** Every answer the person can be given, for the runner's own logs. */
+  const hiddenAnswers = [...(taskHasAmbiguity(task) && task.clarification_answer ? [String(task.clarification_answer)] : []), ...productAnswers(task).map((a) => a.answer)];
   const resolveWorkflowId = async () => {
     const raw = typeof getWorkflowId === 'function' ? await getWorkflowId() : workflowId;
     return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
@@ -329,12 +329,6 @@ export async function startPrivateAnswerServer({
         return;
       }
       const v = checked.value;
-      const unknown = (v.topics ?? []).filter((t) => !topicIds.includes(t));
-      if (unknown.length) {
-        res.writeHead(400, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: `unknown topic: ${unknown.join(', ')}` }));
-        return;
-      }
       // Runner (never the agent) attaches the authoritative workflow_id to the saved judgment.
       const authoritativeWorkflowId = await resolveWorkflowId();
       const resolved = resolveAnswerFromJudgment(task, v);
@@ -374,7 +368,7 @@ export async function startPrivateAnswerServer({
     url,
     token,
     records,
-    hiddenAnswer,
+    hiddenAnswers,
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 }
