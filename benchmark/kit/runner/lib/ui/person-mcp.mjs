@@ -16,7 +16,7 @@ import { ToolClient } from './tool-client.mjs';
 import { placeAndCheck } from './placement.mjs';
 import { createSecretRedactor, NON_AMBIGUITY_DEFAULT_ANSWER, validateAnswerQuestionArgs } from '../ambiguity.mjs';
 import { scrubBenchSecrets } from '../util.mjs';
-import { COMPOSER_ID, createRequestGate, REQUEST_MISMATCH } from './request-gate.mjs';
+import { COMPOSER_ID, createRequestGate, REQUEST_MISMATCH, runDeadline } from './request-gate.mjs';
 
 const cfg = JSON.parse(fs.readFileSync(process.env.UI_PERSON_CONFIG, 'utf8'));
 fs.mkdirSync(cfg.shots_dir, { recursive: true });
@@ -42,7 +42,7 @@ let n = 0;
 let finished = false;
 const unnamedSeen = new Set();
 const hiddenRedactor = createSecretRedactor();
-const minutesLeft = () => Math.max(0, Math.round((cfg.deadline_ms - Date.now()) / 60000));
+const minutesLeft = () => Math.max(0, Math.round((runDeadline(cfg) - Date.now()) / 60000));
 const append = (file, obj) => fs.appendFileSync(file, JSON.stringify(hiddenRedactor.redactValue(obj)) + '\n');
 const defect = (d) => append(cfg.defects_file, { at: new Date().toISOString(), ...d });
 
@@ -183,7 +183,7 @@ async function callTool(name, args) {
   entry.ended_at = new Date().toISOString();
   if (entry.ok === undefined) entry.ok = !reply.isError;
   append(cfg.timeline_file, entry);
-  if (!finished && Date.now() > cfg.deadline_ms) {
+  if (!finished && Date.now() > runDeadline(cfg)) {
     reply.content.push({ type: 'text', text: 'TIME IS UP for this run. Call finish now with outcome "timeout".' });
   } else if (!finished) {
     reply.content.push({ type: 'text', text: `(${minutesLeft()} min left)` });
@@ -192,11 +192,16 @@ async function callTool(name, args) {
 }
 
 async function runTool(name, args, entry, num) {
-  if (Date.now() > cfg.deadline_ms + 120000 && name !== 'finish') return errorText('The run is over (time is up). Call finish.');
+  if (Date.now() > runDeadline(cfg) + 120000 && name !== 'finish') return errorText('The run is over (time is up). Call finish.');
   switch (name) {
     case 'finish': {
       if (finished || fs.existsSync(cfg.finish_file)) {
         return errorText('You already called finish; keeping the first terminal outcome.');
+      }
+      if (args.outcome === 'timeout' && Date.now() < runDeadline(cfg)) {
+        entry.ok = false;
+        entry.error = 'finish timeout before the time was up';
+        return errorText(`The time is not up: ${Math.ceil((runDeadline(cfg) - Date.now()) / 1000)} seconds are left. Keep waiting and watching the app; call finish with "timeout" only when a tool answer says TIME IS UP.`);
       }
       finished = true;
       fs.writeFileSync(
@@ -265,7 +270,7 @@ async function runTool(name, args, entry, num) {
       return (entry.ok ? text : errorText)(`$ ${command}\n${entry.output || '(no output)'}\nexit ${r.status}`);
     }
     case 'wait': {
-      const s = Math.min(Math.max(Number(args.seconds) || 1, 1), cfg.wait_max_s ?? 300, Math.max(1, (cfg.deadline_ms - Date.now()) / 1000));
+      const s = Math.min(Math.max(Number(args.seconds) || 1, 1), cfg.wait_max_s ?? 300, Math.max(1, (runDeadline(cfg) - Date.now()) / 1000));
       const c = await getClient();
       // A real person is told when the app needs them (the status bar says "Waiting on you (n)").
       // So a wait ends early when that shows; otherwise the person's own check interval, not the
