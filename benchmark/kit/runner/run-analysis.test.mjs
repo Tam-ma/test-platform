@@ -71,7 +71,7 @@ test("a turn's tokens come from the result file, not a resumed session's running
   assert.deepEqual([a.turns.output_tokens, a.turns.tokens_per_model_s], [400, 10]);
 });
 
-test('the turn the limit cut has no transcript: it is read from the events, up to the last one', () => {
+test('the turn the limit cut has no transcript: it is read from the events, up to the end of the timed window', () => {
   const on = (s, type, more) => ev(s, type, { turnId: 't9', ...more });
   const events = [...EVENTS.filter((e) => ms(0) + 400e3 > Date.parse(e.recorded_at)), on(105, 'PROVIDER_RUN.TURN.STREAMED', { event: { type: 'turn_started', workflow_id: 'wf-1' } }),
     on(105, 'ACT.SESSION.STARTED', { role: 'developer', stage: 'tdd' }), on(110, 'ACT.TOOL.STARTED', { toolCallId: 'x', kind: 'shell', command: 'npm test' }),
@@ -79,7 +79,7 @@ test('the turn the limit cut has no transcript: it is read from the events, up t
   const only = { ids: () => ['t1'], get: (id) => (id === 't1' ? TURNS.t1 : null) };
   const a = analyseRun({ result: result(), events, turns: only, beatMinutes: 7.7 });
   const cut = a.longest_turns[0];
-  assert.deepEqual([cut.stage, cut.role, cut.status, cut.start_s, cut.seconds, cut.tool_s], ['tdd', 'developer', 'cut', 105, 65, 10]);
+  assert.deepEqual([cut.stage, cut.role, cut.status, cut.start_s, cut.seconds, cut.tool_s], ['tdd', 'developer', 'cut', 105, 55, 10]);
   assert.equal(cut.slowest_calls[0].what, 'shell npm test');
   assert.deepEqual([a.steps.at(-1).model_s, a.steps.at(-1).nobody_s], [45, 5]);
   assert.equal(a.at_the_end.turns.length, 1);

@@ -1056,7 +1056,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     // Where the time went, per stage: model time, tool or command time, and waiting on the person.
     // Over the same window as wall_time_s (the request until done, or until the kit stopped waiting).
     const windowEnd = requestAt && Number.isFinite(activeTime.wall_time_s) ? new Date(Date.parse(requestAt) + activeTime.wall_time_s * 1000).toISOString() : null;
-    result.time_breakdown = timeBreakdown({ events, turns: turnsWithEvents(turns, events), waits: result.needed_person.list, from: windowEnd ? requestAt : null, to: windowEnd });
+    result.time_breakdown = timeBreakdown({ events, turns: turnsWithEvents(turns, events, windowEnd), waits: result.needed_person.list, from: windowEnd ? requestAt : null, to: windowEnd });
     if (person.quota_refused) fail('person_quota', "the person agent's Claude account is out of usage; the person never acted (config/ui-driver.json person.env picks the account)", `${person.account_folder}: ${person.quota_refused.type ?? ''} limit, ${person.quota_refused.reason ?? ''}, resets ${person.quota_refused.resets_at ?? '?'}`);
     if (!requestAt && !person.quota_refused) fail('request', 'the person never sent the request to the Orchestrator', person.finish?.summary ?? person.sessions.at(-1)?.last_text ?? '');
     if (exhausted && !workflowId) fail('quota', "the orchestrator's account is out of usage; the app suspended its turn", String(exhausted.payload?.detail ?? '').slice(0, 600));

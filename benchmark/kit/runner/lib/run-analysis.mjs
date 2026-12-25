@@ -198,18 +198,18 @@ export const isBusy = (load) => (load?.cores && Number.isFinite(load.mean) ? loa
 export function analyseRun({ result, events = null, turns = null, previous = null, previousEvents = null, beatMinutes = null }) {
   const missing = [];
   if (!events?.length) missing.push('app events: the steps, the steps done again and the holds are not known');
-  const recorded = turnsFromResult(result);
-  const allTurns = turnsWithEvents(turns, events);
-  let list = addTokens(readTurns(allTurns, events ?? []), recorded);
-  if (!list.length) {
-    list = recorded;
-    missing.push(list.length ? 'turn transcripts: turns come from the result file, so no tool calls are known' : 'turn transcripts: no turn is known');
-  }
   const from = ms(result.timeline?.request_at);
   const wall = Number.isFinite(result.wall_time_s) ? result.wall_time_s : null;
   const ended = [ms(result.timeline?.ended_at), ms(result.ended_at)].find(Number.isFinite);
   const to = wall != null ? from + wall * 1000 : ended;
   const window = from && to > from ? [from, to] : null;
+  const recorded = turnsFromResult(result);
+  const allTurns = turnsWithEvents(turns, events, window && to);
+  let list = addTokens(readTurns(allTurns, events ?? []), recorded);
+  if (!list.length) {
+    list = recorded;
+    missing.push(list.length ? 'turn transcripts: turns come from the result file, so no tool calls are known' : 'turn transcripts: no turn is known');
+  }
   if (!window) missing.push('the request: it was never sent, or its time was not recorded, so there is no timed window');
   const waitList = result.needed_person?.list ?? [];
   const waits = waitList.map(waitSpan).filter(Boolean);

@@ -45,9 +45,10 @@ export function turnTranscripts(dir) {
 /**
  * The transcripts, with the turns that have none filled in from the app's events. The app writes a
  * transcript only when its turn ends, so the turn a time limit cut, often the longest, has none. Such
- * a turn lasts until its end event, or else until the last event (the app was stopped with it running).
+ * a turn lasts until its end event, or else until `until`, when the kit stopped waiting (the app is
+ * reopened later and writes more events), or the last event if that came first.
  */
-export function turnsWithEvents(turns, events) {
+export function turnsWithEvents(turns, events, until = null) {
   const known = new Set(turns?.ids?.() ?? []);
   const extra = new Map();
   const add = (id, e, event) => { if (!extra.has(id)) extra.set(id, []); extra.get(id).push({ at_ms: toMs(e.recorded_at), event }); };
@@ -64,7 +65,7 @@ export function turnsWithEvents(turns, events) {
     else if (e.type === 'ACT.TOOL.COMPLETED') add(id, e, { type: 'tool_call_completed', call_id: p.toolCallId, is_error: p.status !== 'ok' });
   }
   for (const rows of extra.values()) {
-    if (!rows.some((r) => r.event.type === 'turn_finished' || r.event.type === 'turn_failed')) rows.push({ at_ms: last, event: { type: 'still_running' } });
+    if (!rows.some((r) => r.event.type === 'turn_finished' || r.event.type === 'turn_failed')) rows.push({ at_ms: Math.max(rows.at(-1).at_ms, Math.min(last, until ? toMs(until) : last)), event: { type: 'still_running' } });
   }
   return { ids: () => [...known, ...extra.keys()], get: (id) => extra.get(id) ?? turns?.get?.(id) ?? null };
 }
