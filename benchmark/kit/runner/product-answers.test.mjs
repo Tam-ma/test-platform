@@ -9,6 +9,7 @@ import {
 } from './lib/ambiguity.mjs';
 import { runPerson as runCliPerson } from './lib/cli/person.mjs';
 import { policyInWords, runPerson } from './lib/ui/person.mjs';
+import { testsVersion } from './lib/project.mjs';
 import { KIT_DIR, readJson } from './lib/util.mjs';
 
 const COLOUR = 'Any colour can be used, the dark ones as well.';
@@ -85,4 +86,18 @@ test("the runner's own log of the person and the result hold no answer", async (
       for (const a of [COLOUR, TASK.clarification_answer]) assert.ok(!kept.includes(a));
     } finally { await answerServer.close(); }
   }
+});
+
+test('the version of the hidden tests changes with any of their files, and only with those', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tests-version-'));
+  assert.equal(testsVersion({ dir }), null);
+  fs.mkdirSync(path.join(dir, 'acceptance', 'more'), { recursive: true });
+  const write = (f, s) => fs.writeFileSync(path.join(dir, f), s);
+  write('acceptance/more/a.mjs', '1'); write('task.json', '{}');
+  const first = testsVersion({ dir });
+  assert.match(first, /^[0-9a-f]{12}$/);
+  write('task.json', '{"x":1}');
+  assert.equal(testsVersion({ dir }), first);
+  write('acceptance/more/a.mjs', '2');
+  assert.notEqual(testsVersion({ dir }), first);
 });

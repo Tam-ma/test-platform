@@ -1,10 +1,26 @@
 // Creates a fresh copy of a task's demo project as a local git repository.
 // The repository has no remote and is never pushed anywhere.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { KIT_DIR, copyDir, git, gitOrThrow, readJson, run } from './util.mjs';
 
 export const TASK_SLUGS = { a: 'a-bugfix', b: 'b-feature', c: 'c-ambiguous' };
+
+/**
+ * Which hidden tests scored a run: a hash of the task's acceptance and quality test files. The
+ * platform's task version covers the request and the starter project only.
+ */
+export function testsVersion(task) {
+  const files = ['acceptance', 'quality'].flatMap((sub) => {
+    const dir = path.join(String(task?.dir), sub);
+    return fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && !f.name.startsWith('.')).map((f) => path.join(f.parentPath, f.name)) : [];
+  }).sort();
+  if (!files.length) return null;
+  const hash = crypto.createHash('sha256');
+  for (const f of files) hash.update(`${path.relative(task.dir, f)}\0`).update(fs.readFileSync(f)).update('\0');
+  return hash.digest('hex').slice(0, 12);
+}
 
 export function loadTask(id, { allowVersioned = false } = {}) {
   const raw = String(id);

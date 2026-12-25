@@ -20,7 +20,7 @@ import { BENCH_ROOT, KIT_DIR, mask, nowIso, parseArgs, readJson, run as exec, ru
 import { cleanEnv, resolveApp } from './lib/app.mjs';
 import { resolveLimits, slowRecord, tooSlowReason } from './lib/limits.mjs';
 import { DaemonClient, replayAll, startDaemon, stopDaemon } from './lib/daemon.mjs';
-import { loadTask, prepareProject, reattachMain } from './lib/project.mjs';
+import { loadTask, prepareProject, reattachMain, testsVersion } from './lib/project.mjs';
 import { engineRecord } from './lib/engine.mjs';
 import { configure, rankingId, resolveRoles } from './lib/configure.mjs';
 import { applySetup, cliVersion, prepareTestSeat, finishTestSeat, seatHome, seatKindFor, removeRunJevKey, daemonArgs, findSetup, initUnattended, jevCallsRecord, jevContextRecord, jevPointsProblem, loadThresholds, jevRunParam, loadSetups, unattended, unattendedSetup, unmetNeeds, dropOwnerJevKey } from './lib/setups.mjs';
@@ -181,7 +181,7 @@ async function oneRun({ taskId, n }) {
     ranking: { id: rankingId(ranking), file: path.relative(KIT_DIR, rankingFile), taken_at: ranking.taken_at ?? null, taken_from: ranking.taken_from ?? null, saved_orders: (ranking.chains || []).length, accounts: ranking.accounts.map((a) => a.account) },
     judges: (roles.judges || []).map((j) => ({ name: j.name, model: j.model, tool: j.cli, account_folder: mask(String(j.env?.CLAUDE_CONFIG_DIR ?? '(tool default)')) })),
     automation_level: null,
-    task: { id: task.id, slug: task.slug, answers_version: answersVersion(task), kind: task.kind, project: task.project, title: task.title, request: task.request },
+    task: { id: task.id, slug: task.slug, answers_version: answersVersion(task), tests_version: testsVersion(task), kind: task.kind, project: task.project, title: task.title, request: task.request },
     run_index: n,
     app: { version: app.version, cli_version: app.cli_version, version_from: versionCheck.from, kit_written_for: setups.app_version ?? null, build: app.build, path: app.path, tammad_sha256: app.tammad_sha256, cli_sha256: app.cli_sha256, driven_through: app.driven_through },
     run_key: runKey,
