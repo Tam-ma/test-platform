@@ -3,8 +3,9 @@
 //
 //   node runner/batch.mjs --name <name> --driver ui|cli|person --models m1,m2 --tasks t1,t2,t3 --runs 3 \
 //        --budget 120 [--results-dir <dir>] [--judge] [--tasks-dir <frozen task folders>]
-//        [--agent claude|codex|antigravity] (person driver) [--account <app account>] [--all-roles-model]
-//        (UI driver: the orchestrator's account, default $BENCH_ACCOUNT, else claude; every kind of work on the chosen model)
+//        [--agent claude|codex|antigravity] (person driver) [--account <app account>] [--all-roles-model] [--ranking <file>]
+//        (UI driver: the orchestrator's account, default $BENCH_ACCOUNT, else claude; every kind of work on the chosen model;
+//        another accounts file than config/ranking.json)
 //
 // Order: for each model, run 1 of every task, then run 2 of every task, and so on, so a stop
 // partway through still leaves one result per task.
@@ -320,7 +321,7 @@ function recoverWatchdogResult({ id, model, task, taskSlug, n, file, runLog, sta
 
 let RUN_ENV = {};
 function runOnce(model, task, n, extra = []) {
-  const argv = [path.join(KIT_DIR, 'runner', 'run.mjs'), '--driver', DRIVER, '--setup', String(SETUP), '--orchestrator-model', model, '--tasks', task, '--run', String(n), '--yes', ...(APP_VERSION ? ['--app-version', APP_VERSION] : []), ...(args.app ? ['--app', String(args.app)] : []), ...(JUDGE ? ['--judge'] : []), ...(TIMEOUT_MINUTES !== null && Number.isFinite(TIMEOUT_MINUTES) ? ['--timeout-minutes', String(TIMEOUT_MINUTES)] : []), ...(UI_LIKE ? ['--orchestrator-account', ACCOUNT, '--accept-partial-ranking', '--results-dir', RESULTS, ...(ALL_ROLES ? ['--all-roles-model'] : [])] : ['--results-dir', RESULTS, ...(AGENT ? ['--agent', AGENT] : [])]), ...extra];
+  const argv = [path.join(KIT_DIR, 'runner', 'run.mjs'), '--driver', DRIVER, '--setup', String(SETUP), '--orchestrator-model', model, '--tasks', task, '--run', String(n), '--yes', ...(APP_VERSION ? ['--app-version', APP_VERSION] : []), ...(args.app ? ['--app', String(args.app)] : []), ...(JUDGE ? ['--judge'] : []), ...(TIMEOUT_MINUTES !== null && Number.isFinite(TIMEOUT_MINUTES) ? ['--timeout-minutes', String(TIMEOUT_MINUTES)] : []), ...(UI_LIKE ? ['--orchestrator-account', ACCOUNT, '--accept-partial-ranking', '--results-dir', RESULTS, ...(ALL_ROLES ? ['--all-roles-model'] : []), ...(args.ranking ? ['--ranking', path.resolve(String(args.ranking))] : [])] : ['--results-dir', RESULTS, ...(AGENT ? ['--agent', AGENT] : [])]), ...extra];
   const taskSlug = PLATFORM_DRIVERS.has(DRIVER) ? parseTaskRef(task).slug : String(task).split('@')[0];
   const runLog = path.join(BENCH_ROOT, 'logs', `batch-${NAME}__${runId({ setup: SETUP, orchestratorModel: model, task: taskSlug, run: n })}__${Date.now().toString(36)}.log`);
   const startedAt = Date.now();

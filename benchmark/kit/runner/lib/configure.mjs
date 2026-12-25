@@ -170,8 +170,8 @@ export async function configure(client, { roles, ranking, policy, projectDir, fi
       const py = y.acct.account === roles.orchestrator.account ? 0 : 1;
       return px - py || DRIVER_RANK(x.acct.driver) - DRIVER_RANK(y.acct.driver) || x.i - y.i || x.acct.account.toLowerCase().localeCompare(y.acct.account.toLowerCase());
     })
-    .map(({ acct }) => ({ instance_id: acct.account, model: '' }));
-  record.roles_ranking.suggested = suggested.map((e) => ({ account: e.instance_id, model: '(account default)' }));
+    .map(({ acct }) => ({ instance_id: acct.account, model: acct.fallback_model ?? '' })); // blank: the account's own default model
+  record.roles_ranking.suggested = suggested.map((e) => ({ account: e.instance_id, model: e.model || '(account default)' }));
   const orchestratorRole = (rolesBefore.result.roles || []).find((r) => r.id === 'chat') ? 'chat' : 'orchestrator';
   // --all-roles-model: every kind of work starts on the orchestrator's account and model (the
   // weaker-model runs: the whole of Tamma on that model, as the plain-agent baselines are), with

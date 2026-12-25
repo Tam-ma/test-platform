@@ -382,6 +382,10 @@ node runner/summarize.mjs --stdout       # rebuild and print the summary
 Other parameters: `--orchestrator-account`, `--roles <file>`, `--ranking <file>`,
 `--policy <file>`, `--app <path to TammaDesktop.app>`.
 
+`--ranking` also works on a batch. With `--all-roles-model`, the accounts after the chosen one run
+their own default model; `"fallback_model"` on an account in that file names another. The result keeps
+the accounts and orders used, and the time analysis names the account and model of every role.
+
 A batch runs run 1 of every task, then run 2, then run 3. A run whose results file exists is
 skipped, so a stopped batch can be continued. The batch stops early when two runs in a row do not
 reach "done".
