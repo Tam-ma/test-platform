@@ -10,7 +10,7 @@ const clip = (spans, [from, to]) => spans.map(([a, b]) => [Math.max(a, from), Ma
 const payloadOf = (e) => e?.payload ?? {};
 const oneLine = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 /** Text from a run, safe inside a Markdown table cell. */
-const cell = (s) => String(s ?? '').replace(/\|/g, '\\|').replace(/\s+/g, ' ');
+const cell = (s) => String(s ?? '').replace(/[\\|]/g, '\\$&').replace(/\s+/g, ' ');
 const NOT_COMPARABLE = new Set(['setup_problem', 'not_started']);
 
 /** What a tool call was doing, short: its command, file or pattern. */
