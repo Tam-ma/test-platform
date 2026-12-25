@@ -109,9 +109,10 @@ export function compare(before, after, run, { ignore = [], listOpen = openPaths 
     if (a.missing && before.files[label] && !before.files[label].missing) leaks.push({ kind: 'audit_error', where: label, detail: `${a.dir} disappeared during the run`, cleanable: false });
   }
 
-  // Processes of the run still alive.
+  // Processes of the run still alive. A zombie has ended and holds nothing: its parent, launchd or
+  // another program, has only not read its exit code yet, which takes a while on a busy machine.
   for (const p of after.processes) {
-    if (p.pid !== process.pid && runIds.has(identity(p))) leaks.push({ kind: 'process', where: `pid ${p.pid}`, detail: p.command.slice(0, 300), pid: p.pid, start: p.start, cleanable: true });
+    if (!p.zombie && p.pid !== process.pid && runIds.has(identity(p))) leaks.push({ kind: 'process', where: `pid ${p.pid}`, detail: p.command.slice(0, 300), pid: p.pid, start: p.start, cleanable: true });
   }
 
   // Listeners: the run's are leaks; new ones of other programs are listed.

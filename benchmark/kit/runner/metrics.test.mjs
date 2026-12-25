@@ -30,6 +30,14 @@ test("a carried-on Claude session's running totals are split into turns; the app
   assert.ok(ai.turns.every((t) => t.cost_source === 'reported by the tool'));
 });
 
+test('a cancelled turn reports no tokens: the cost says it is only a part', () => {
+  const done = turn('orc-default', { usage: use(2, 0, 250, 30), cost: 2 });
+  const ended = (status) => ({ type: 'ACT.SESSION.ENDED', recorded_at: '2026-12-23T00:10:00Z', payload: { turnId: 'cut', status } });
+  const flags = (events) => { const t = metrics(events).totals; return [t.cost_is_partial, t.cancelled_turns]; };
+  assert.deepEqual(flags([...done, ended('completed')]), [false, 0]);
+  assert.deepEqual(flags([...done, ended('cancelled'), ended('cancelled')]), [true, 1]);
+});
+
 test("another session's turn in between: the session's own last total is taken off, for tokens and for a cost the app recorded as the running total", () => {
   // The 0.1.70 run of 23 Dec, 16:30 to 16:33: developer, architect, developer, architect, developer.
   const ai = metrics([

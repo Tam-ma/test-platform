@@ -201,6 +201,9 @@ test('audit: flags a stray HOME file, a stray listener and a stray process', asy
     assert.ok(unattributed.some((l) => l.where === 'home/.someone-else'), JSON.stringify(unattributed));
     assert.ok(kinds('listener').some((l) => l.pid === server.pid), JSON.stringify(leaks));
     assert.ok(kinds('process').some((l) => l.pid === stray.pid), JSON.stringify(leaks));
+    // The same process as a zombie has ended: it is not a leak.
+    const dead = compare(before, { ...after, processes: after.processes.map((p) => (p.pid === stray.pid ? { ...p, zombie: true, command: '<defunct>' } : p)) }, { runId: rr.runId, roots: rr.roots, procs: runProcs, written: [] });
+    assert.ok(!dead.leaks.some((l) => l.kind === 'process' && l.pid === stray.pid), JSON.stringify(dead.leaks));
     // Nothing new: no leaks.
     const clean = compare(after, snapshot(f.scanTargets), { runId: rr.runId, roots: [], procs: [] });
     assert.equal(clean.leaks.filter((l) => l.kind === 'file').length, 0);
