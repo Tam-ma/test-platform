@@ -234,6 +234,8 @@ export function collectMetrics(events, turnMap, ctx) {
 
   const sum = (f) => rows.reduce((acc, r) => acc + num(r[f]), 0);
   const unpriced = [...new Set(rows.filter((r) => r.cost_usd === null).map((r) => `${r.account}/${r.model}`))];
+  // A turn that was cancelled, for example at the time limit, never reports its tokens or its cost.
+  const cancelled = new Set(events.filter((e) => e.type === 'ACT.SESSION.ENDED' && e.payload?.status === 'cancelled').map((e) => e.payload.turnId)).size;
   const totals = {
     turns: rows.filter((r) => r.ok).length,
     failed_turns: rows.filter((r) => !r.ok).length,
@@ -243,7 +245,8 @@ export function collectMetrics(events, turnMap, ctx) {
     cache_write_tokens: sum('cache_write_tokens'),
     ai_seconds: Number(sum('seconds').toFixed(1)),
     cost_usd_est: rows.some((r) => r.cost_usd !== null) ? Number(sum('cost_usd').toFixed(6)) : null,
-    cost_is_partial: unpriced.length > 0,
+    cost_is_partial: unpriced.length > 0 || cancelled > 0,
+    cancelled_turns: cancelled,
     unpriced,
     sub_agents: new Set(rows.filter((r) => r.role !== 'orchestrator').map((r) => r.stage)).size,
   };
