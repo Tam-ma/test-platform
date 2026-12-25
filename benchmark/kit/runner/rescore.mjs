@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs, writeJson } from './lib/util.mjs';
-import { loadTask } from './lib/project.mjs';
+import { loadTask, testsVersion } from './lib/project.mjs';
 import { evaluate } from './lib/evaluate.mjs';
 import { isValid } from './lib/limits.mjs';
 import { applyTestsEdited } from './lib/tests-edited.mjs';
@@ -59,6 +59,7 @@ for (const f of fs.readdirSync(dir).filter((x) => /^s\d+__.*\.json$/.test(x) && 
     });
     const fixed = {
       ...r,
+      task: { ...r.task, tests_version: testsVersion(task) },
       ...(r.needed_person && Array.isArray(r.needed_person.list) ? { needed_person: { ...r.needed_person, list: linkedNeededList } } : {}),
       ...(Array.isArray(r.person_exchanges) ? { person_exchanges: linkedExchanges } : {}),
       kit_checks: {
@@ -69,7 +70,7 @@ for (const f of fs.readdirSync(dir).filter((x) => /^s\d+__.*\.json$/.test(x) && 
         checks: ev.checks,
         _about: r.kit_checks?._about,
       },
-      kit_checks_rescored: { reason: APPLY, at: new Date().toISOString(), tasks_dir: path.dirname(task.dir), before: r.kit_checks },
+      kit_checks_rescored: { reason: APPLY, at: new Date().toISOString(), tasks_dir: path.dirname(task.dir), before: r.kit_checks, tests_version_before: r.task.tests_version ?? null },
     };
     const ambSummary = summarizeRunAmbiguity({
       task,

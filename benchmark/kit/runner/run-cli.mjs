@@ -26,7 +26,7 @@ import { BENCH_ROOT, KIT_DIR, mask, nowIso, parseArgs, readJson, run as exec, ru
 import { cleanEnv, resolveApp } from './lib/app.mjs';
 import { resolveLimits, slowRecord, tooSlowReason } from './lib/limits.mjs';
 import { DaemonClient, replayAll, startDaemon, stopDaemon } from './lib/daemon.mjs';
-import { loadTask, prepareProject, reattachMain } from './lib/project.mjs';
+import { loadTask, prepareProject, reattachMain, testsVersion } from './lib/project.mjs';
 import { matchesExpectedTaskVersion, parseTaskRef, pullTaskFromPlatform, resolveVerifiedTaskRef } from './lib/platform.mjs';
 import { applyEarlyClassification, classifyCliRun, computeActiveTaskTime, preserveClassificationOnError, recordTerminalOutcome } from './lib/cli/cli-outcome.mjs';
 import { configure, rankingId, resolveRoles } from './lib/configure.mjs';
@@ -294,7 +294,7 @@ async function oneRun({ taskId, n }) {
     automation_level: null,
     task_version: pulled.version,
     starter_sha256: pulled.starter_sha256,
-    task: { id: task.id, slug: task.slug, version: pulled.version, starter_sha256: pulled.starter_sha256, answers_version: answersVersion(task), kind: task.kind, project: task.project, title: task.title, request: task.request },
+    task: { id: task.id, slug: task.slug, version: pulled.version, starter_sha256: pulled.starter_sha256, answers_version: answersVersion(task), tests_version: testsVersion(task), kind: task.kind, project: task.project, title: task.title, request: task.request },
     run_index: n,
     app: { version: app.version, cli_version: app.cli_version, version_from: versionCheck.from, kit_written_for: setups.app_version ?? null, build: app.build, path: app.path, tammad_sha256: app.tammad_sha256, cli: mask(app.cli), cli_sha256: app.cli_sha256, driven_through: 'the `tamma` command-line tool only (--json, --home on an unattended data folder), by a person agent; no Tamma Desktop window' },
     policy: { file: path.basename(args.policy || 'config/policy.json'), preset_project_commands: policy.preset_project_commands.enabled, run_timeout_minutes: policy.limits.run_timeout_minutes, on_time_minutes: limits.on_time_minutes, limits_from: limits.source },

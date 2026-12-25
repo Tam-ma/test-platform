@@ -43,7 +43,7 @@ import path from 'node:path';
 import { BENCH_ROOT, KIT_DIR, mask, nowIso, parseArgs, readJson, run as exec, runId, writeJson } from './lib/util.mjs';
 import { cleanEnv, expandHome, scrubBenchSecrets } from './lib/app.mjs';
 import { resolveLimits, slowRecord, tooSlowReason } from './lib/limits.mjs';
-import { loadTask, prepareProject } from './lib/project.mjs';
+import { loadTask, prepareProject, testsVersion } from './lib/project.mjs';
 import { checkPlatformReachable, importResultsToPlatform, matchesExpectedTaskVersion, parseTaskRef, pullTaskFromPlatform, resolveVerifiedTaskRef } from './lib/platform.mjs';
 import {
   answersVersion,
@@ -62,6 +62,7 @@ import {
 } from './lib/isolation.mjs';
 import { resolveRoles } from './lib/configure.mjs';
 import { evaluate } from './lib/evaluate.mjs';
+import { loadRecord, loadSample } from './lib/machine-load.mjs';
 import { judgeRun } from './lib/judges.mjs';
 import { estimateCost, loadPricing } from './lib/metrics.mjs';
 import { codingModels, formatCodingModels } from './lib/role-fallbacks.mjs';
@@ -512,7 +513,7 @@ async function oneRun({ taskId, n }) {
     automation_level: null,
     task_version: pulled.version,
     starter_sha256: pulled.starter_sha256,
-    task: { id: task.id, slug: task.slug, version: pulled.version, starter_sha256: pulled.starter_sha256, answers_version: answersVersion(task), kind: task.kind, project: task.project, title: task.title, request: task.request },
+    task: { id: task.id, slug: task.slug, version: pulled.version, starter_sha256: pulled.starter_sha256, answers_version: answersVersion(task), tests_version: testsVersion(task), kind: task.kind, project: task.project, title: task.title, request: task.request },
     run_index: n,
     started_at: nowIso(),
     ended_at: null,
@@ -543,6 +544,7 @@ async function oneRun({ taskId, n }) {
   };
 
   let baseline = null;
+  let loadTimer = null;
   try {
     baseline = prepareProject(task, projectDir, { starterZip: pulled.zipPath });
     fs.rmSync(pullDir, { recursive: true, force: true });
@@ -552,6 +554,10 @@ async function oneRun({ taskId, n }) {
     const env = cleanEnv(path.join(workDir, 'no-tamma'), cfg.env || {});
     delete env.TAMMA_HOME;
     const startedAt = Date.now();
+    result.timeline = { request_at: new Date(startedAt).toISOString() };
+    result.machine_load = loadRecord();
+    loadTimer = setInterval(() => loadSample(result.machine_load), 20000);
+    loadTimer.unref();
     const deadline = startedAt + timeoutMin * 60000;
     const totals = { turns: 0, input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cost: 0, costKnown: true, seconds: 0 };
     const tools = {};
@@ -717,6 +723,9 @@ async function oneRun({ taskId, n }) {
       log(`  ${id}: person → ${d.action}${d.action === 'answer' ? ` (about_ambiguity=${aboutAmbiguity}, before_building=${beforeBuilding})` : ''} (${String(d.reason ?? '').slice(0, 80)})`);
     }
     result.wall_time_s = Number(((Date.now() - startedAt) / 1000).toFixed(1));
+    result.timeline.ended_at = nowIso();
+    loadSample(result.machine_load);
+    clearInterval(loadTimer);
     rec.tools_used = tools;
     rec.bash_commands = bash.slice(0, 300).map(mask);
     rec.final_message = mask(String(lastRes?.result ?? '')).slice(0, 4000);
@@ -755,6 +764,7 @@ async function oneRun({ taskId, n }) {
     }
     for (const pr of result.landing.problems) result.failures.push({ stage: 'runner', reason: 'could not land the work on main', detail: pr, at: nowIso() });
   } catch (e) {
+    clearInterval(loadTimer);
     result.failures.push({ stage: 'runner', reason: 'the runner hit an error', detail: mask(String(e.stack || e)).slice(0, 2000), at: nowIso() });
   }
 

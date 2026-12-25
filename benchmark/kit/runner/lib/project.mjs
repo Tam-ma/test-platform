@@ -1,10 +1,26 @@
 // Creates a fresh copy of a task's demo project as a local git repository.
 // The repository has no remote and is never pushed anywhere.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { KIT_DIR, copyDir, git, gitOrThrow, readJson, run } from './util.mjs';
 
 export const TASK_SLUGS = { a: 'a-bugfix', b: 'b-feature', c: 'c-ambiguous' };
+
+/**
+ * Which hidden tests scored a run: a hash of the task's acceptance and quality test files and of the
+ * test helpers they share. The platform's task version covers the request and the starter project only.
+ */
+export function testsVersion(task) {
+  const files = ['acceptance', 'quality', path.join('..', '_shared', 'harness')].flatMap((sub) => {
+    const dir = path.join(String(task?.dir), sub);
+    return fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && !f.name.startsWith('.')).map((f) => path.join(f.parentPath, f.name)) : [];
+  }).filter((f) => !f.includes(`${path.sep}node_modules${path.sep}`)).sort();
+  if (!files.length) return null;
+  const hash = crypto.createHash('sha256');
+  for (const f of files) hash.update(`${path.relative(task.dir, f)}\0`).update(fs.readFileSync(f)).update('\0');
+  return hash.digest('hex').slice(0, 12);
+}
 
 export function loadTask(id, { allowVersioned = false } = {}) {
   const raw = String(id);
@@ -123,7 +139,8 @@ export function prepareProject(task, dest, options = {}) {
   if (baseline.npm_test !== want.npm_test || baseline.npm_lint !== want.npm_lint) {
     throw new Error(
       `template for task ${task.id} is not in its expected starting state: ` +
-        `test ${baseline.npm_test} (want ${want.npm_test}), lint ${baseline.npm_lint} (want ${want.npm_lint})`,
+        `test ${baseline.npm_test} (want ${want.npm_test}), lint ${baseline.npm_lint} (want ${want.npm_lint})` +
+        (test.ok ? '' : `\n${test.output.split('\n').filter((l) => /^\s*(✖|not ok)|Error/.test(l)).slice(0, 12).join('\n') || test.output.slice(-800)}`),
     );
   }
   if (baseline.remotes !== '') throw new Error('demo project must not have a git remote');

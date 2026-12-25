@@ -243,6 +243,7 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
     run_id: result.run_id ?? null,
     task: result.task?.id ?? null,
     answers_version: answers(result),
+    tests_version: result.task?.tests_version ?? null,
     app_version: result.app?.version ?? null,
     outcome: result.outcome ?? 'unknown',
     end_reason: result.end_reason ?? null,
@@ -311,6 +312,7 @@ export function analysisMarkdown(a, cause = null) {
   const N = a.turns;
   out.push(`- **Turns:** ${N.total}, of which ${N.failed} failed and ${N.cut} were cut off; ${N.output_tokens} output tokens${N.tokens_per_model_s ? `, ${N.tokens_per_model_s} per second of model time` : ''}`);
   out.push(`- **Product answers of the simulated person:** ${a.answers_version ?? 'the first set, with no version'}`);
+  if (a.tests_version) out.push(`- **Hidden tests:** version ${a.tests_version}`);
   const M = a.machine;
   out.push(M.busy == null ? '- **Machine load:** not recorded' : `- **Machine load:** mean ${M.mean}, highest ${M.max ?? 'not recorded'}, on ${M.cores} cores${M.busy ? '. **Measured on a busy Mac: this time cannot prove a win over Opus.**' : ''}`);
   out.push(`- **Models:** ${Object.entries(a.models).map(([r, u]) => `${r}: ${Object.entries(u).map(([k, n]) => `${k} (${n})`).join(', ')}`).join('; ') || 'none ran'}`);
