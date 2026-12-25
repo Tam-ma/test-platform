@@ -52,7 +52,7 @@ import { endOnSignals } from './lib/sandbox/index.mjs';
 import { probeAccount, probeLogins } from './lib/login-probe.mjs';
 import { notStartedFailure } from './lib/not-started.mjs';
 import { clearAppStorage } from './lib/ui/app-storage.mjs';
-import { markInvalid, markRequestMismatch, submittedMismatch } from './lib/ui/request-gate.mjs';
+import { markInvalid, markRequestMismatch, runDeadline, submittedMismatch } from './lib/ui/request-gate.mjs';
 import { loadRecord, loadSample } from './lib/machine-load.mjs';
 import { checkPrompts, waitForPrompts } from './lib/prompt-check.mjs';
 import { ToolClient } from './lib/ui/tool-client.mjs';
@@ -820,6 +820,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
       finish_file: path.join(workDir, 'finish.json'),
       project_dir: projectDir,
       deadline_ms: deadlineMs,
+      limit_ms: policy.limits.run_timeout_minutes * 60000, // from the moment the request is sent
       wait_max_s: ui.limits.person_wait_max_s,
       screenshot_after_actions: ui.screenshots.after_each_action,
       screenshot_width: ui.screenshots.width,
@@ -862,7 +863,8 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
       // ...and it runs under the run's write sandbox (its sign-in folder writable).
       ...(withKitWrap(pb).wrap ? { wrap: withKitWrap(pb).wrap } : {}),
     };
-    person = await runPerson({ personCfg, mcpCfg, answerServer, prompt, workDir, deadlineMs, stopCheck, log });
+    person = await runPerson({ personCfg, mcpCfg, answerServer, prompt, workDir, deadlineMs: () => (deadlineMs = runDeadline(mcpCfg)), stopCheck, log });
+    deadlineMs = runDeadline(mcpCfg);
     stoppedWaitingMs = Date.now();
     loadSample(result.machine_load);
     clearInterval(loadTimer);
