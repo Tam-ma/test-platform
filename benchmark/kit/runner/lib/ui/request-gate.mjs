@@ -1,5 +1,6 @@
 // The first message of a run must be the task's request and nothing else. The gate reads the app's
 // message box before anything that could send it, and stops the run when the text differs.
+import fs from 'node:fs';
 import crypto from 'node:crypto';
 
 export const COMPOSER_ID = 'workflow-composer';
@@ -112,6 +113,17 @@ export function markRequestMismatch(result, { finish = null, events = [], reques
   result.request_mismatch = received ? { received: true, ...received } : { received: false, ...stopped };
   markInvalid(result, why);
   return true;
+}
+
+/**
+ * When the kit stops waiting: the whole time limit counts from the moment the request was sent, so
+ * opening the app and adding the project take nothing from it. Before that, cfg.deadline_ms holds.
+ */
+export function runDeadline(cfg) {
+  if (!cfg.limit_ms || !cfg.request_sent_file) return cfg.deadline_ms;
+  let sent = NaN;
+  try { sent = Date.parse(fs.readFileSync(cfg.request_sent_file, 'utf8')); } catch { /* not sent yet */ }
+  return Number.isFinite(sent) ? sent + cfg.limit_ms : cfg.deadline_ms;
 }
 
 /** A result that must not be used: outcome `setup_problem`, no pass, with the reason; nothing is deleted. */

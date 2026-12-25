@@ -10,9 +10,9 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { appStorageDirs, clearAppStorage } from './lib/ui/app-storage.mjs';
-import { createRequestGate, markRequestMismatch, sendKind, sameRequest, submittedMismatch } from './lib/ui/request-gate.mjs';
 import { applyRequirementsFaults, createRequirementsReader } from './lib/ui/requirements-card.mjs';
 import { createSecretRedactor, NON_AMBIGUITY_DEFAULT_ANSWER } from './lib/ambiguity.mjs';
+import { createRequestGate, markRequestMismatch, runDeadline, sendKind, sameRequest, submittedMismatch } from './lib/ui/request-gate.mjs';
 import { passed } from './lib/limits.mjs';
 import { loadRecord, loadSample } from './lib/machine-load.mjs';
 import { promptProblems, savedIndex, waitForPrompts } from './lib/prompt-check.mjs';
@@ -139,7 +139,7 @@ test('the message the app received decides: leftover text makes the run invalid,
 });
 
 /** The person's real MCP server against a stand-in app whose message box starts with `leftover`. */
-async function session(leftover, steps) {
+async function session(leftover, steps, more = {}) {
   let box = leftover;
   let sent = null;
   const statusLine = { text: 'e9 button title="Merge Waiting on you" @1,1 9x9' };
@@ -155,7 +155,7 @@ async function session(leftover, steps) {
   }));
   await new Promise((r) => app.listen(0, '127.0.0.1', r));
   const dir = tmp();
-  const cfg = { port: app.address().port, shots_dir: path.join(dir, 's'), trees_dir: path.join(dir, 't'), timeline_file: path.join(dir, 'tl'), defects_file: path.join(dir, 'd'), requirements_file: path.join(dir, 'req'), finish_file: path.join(dir, 'finish.json'), project_dir: dir, deadline_ms: Date.now() + 60000, screenshot_after_actions: false, request: REQUEST, request_sent_file: path.join(dir, 'request-sent') };
+  const cfg = { port: app.address().port, shots_dir: path.join(dir, 's'), trees_dir: path.join(dir, 't'), timeline_file: path.join(dir, 'tl'), defects_file: path.join(dir, 'd'), requirements_file: path.join(dir, 'req'), finish_file: path.join(dir, 'finish.json'), project_dir: dir, deadline_ms: Date.now() + 60000, screenshot_after_actions: false, request: REQUEST, request_sent_file: path.join(dir, 'request-sent'), ...more };
   fs.writeFileSync(path.join(dir, 'cfg.json'), JSON.stringify(cfg));
   const mcp = spawn(process.execPath, [path.join(KIT_DIR, 'runner/lib/ui/person-mcp.mjs')], { env: { PATH: process.env.PATH, UI_PERSON_CONFIG: path.join(dir, 'cfg.json') }, stdio: ['pipe', 'pipe', 'inherit'] });
   const lines = readline.createInterface({ input: mcp.stdout })[Symbol.asyncIterator]();
@@ -187,6 +187,19 @@ test('person tools: with an empty box the request goes out as it is, and later m
   assert.equal(s.finish, null);
   assert.equal(s.sent, 'any news?');
   assert.ok(s.replies.every((r) => !r.isError));
+});
+
+test('time limit: it counts from the request, and the person cannot give up before it is over', async () => {
+  const stop = ['finish', { outcome: 'timeout', summary: 'x' }];
+  const send = [['type', { text: REQUEST }], ['key', { key: 'cmd+return' }]];
+  // The start-of-session limit is already over, yet the request has just gone out: the full limit is left.
+  const early = await session('', [...send, stop], { deadline_ms: Date.now() + 200, limit_ms: 600000 });
+  assert.equal(early.finish, null);
+  assert.match(early.replies[2].content[0].text, /time is not up: 6\d\d|time is not up: 5\d\d/);
+  const over = await session('', [...send, ['wait', { seconds: 2 }], stop], { limit_ms: 1000 });
+  assert.match(over.replies[2].content.at(-1).text, /TIME IS UP/);
+  assert.equal(over.finish.outcome, 'timeout');
+  assert.equal(runDeadline({ deadline_ms: 5, limit_ms: 9, request_sent_file: '/nowhere' }), 5);
 });
 
 test('person tools: the status bar button with its count, or an ongoing run waiting for you, ends a wait early', async () => {

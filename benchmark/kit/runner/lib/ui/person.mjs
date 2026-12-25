@@ -117,7 +117,7 @@ export function buildPersonPrompt({ task, policy, projectDir, home, timeoutMinut
     '- Use coordinates only when an element cannot be reached by its name. That is recorded as a defect of the app.',
     '- Refs change when the screen changes: take a new tree after anything happens.',
     '- If something in the app has no name, is stuck, does not respond or is confusing, say so with report_defect, then carry on as a person would.',
-    `- You have about ${timeoutMinutes} minutes in all. Every tool answer says how many are left.`,
+    `- You have ${timeoutMinutes} minutes from the moment the request is sent. Every tool answer says how many are left. Keep waiting until the work is done or an answer says TIME IS UP: never stop early because little time is left.`,
     '- Do not stop until you have called finish.',
   ].join('\n');
 }
@@ -160,6 +160,8 @@ function codexMcpArgs({ cfgFile }) {
 }
 
 export async function runPerson({ personCfg, mcpCfg, answerServer = null, prompt, workDir, deadlineMs, stopCheck = () => null, log = () => {} }) {
+  // A number, or a function when the limit starts with the request (runDeadline).
+  const deadline = () => (typeof deadlineMs === 'function' ? deadlineMs() : deadlineMs);
   // Never persist answer server URL, token, or hidden clarification_answer to disk.
   const { answer_server_url: _u, answer_server_token: _t, clarification_answer: _c, ...safeMcpCfg } = mcpCfg || {};
   const cfgFile = path.join(workDir, 'person-mcp.config.json');
@@ -190,7 +192,7 @@ export async function runPerson({ personCfg, mcpCfg, answerServer = null, prompt
   const finishFile = mcpCfg.finish_file;
   let codexThreadId = null;
   for (let attempt = 0; attempt <= (personCfg.max_resumes ?? 2); attempt++) {
-    if (fs.existsSync(finishFile) || Date.now() > deadlineMs || stopCheck()) break;
+    if (fs.existsSync(finishFile) || Date.now() > deadline() || stopCheck()) break;
     const args = isCodex
       ? attempt === 0 || !codexThreadId
         ? ['exec', '--json', '-m', personCfg.model, '-C', personCwd, ...codexMcpArgs({ cfgFile }), ...(personCfg.extra_args || []), '-']
@@ -216,7 +218,7 @@ export async function runPerson({ personCfg, mcpCfg, answerServer = null, prompt
           : prompt
         : 'Your session stopped before you called finish. Look at the app again (tree or screenshot) and carry on from where things are. Call finish when the Orchestrator says the work is done, or it failed, or you cannot go on.';
     log(`  person agent ${attempt === 0 ? 'started' : `resumed (${attempt})`}: ${cli} / ${personCfg.model}`);
-    const s = await runOnce({ cli, isCodex, args, wrap: personCfg.wrap ?? null, env: cleanPersonEnv, cwd: isCodex ? personCwd : undefined, input, streamFile, hiddenRedactor, killAtMs: deadlineMs + (personCfg.grace_after_deadline_s ?? 180) * 1000, finishFile, stopCheck });
+    const s = await runOnce({ cli, isCodex, args, wrap: personCfg.wrap ?? null, env: cleanPersonEnv, cwd: isCodex ? personCwd : undefined, input, streamFile, hiddenRedactor, killAtMs: () => deadline() + (personCfg.grace_after_deadline_s ?? 180) * 1000, finishFile, stopCheck });
     if (s.threadId) codexThreadId = s.threadId;
     sessions.push(s);
     if (s.quota || s.result?.subtype === 'error_max_budget_usd' || /usage limit|rate limit|out of (extra )?usage/i.test(s.result?.result ?? '')) break;
@@ -315,7 +317,7 @@ async function runOnce({ cli, isCodex = false, args, wrap = null, env, cwd, inpu
   let finishSeenAt = null;
   while (!exited) {
     await sleep(1000);
-    if (!killed && Date.now() > killAtMs) {
+    if (!killed && Date.now() > killAtMs()) {
       killed = true;
       stoppedBy = 'deadline';
       child.kill('SIGTERM');
