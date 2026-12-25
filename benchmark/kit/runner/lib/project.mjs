@@ -8,14 +8,14 @@ import { KIT_DIR, copyDir, git, gitOrThrow, readJson, run } from './util.mjs';
 export const TASK_SLUGS = { a: 'a-bugfix', b: 'b-feature', c: 'c-ambiguous' };
 
 /**
- * Which hidden tests scored a run: a hash of the task's acceptance and quality test files. The
- * platform's task version covers the request and the starter project only.
+ * Which hidden tests scored a run: a hash of the task's acceptance and quality test files and of the
+ * test helpers they share. The platform's task version covers the request and the starter project only.
  */
 export function testsVersion(task) {
-  const files = ['acceptance', 'quality'].flatMap((sub) => {
+  const files = ['acceptance', 'quality', path.join('..', '_shared', 'harness')].flatMap((sub) => {
     const dir = path.join(String(task?.dir), sub);
     return fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile() && !f.name.startsWith('.')).map((f) => path.join(f.parentPath, f.name)) : [];
-  }).sort();
+  }).filter((f) => !f.includes(`${path.sep}node_modules${path.sep}`)).sort();
   if (!files.length) return null;
   const hash = crypto.createHash('sha256');
   for (const f of files) hash.update(`${path.relative(task.dir, f)}\0`).update(fs.readFileSync(f)).update('\0');

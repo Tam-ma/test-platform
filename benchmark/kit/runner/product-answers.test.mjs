@@ -89,7 +89,9 @@ test("the runner's own log of the person and the result hold no answer", async (
 });
 
 test('the version of the hidden tests changes with any of their files, and only with those', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tests-version-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tests-version-'));
+  const dir = path.join(root, 'task');
+  const shared = path.join(root, '_shared', 'harness');
   assert.equal(testsVersion({ dir }), null);
   fs.mkdirSync(path.join(dir, 'acceptance', 'more'), { recursive: true });
   const write = (f, s) => fs.writeFileSync(path.join(dir, f), s);
@@ -99,5 +101,11 @@ test('the version of the hidden tests changes with any of their files, and only 
   write('task.json', '{"x":1}');
   assert.equal(testsVersion({ dir }), first);
   write('acceptance/more/a.mjs', '2');
-  assert.notEqual(testsVersion({ dir }), first);
+  const second = testsVersion({ dir });
+  assert.notEqual(second, first);
+  fs.mkdirSync(path.join(shared, 'node_modules', 'x'), { recursive: true });
+  fs.writeFileSync(path.join(shared, 'node_modules', 'x', 'i.js'), '1');
+  assert.equal(testsVersion({ dir }), second);
+  fs.writeFileSync(path.join(shared, 'index.mjs'), '1');
+  assert.notEqual(testsVersion({ dir }), second);
 });
