@@ -117,6 +117,10 @@ test('the previous run is the latest earlier one with the same models; the revie
   const other = { developer: { 'codex/astra': 2 } };
   assert.equal(previousRun(now, [earlier(1), earlier(3, { stage_models: { developer: { 'claude-3/opus': 9 }, reviewer: { 'codex/astra': 1 } } }),
     earlier(5, { stage_models: other }), earlier(6, { outcome: 'not_started' }), earlier(7, { task: { id: 'other' } }), earlier(2000)]).run_id, 'r3');
+  const careful = { person_agent: { rules: 'reads-requirements/1' } };
+  assert.equal(previousRun({ ...now, ...careful }, [earlier(1, careful), earlier(3)]).run_id, 'r1');
+  const other_person = analyseRun({ result: { ...now, ...careful }, events: EVENTS, turns, previous: earlier(3), beatMinutes: 7.7 });
+  assert.match(analysisMarkdown(other_person), /the simulated person followed other rules/);
   assert.equal(previousRun(now, [earlier(5, { stage_models: other }), earlier(6, { outcome: 'aborted_quota', stage_models: {} })]), null);
   assert.equal(likeWithLike(result({ stage_models: { developer: { 'codex/undefined': 1 } } }), result({ stage_models: { developer: { 'codex/undefined': 1 } } })), false);
 });

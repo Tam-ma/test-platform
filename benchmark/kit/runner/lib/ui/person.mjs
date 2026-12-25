@@ -52,7 +52,8 @@ export function policyInWords(policy, task, places) {
   const escRule = `- If the app says a step needs help or hands the request back to you (for example review rounds ran out, or it could not settle the requirements): read what it is stuck on and reply, in the card or thread where it asks. If the card or message actually asks a question about the request, call \`answer_question\` first and use the exact \`answer\` it returns. For any generic escalation without a specific product question, say plainly: "I don't know; the ticket doesn't say. Use your best judgment and keep to the original request." Never send a bare "continue", and never mention review comments, decisions or other context the app did not show you. Answer every time it asks, however many times: the product works until the work is done, so you never give up because it asked again (a card with a choice that stops the run has its own rule, below). When a card offers a choice that accepts its own proposal (for example "Approve"), take it, except where the rule for a stuck run's card below says otherwise; when it only offers "Request revision" or "Reject", choose "Request revision" with the answer above.`;
   return [
     `- If the Orchestrator asks to start the work (a start approval, "Start …?", "Approve"), approve it.`,
-    `- Plans, documents, reviews, merges and other decisions the app asks you to accept: accept / approve them, except a change to tests written earlier (see the rule for a stuck run's card).`,
+    `- Plans, documents, reviews, merges and other decisions the app asks you to accept: accept / approve them, except a requirements document (next rule) and a change to tests written earlier (see the rule for a stuck run's card).`,
+    `- A requirements document ("Approve requirements"): call \`read_requirements\` and read all of it first, also the assumptions and every criterion. Compare it, sentence by sentence, only with the request above and the answers you gave in this session. If it says something else than one of those, or makes an exception to it, call \`object_to_requirements\` with the exact words of both, press "Ask for a change", send exactly the message it returns, and read the next version the same way. Otherwise approve it. A detail that neither the request nor your answers settle is not a contradiction, even if the document decides it or leaves it open: approve without mentioning it. Never add a question, a suggestion or an opinion of your own.`,
     // From 0.1.72 only the word alone approves in chat (TammaDesktop #1109); earlier builds take it too.
     `- To approve something, press Approve on its card. If you approve in the chat instead, send the one word "approve" as the whole message, with nothing before or after it: "looks good" or "yes, go ahead" may not count. If the app says it is not approved yet, do what it says there.`,
     clarRule,
@@ -128,7 +129,7 @@ export function buildPersonPrompt({ task, policy, projectDir, home, timeoutMinut
 const UI_MCP_TOOLS = [
   'launch_app', 'tree', 'find', 'screenshot', 'move', 'hover', 'click', 'double_click',
   'right_click', 'type', 'key', 'scroll', 'drag', 'wait_for', 'wait', 'terminal',
-  'answer_question', 'report_defect', 'finish',
+  'answer_question', 'read_requirements', 'object_to_requirements', 'report_defect', 'finish',
 ];
 
 function tomlString(v) {

@@ -62,6 +62,7 @@ import { Observer } from './lib/ui/observer.mjs';
 import { buildPersonPrompt, runPerson } from './lib/ui/person.mjs';
 import { buildTimeline, neededPersonFromEvents, personActions, readJsonl, summarizeDefects } from './lib/ui/ui-results.mjs';
 import { applyTestsEdited, storeOf, testsEditedRefusals } from './lib/tests-edited.mjs';
+import { applyRequirementsFaults, PERSON_RULES } from './lib/ui/requirements-card.mjs';
 import { timeBreakdown, turnsWithEvents, turnTranscripts } from './lib/ui/person-waits.mjs';
 
 const args = parseArgs(process.argv.slice(2));
@@ -475,6 +476,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
   // Ctrl-C, SIGTERM or SIGHUP mid-run (endOnSignals): the run is recorded as interrupted next to the
   // setup-problem files, not as a result, so the batch runs it again.
   ctx.writeInterrupted = (sig) => {
+    applyRequirementsFaults(result, readJsonl(path.join(workDir, 'requirements-faults.jsonl')));
     result.failures.push({ stage: 'interrupted', reason: `the runner was stopped (${sig}) before the run ended`, detail: '', at: nowIso() });
     result.outcome = 'aborted_interrupted';
     result.end_reason = 'interrupted';
@@ -817,6 +819,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
       trees_dir: path.join(workDir, 'trees'),
       timeline_file: path.join(workDir, 'timeline.jsonl'),
       defects_file: path.join(workDir, 'defects.jsonl'),
+      requirements_file: path.join(workDir, 'requirements-faults.jsonl'),
       finish_file: path.join(workDir, 'finish.json'),
       project_dir: projectDir,
       deadline_ms: deadlineMs,
@@ -869,7 +872,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     loadSample(result.machine_load);
     clearInterval(loadTimer);
     log(`  machine load: ${result.machine_load.start} at the start, mean ${result.machine_load.mean}, highest ${result.machine_load.max} (${result.machine_load.cores} cores)`);
-    result.person_agent = person;
+    result.person_agent = { ...person, rules: PERSON_RULES };
     log(`  person finished: ${person.finish ? `${person.finish.outcome} — ${mask(person.finish.summary).slice(0, 200)}` : `no finish (${person.stopped_by_runner ?? 'stopped'})`}`);
 
     // 1. Record terminal outcome from person/finish FIRST, before observer shutdown, Desktop stop,
@@ -1026,6 +1029,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     result.needed_person = neededPersonFromEvents(events, { workflowId, projectId, task, runId: id, judgments, projectDir, worktreesDir: path.join(home, 'worktrees'), turns }, timeline);
     result.needed_person.cross_check = { app_decisions_resolved: metrics.app_side.decisions_resolved, app_start_approvals: metrics.app_side.start_approvals, app_tool_approvals: metrics.app_side.tool_approval_requests, app_user_questions: metrics.app_side.user_questions };
     result.ui_defects = summarizeDefects(readJsonl(mcpCfg.defects_file));
+    applyRequirementsFaults(result, readJsonl(mcpCfg.requirements_file));
     writeJson(timelineFile, buildTimeline({ runId: id, timeline, events, video: result.video?.path ?? null, requestAt }));
     result.timeline_file = timelineFile;
 
@@ -1077,6 +1081,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     saveCheckpoint();
   } catch (e) {
     fail('runner', 'the runner hit an error', e.stack || e);
+    applyRequirementsFaults(result, readJsonl(path.join(workDir, 'requirements-faults.jsonl')));
     classification = preserveClassificationOnError({ classification, person, result, deadlineMs, stoppedWaitingMs });
     saveCheckpoint();
   } finally {

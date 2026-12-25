@@ -196,6 +196,17 @@ money spent. A turn on a model with no price shows as **unknown**, never as zero
 common: when a sub-agent runs on an account's default model, the app does not record which model
 that was.
 
+## The person and the requirements document
+
+The simulated person reads the whole requirements document (`read_requirements`) before approving it.
+They compare it only with the request and the answers they gave. If it contradicts one, they ask for
+a change with a message that quotes both and says nothing else, at most twice. They never raise a
+question Tamma missed. Each contradiction is kept in `requirements_faults`, and as a
+`requirements_fault` failure, even when the finished code is right: that is Tamma's fault, and a less
+careful person would have let it through. `person_agent.rules` names these rules
+(`reads-requirements/1`); results without it were made with a person who approved without reading, and
+the time analysis says so when it compares the two.
+
 ## Where the time went
 
 `runner/analyse-run.mjs --dir <results folder>` writes `analysis/<run>.md` and `.json` in that folder,

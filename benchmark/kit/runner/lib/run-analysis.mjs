@@ -169,11 +169,15 @@ export function likeWithLike(a, b) {
   return shared.length > 0 && shared.every((r) => x[r].join() === y[r].join() && !x[r].includes('undefined'));
 }
 
-/** The latest comparable run that began before this one. */
+/** Which rules the simulated person followed. Results from before the rules had a version have none. */
+const personRules = (r) => r.person_agent?.rules ?? null;
+
+/** The latest comparable run that began before this one; one with the same person's rules comes first. */
 export function previousRun(result, others) {
+  const same = (o) => personRules(o) === personRules(result);
   return others.filter((o) => o.run_id && o.started_at && ms(o.started_at) < ms(result.started_at)
     && Number.isFinite(o.wall_time_s) && !NOT_COMPARABLE.has(o.outcome) && likeWithLike(result, o))
-    .sort((a, b) => ms(b.started_at) - ms(a.started_at))[0] ?? null;
+    .sort((a, b) => same(b) - same(a) || ms(b.started_at) - ms(a.started_at))[0] ?? null;
 }
 
 /** One wait can be listed twice, as the run's question and as the message about it: the staged entry is kept. */
@@ -251,12 +255,13 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
     },
     previous: previous && {
       run_id: previous.run_id, app_version: previous.app?.version ?? null, outcome: previous.outcome, wall_s: previous.wall_time_s,
-      busy_mac: isBusy(previous.machine_load), events_known: Boolean(previousEvents?.length), visual_check: visualCheck(previousEvents), by_stage: previous.time_breakdown?.by_stage ?? [],
+      busy_mac: isBusy(previous.machine_load), same_person: personRules(previous) === personRules(result), events_known: Boolean(previousEvents?.length), visual_check: visualCheck(previousEvents), by_stage: previous.time_breakdown?.by_stage ?? [],
     },
     machine: { ...(result.machine_load ?? {}), busy },
     models: result.stage_models ?? {},
     visual_check: events?.length ? visualCheck(events) : null,
     orchestrator_judge: { turns: judged.length, failed: judged.filter((t) => t.status === 'failed').length },
+    requirements_faults: result.requirements_faults ?? [],
     fallbacks: (result.role_fallbacks?.fallbacks ?? []).map((f) => ({ role: f.role, ran_on: f.ran_on, reason: oneLine(f.reason, 200) })),
     steps,
     by_stage: breakdown?.by_stage ?? [],
@@ -311,6 +316,7 @@ export function analysisMarkdown(a, cause = null) {
   if (known && a.previous?.events_known && a.visual_check?.ran !== a.previous.visual_check?.ran) {
     out.push(`- **Not a fair comparison:** the previous run's visual check: ${seen(a.previous.visual_check)}`);
   }
+  if (a.previous && !a.previous.same_person) out.push('- **Not a fair comparison:** the simulated person followed other rules in the previous run (since reads-requirements/1 it reads the whole requirements document before approving)');
   for (const f of a.failures) out.push(`- **Failure, ${f.stage ?? 'unknown stage'}:** ${f.reason || 'no reason recorded'}`);
   for (const m of a.missing) out.push(`- **Missing:** ${m}`);
   out.push('', '## Cause', '', (cause ?? CAUSE_TEMPLATE).trim(), '');
