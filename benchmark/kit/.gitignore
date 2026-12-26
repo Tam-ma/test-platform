@@ -6,3 +6,5 @@
 /runner/ambiguity-scoring.test.mjs
 /runner/check-live-judgment.mjs
 /local.env
+# The self-test writes here: copies of private tasks and their check results.
+/scratch-tests

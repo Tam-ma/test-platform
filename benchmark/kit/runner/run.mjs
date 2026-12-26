@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BENCH_ROOT, KIT_DIR, mask, nowIso, parseArgs, readJson, run as exec, runId, writeJson } from './lib/util.mjs';
 import { cleanEnv, resolveApp } from './lib/app.mjs';
+import { appTextLine, checkAppTexts } from './lib/app-text-check.mjs';
 import { resolveLimits, slowRecord, tooSlowReason } from './lib/limits.mjs';
 import { DaemonClient, replayAll, startDaemon, stopDaemon } from './lib/daemon.mjs';
 import { loadTask, prepareProject, reattachMain, testsVersion } from './lib/project.mjs';
@@ -237,6 +238,10 @@ async function oneRun({ taskId, n }) {
     // (before the first agent seals the folder). The daemon is started once, with no Desktop
     // session, and the runner talks to it as a plain local client.
     const daemonEnv = cleanEnv(home);
+    const appText = checkAppTexts({ tammad: app.tammad, task, detailFile: path.join(workDir, 'app-text-check.json') });
+    result.app_text_check = { ok: appText.ok, places: appText.places, prompts_read: appText.prompts_read };
+    log(`  app texts: ${appTextLine(appText)}`);
+    if (appText.ok === false) throw Object.assign(new Error(appText.problems.join('; ')), { setupProblem: true });
     if (jevParam?.error) throw new Error(`Jev thresholds: ${jevParam.error}`);
     // Tamma AI setups: the benchmark's own test seat (paid or free). The run gets the seat folder,
     // fresh from its pristine copy; finishTestSeat() moves it to runFolder when the run ends.

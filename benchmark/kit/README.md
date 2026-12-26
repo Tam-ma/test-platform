@@ -78,6 +78,13 @@ stays closed. Before each run `runner/lib/port-check.mjs` proves it with the rea
 settings, and the run is refused if it fails. A stand-in on this machine plays the AI, so the check uses
 none. Runs made before this check could not open a port: don't use their times as the time to beat.
 
+**The app's own instructions must not talk about the task.** An example that happens to be about its subject
+could help with this task and no other. Before any AI is used, `runner/lib/app-text-check.mjs` looks through
+the app's daemon and, in UI runs, the prompts it downloaded, for the words in `app_text_words` of the task's
+`task.json` (`{ words, allow }`, regular expressions; `allow` = the surroundings show it is about something
+else). A match stops the run. The result records only the number of places; the places themselves go to
+`app-text-check.json` in the run's work folder. A task without the list is logged as not checked.
+
 ## What the benchmark sets inside the app, and what it does not
 
 It sets two things:
