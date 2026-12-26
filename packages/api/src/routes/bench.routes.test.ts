@@ -298,8 +298,8 @@ describe('/v1/bench ingest (B2)', () => {
     ]))
 
     // When frozen task folders are available locally, verify all real reference/ folders too.
-    const localFrozen = process.env.BENCH_FROZEN_TASKS_DIR || '/Users/mahmouddarwish/Code/Tamma/.claude/scratch/benchmark/local-root/tasks-frozen-20261203-tamma-batch'
-    if (fs.existsSync(localFrozen)) {
+    const localFrozen = process.env.BENCH_FROZEN_TASKS_DIR
+    if (localFrozen && fs.existsSync(localFrozen)) {
       const realRefs = new Map<string, Map<string, Buffer>>()
       for (const bundle of FROZEN_TASKS) {
         const refRoot = path.join(localFrozen, bundle.task, 'reference')
