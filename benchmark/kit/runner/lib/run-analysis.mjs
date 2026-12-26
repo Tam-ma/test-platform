@@ -55,7 +55,7 @@ export function readTurns(turns, events = []) {
       id,
       stage: stage.get(id) ?? sessions.get(id)?.stage ?? (/^orc-judge-/.test(wf) ? 'orchestrator judge' : /^orc-/.test(wf) ? 'orchestrator' : wf.split(':')[1] || (/^investigation-/.test(wf) ? 'investigation' : 'other')),
       role: res.executed_role ?? sessions.get(id)?.role ?? null,
-      account: res.selected?.instance_id ?? null,
+      account: res.selected?.instance_id ?? res.attempts?.at(-1)?.instance_id ?? null,
       model: res.model_reported ?? res.model_launched ?? null,
       span: [first.at_ms, end.at_ms],
       status: failure ? 'failed' : last ? 'finished' : 'cut',
@@ -147,6 +147,27 @@ function gaps([from, to], spans, min = 5000) {
     at = Math.max(at, b);
   }
   return out.sort((a, b) => b.seconds - a.seconds);
+}
+
+/**
+ * Which model did which role, from what ran and never from the settings: the turns' own records, or for
+ * a run without them the usage its tool reported. The simulated person and the judges are listed too.
+ */
+export function whoDidWhat(result, turns) {
+  const rows = new Map();
+  const add = (role, account, model, n, seconds, failed, source) => {
+    const key = JSON.stringify([role, account, model]);
+    const row = rows.get(key) ?? { role, account, model, turns: 0, failed: 0, seconds: 0, source };
+    row.turns += n; row.failed += failed; row.seconds = Number((row.seconds + seconds).toFixed(1));
+    rows.set(key, row);
+  };
+  if (turns.length) for (const x of turns) add(x.role ?? `${x.stage} (role not recorded)`, x.account, x.model, 1, sec(x.span[1] - x.span[0]), x.status === 'finished' ? 0 : 1, 'turn records');
+  else for (const u of result.ai?.by_role ?? []) add(u.role, u.account ?? null, u.model ?? null, u.turns ?? 0, u.seconds ?? 0, u.failed_turns ?? 0, 'usage in the result file');
+  const out = [...rows.values()];
+  const person = result.person_agent;
+  if (person?.model) out.push({ role: 'simulated person', account: person.account ?? null, model: person.model, source: 'kit settings' });
+  for (const [name, j] of Object.entries(result.verdicts?.judges ?? {})) if (j?.model && j.status !== 'not_run') out.push({ role: `judge ${name}`, account: j.tool ?? null, model: j.model, source: `verdict: ${j.status ?? 'unknown'}` });
+  return out;
 }
 
 /** The models of the roles that do the work. The reviewer is left out: it only runs when its account answers. */
@@ -264,6 +285,7 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
     },
     machine: { ...(result.machine_load ?? {}), busy },
     models: result.stage_models ?? {},
+    who: whoDidWhat(result, list),
     visual_check: events?.length ? visualCheck(events) : null,
     orchestrator_judge: { turns: judged.length, failed: judged.filter((t) => t.status === 'failed').length },
     requirements_faults: result.requirements_faults ?? [],
@@ -315,7 +337,6 @@ export function analysisMarkdown(a, cause = null) {
   if (a.tests_version) out.push(`- **Hidden tests:** version ${a.tests_version}`);
   const M = a.machine;
   out.push(M.busy == null ? '- **Machine load:** not recorded' : `- **Machine load:** mean ${M.mean}, highest ${M.max ?? 'not recorded'}, on ${M.cores} cores${M.busy ? '. **Measured on a busy Mac: this time cannot prove a win over Opus.**' : ''}`);
-  out.push(`- **Models:** ${Object.entries(a.models).map(([r, u]) => `${r}: ${Object.entries(u).map(([k, n]) => `${k} (${n})`).join(', ')}`).join('; ') || 'none ran'}`);
   const seen = (v) => (v ? `${v.ran}${v.reason ? ` (${v.reason})` : ''}` : 'never reached');
   const known = !a.missing.some((m) => m.startsWith('app events'));
   out.push(`- **Tamma's visual check:** ${known ? seen(a.visual_check) : 'not known'}`);
@@ -328,6 +349,8 @@ export function analysisMarkdown(a, cause = null) {
   if (T.opus_same_answers === false) out.push('- **Not a fair comparison with Opus:** its time was measured with other product answers');
   for (const f of a.failures) out.push(`- **Failure, ${f.stage ?? 'unknown stage'}:** ${f.reason || 'no reason recorded'}`);
   for (const m of a.missing) out.push(`- **Missing:** ${m}`);
+  out.push('', '## Who did what', '', 'Read from what ran, not from the settings.', '', '| Role | Account or tool | Model | Turns | Failed or cut | Time | Read from |', '|---|---|---|---|---|---|---|');
+  for (const w of a.who) out.push(`| ${cell(w.role)} | ${cell(w.account ?? 'not recorded')} | ${cell(w.model ?? 'not recorded')} | ${w.turns ?? '–'} | ${w.failed ?? '–'} | ${w.seconds == null ? '–' : t(w.seconds)} | ${cell(w.source)} |`);
   out.push('', '## Cause', '', (cause ?? CAUSE_TEMPLATE).trim(), '');
   if (a.steps.length) {
     out.push('## Steps in order', '', 'Each step lasts until the next one begins, so they add up to the wall time.', '');

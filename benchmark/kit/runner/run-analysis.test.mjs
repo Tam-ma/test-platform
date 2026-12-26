@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analyseRun, analysisMarkdown, likeWithLike, previousRun, visualCheck } from './lib/run-analysis.mjs';
+import { analyseRun, analysisMarkdown, likeWithLike, previousRun, visualCheck, whoDidWhat } from './lib/run-analysis.mjs';
 import { turnTranscripts } from './lib/ui/person-waits.mjs';
 
 const T0 = Date.parse('2026-01-01T10:00:00.000Z');
@@ -179,4 +179,15 @@ test('the command: writes beside the result, keeps the written cause, and report
     run('--dir', path.join(root, 'results-none'), '--log', path.join(root, 'go.log'));
     assert.match(fs.readFileSync(path.join(root, 'results-none/analysis/no-result.md'), 'utf8'), /no account answers/);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('who did what comes from the turns, not from the settings', () => {
+  const turn = (role, account, model, status = 'finished') => ({ role, account, model, status, stage: 'tdd', span: [0, 2000] });
+  const settings = { stage_models: { reviewer: { 'claude/opus': 1 } }, person_agent: { model: 'sonnet', account: 'claude-2' }, verdicts: { judges: { fable: { model: 'fable-model', tool: 'claude', status: 'judged' }, later: { model: 'x', status: 'not_run' } } } };
+  const who = whoDidWhat(settings, [turn('developer', 'claude', 'opus'), turn('developer', 'claude', 'opus', 'cut'), turn('reviewer', 'other', 'their-model'), turn(null, null, null, 'failed')]);
+  assert.deepEqual(who.map((w) => [w.role, w.account, w.model, w.turns, w.failed]), [
+    ['developer', 'claude', 'opus', 2, 1], ['reviewer', 'other', 'their-model', 1, 0], ['tdd (role not recorded)', null, null, 1, 1],
+    ['simulated person', 'claude-2', 'sonnet', undefined, undefined], ['judge fable', 'claude', 'fable-model', undefined, undefined]]);
+  // A plain run has no turn records: the usage its tool reported says which model it was.
+  assert.deepEqual(whoDidWhat({ ai: { by_role: [{ role: 'claude-code', account: 'claude', model: 'opus', turns: 35, seconds: 405 }] } }, []).map((w) => [w.model, w.source]), [['opus', 'usage in the result file']]);
 });
