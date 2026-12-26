@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BENCH_ROOT, KIT_DIR, mask, nowIso, parseArgs, readJson, run as exec, runId, sleep, writeJson } from './lib/util.mjs';
 import { cleanEnv, expandHome, resolveApp, versionAtLeast } from './lib/app.mjs';
+import { appTextLine, checkAppTexts } from './lib/app-text-check.mjs';
 import { resolveLimits, slowRecord, tooSlowReason } from './lib/limits.mjs';
 import { DaemonClient, replayAll, startDaemon, stopDaemon } from './lib/daemon.mjs';
 import { loadTask, prepareProject, reattachMain, testsVersion } from './lib/project.mjs';
@@ -586,6 +587,11 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
   result.prompt_check = await checkPrompts({ tammad: app.tammad, home: `${home}-p`, logFile: path.join(workDir, 'prompt-check.log'), env: appEnv(`${home}-p`) }).catch((e) => ({ ok: false, problems: [String(e.message || e)] }));
   log(`  prompt check: ${result.prompt_check.ok ? `ok (${result.prompt_check.prompts} prompts, ${result.prompt_check.source})` : `FAILED: ${result.prompt_check.problems.join('; ')}`}`);
   if (!result.prompt_check.ok) return stopBeforeStart([`role prompts: ${result.prompt_check.problems.join('; ')}`]);
+  // Are the app's instructions free of the task's own words? The scratch folder has the prompts now.
+  const appText = checkAppTexts({ tammad: app.tammad, promptDir: path.join(`${home}-p`, 'flows'), task, detailFile: path.join(workDir, 'app-text-check.json') });
+  result.app_text_check = { ok: appText.ok, places: appText.places, prompts_read: appText.prompts_read };
+  log(`  app texts: ${appTextLine(appText)}`);
+  if (appText.ok === false) return stopBeforeStart(appText.problems);
   let built;
   let placer;
   try {

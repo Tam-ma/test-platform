@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BENCH_ROOT, KIT_DIR, mask, nowIso, parseArgs, readJson, run as exec, runId, sleep, writeJson } from './lib/util.mjs';
 import { cleanEnv, resolveApp } from './lib/app.mjs';
+import { appTextLine, checkAppTexts } from './lib/app-text-check.mjs';
 import { resolveLimits, slowRecord, tooSlowReason } from './lib/limits.mjs';
 import { DaemonClient, replayAll, startDaemon, stopDaemon } from './lib/daemon.mjs';
 import { loadTask, prepareProject, reattachMain, testsVersion } from './lib/project.mjs';
@@ -396,6 +397,10 @@ async function oneRun({ taskId, n }) {
     baseline = prepareProject(task, projectDir, { starterZip: pulled.zipPath });
     fs.rmSync(pullDir, { recursive: true, force: true });
     result.project = { baseline_sha: baseline.sha, baseline_npm_test: baseline.npm_test, baseline_npm_lint: baseline.npm_lint, baseline_tests: baseline.npm_test_counts, remotes: 'none' };
+    const appText = checkAppTexts({ tammad: app.tammad, task, detailFile: path.join(workDir, 'app-text-check.json') });
+    result.app_text_check = { ok: appText.ok, places: appText.places, prompts_read: appText.prompts_read };
+    log(`  app texts: ${appTextLine(appText)}`);
+    if (appText.ok === false) return stopBeforeStart(appText.problems);
     const daemonEnv = cleanEnv(home);
     const init = initUnattended({ cli: app.cli, home, env: daemonEnv });
     if (!init.ok) throw new Error(`could not prepare the data folder: ${init.problem}`);
