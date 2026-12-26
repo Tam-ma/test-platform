@@ -68,6 +68,7 @@ import { judgeRun } from './lib/judges.mjs';
 import { estimateCost, loadPricing } from './lib/metrics.mjs';
 import { codingModels, formatCodingModels } from './lib/role-fallbacks.mjs';
 import { findSetup, loadSetups } from './lib/setups.mjs';
+import { resolvePersonCfg } from './lib/ui/person.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const setups = loadSetups(args.setups);
@@ -84,7 +85,10 @@ const NAME = IS_CODEX ? 'Codex' : IS_AGY ? 'Antigravity' : 'Claude Code';
 const SAID_KEY = AGENT === 'claude' ? 'claude_said' : 'agent_said';
 const REC_KEY = AGENT === 'claude' ? 'claude_code' : AGENT;
 const policy = readJson(path.join(KIT_DIR, 'config', 'policy.json'));
-const personCfg = readJson(path.join(KIT_DIR, 'config', 'ui-driver.json')).person;
+const personCfg = resolvePersonCfg(readJson(path.join(KIT_DIR, 'config', 'ui-driver.json')).person);
+const PERSON_CLI_BASE = path.basename(personCfg.cli || 'claude');
+const PERSON_IS_AGY = PERSON_CLI_BASE === 'agy';
+const personAccountFolder = () => mask(String(PERSON_IS_AGY ? '~/.gemini' : personEnv().CLAUDE_CONFIG_DIR ?? '(tool default)'));
 const baseCaps = {
   person_turns: Number(cfg.person?.max_person_turns ?? 6),
   continues: Number(policy.start.max_nudges ?? 1),
@@ -348,17 +352,30 @@ function personEnv() {
 /** One stateless call of the person model. No tools, no session saved. */
 function askPerson(task, claudeSaid, logFile) {
   return new Promise((resolve) => {
-    const argv = [
-      '-p', personPrompt(task, claudeSaid),
-      '--model', personCfg.model,
-      '--output-format', 'json',
-      '--tools', '',
-      '--strict-mcp-config',
-      '--permission-mode', 'dontAsk',
-      '--settings', JSON.stringify({ disableAllHooks: true }),
-      '--no-session-persistence',
-      '--system-prompt', PERSON_PERSONA,
-    ];
+    const started = Date.now();
+    const promptText = personPrompt(task, claudeSaid);
+    const argv = PERSON_IS_AGY
+      ? [
+          '--no-server',
+          '--new-project',
+          '--model', personCfg.model,
+          '--output-format', 'json',
+          '--disable-slash-commands',
+          '--settings', JSON.stringify({ permissions: { deny: ['command(*)'] } }),
+          ...(personCfg.extra_args || []),
+          '--print', `${PERSON_PERSONA}\n\n${promptText}`,
+        ]
+      : [
+          '-p', promptText,
+          '--model', personCfg.model,
+          '--output-format', 'json',
+          '--tools', '',
+          '--strict-mcp-config',
+          '--permission-mode', 'dontAsk',
+          '--settings', JSON.stringify({ disableAllHooks: true }),
+          '--no-session-persistence',
+          '--system-prompt', PERSON_PERSONA,
+        ];
     const child = spawn(personCfg.cli || 'claude', argv, { env: personEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
@@ -367,14 +384,15 @@ function askPerson(task, claudeSaid, logFile) {
     const timer = setTimeout(() => child.kill('SIGTERM'), 5 * 60000);
     child.on('exit', (code) => {
       clearTimeout(timer);
-      fs.appendFileSync(logFile, `${JSON.stringify({ at: nowIso(), code, out: out.slice(0, 20000), err: err.slice(-2000) })}\n`);
+      const ms = Date.now() - started;
+      fs.appendFileSync(logFile, `${JSON.stringify({ at: nowIso(), cli: PERSON_CLI_BASE, model: personCfg.model, ms, code, out: out.slice(0, 20000), err: err.slice(-2000) })}\n`);
       let res = null;
       try {
         res = JSON.parse(out);
       } catch {
         res = null;
       }
-      const text = String(res?.result ?? '');
+      const text = String(PERSON_IS_AGY ? (res?.response ?? res?.result ?? '') : (res?.result ?? ''));
       let decision = null;
       const m = text.match(/\{[\s\S]*\}/);
       if (m) {
@@ -384,8 +402,9 @@ function askPerson(task, claudeSaid, logFile) {
           decision = null;
         }
       }
-      const quota = (code !== 0 || res?.is_error) && QUOTA.test(`${text}\n${err}`);
-      resolve({ decision, cost: typeof res?.total_cost_usd === 'number' ? res.total_cost_usd : null, quota, error: !decision ? mask(`${code} ${text} ${err}`).slice(0, 600) : null });
+      const isErr = code !== 0 || Boolean(res?.is_error) || (PERSON_IS_AGY && res?.status && res.status !== 'SUCCESS');
+      const quota = isErr && QUOTA.test(`${text}\n${res?.error ?? ''}\n${err}`);
+      resolve({ decision, ms, cost: typeof res?.total_cost_usd === 'number' ? res.total_cost_usd : null, quota, error: !decision ? mask(`${code} ${text} ${err}`).slice(0, 600) : null });
     });
   });
 }
@@ -511,7 +530,7 @@ async function oneRun({ taskId, n }) {
       session_id: sessionId,
       calls: [],
     },
-    person_agent: { model: personCfg.model, account: personCfg.account ?? null, account_folder: mask(String(personEnv().CLAUDE_CONFIG_DIR ?? '(tool default)')), caps, cost_usd: 0, _about: "The person's own AI usage. Kept apart from the run's numbers (it stands in for a human)." },
+    person_agent: { cli: PERSON_CLI_BASE, model: personCfg.model, account: personCfg.account ?? null, account_folder: personAccountFolder(), caps, cost_usd: 0, total_ms: 0, _about: "The person's own AI usage. Kept apart from the run's numbers (it stands in for a human)." },
     person_exchanges: [],
     judges: (roles.judges || []).map((j) => ({ name: j.name, model: j.model, tool: j.cli, account_folder: mask(String(j.env?.CLAUDE_CONFIG_DIR ?? '(tool default)')) })),
     automation_level: null,
@@ -651,6 +670,7 @@ async function oneRun({ taskId, n }) {
 
       // The person reads what Claude Code said and decides.
       const p = await askPerson(task, said, personLog);
+      if (typeof p.ms === 'number') result.person_agent.total_ms = (result.person_agent.total_ms || 0) + p.ms;
       if (p.cost !== null) result.person_agent.cost_usd = Number((result.person_agent.cost_usd + p.cost).toFixed(4));
       if (p.quota || !p.decision || !['answer', 'continue', 'end'].includes(p.decision.action)) {
         result.failures.push({ stage: p.quota ? 'person_quota' : 'person', reason: p.quota ? "the person's account is out of usage" : 'the person gave no usable decision', detail: p.error ?? JSON.stringify(p.decision), at: nowIso() });
@@ -669,7 +689,7 @@ async function oneRun({ taskId, n }) {
         d.reason = `already answered; work reported done (${String(d.reason ?? '').slice(0, 150)})`;
       }
       if (d.action === 'end') {
-        result.person_exchanges.push({ at: nowIso(), after_call: call, [SAID_KEY]: mask(said).slice(-1500), action: 'end', says_done: Boolean(d.says_done), reason: String(d.reason ?? '').slice(0, 200) });
+        result.person_exchanges.push({ at: nowIso(), after_call: call, person_ms: p.ms ?? null, [SAID_KEY]: mask(said).slice(-1500), action: 'end', says_done: Boolean(d.says_done), reason: String(d.reason ?? '').slice(0, 200) });
         result.end_reason = d.says_done ? 'said_done' : 'said_cannot_go_on';
         result.outcome = d.says_done ? 'done' : 'failed';
         if (d.says_done) result.orchestrator_done = { ...result.orchestrator_done, said_done: true, at: nowIso() };
@@ -721,7 +741,7 @@ async function oneRun({ taskId, n }) {
         ? { question_id: questionId, ...(qHash ? { question_sha256: qHash } : {}), asked_by: 'model', prompted: false, about_ambiguity: aboutAmbiguity, before_building: beforeBuilding }
         : {};
       // Store exchanges once in person_exchanges (not duplicated in needed_person.list); keep needed_person counters.
-      result.person_exchanges.push({ at: exchangeAt, after_call: call, [SAID_KEY]: maskedSaid, action: d.action, kind, ...questionFields, person_said: message, reason: String(d.reason ?? '').slice(0, 200) });
+      result.person_exchanges.push({ at: exchangeAt, after_call: call, person_ms: p.ms ?? null, [SAID_KEY]: maskedSaid, action: d.action, kind, ...questionFields, person_said: message, reason: String(d.reason ?? '').slice(0, 200) });
       result.needed_person.by_kind[kind] = (result.needed_person.by_kind[kind] || 0) + 1;
       result.needed_person.total++;
       log(`  ${id}: person → ${d.action}${d.action === 'answer' ? ` (about_ambiguity=${aboutAmbiguity}, before_building=${beforeBuilding})` : ''} (${String(d.reason ?? '').slice(0, 80)})`);
@@ -836,7 +856,7 @@ async function oneRun({ taskId, n }) {
 
 // ---- the batch ------------------------------------------------------------------------------
 log(`Setup 0 (${AGENT === 'claude' ? setup.label : `${NAME} with the same person`}): ${cfg.cli} on ${model}, account folder ${IS_CODEX ? '~/.codex' : IS_AGY ? '~/.gemini' : mask(cfg.env?.CLAUDE_CONFIG_DIR ?? '(default)')}, ${IS_CODEX ? `sandbox ${cfg.sandbox}` : IS_AGY ? `mode ${cfg.mode}` : cfg.permission_mode}, cap ${defaultTimeoutMin} min (or the task's limits.run_timeout_minutes)`);
-log(`person: ${personCfg.model} on ${mask(String(personEnv().CLAUDE_CONFIG_DIR ?? '(default)'))}; caps ${baseCaps.person_turns} turns (or the task's limits.person_max_replies), ${baseCaps.continues} "go ahead"`);
+log(`person: ${PERSON_CLI_BASE} / ${personCfg.model} on ${personAccountFolder()}; caps ${baseCaps.person_turns} turns (or the task's limits.person_max_replies), ${baseCaps.continues} "go ahead"`);
 log(`tasks ${taskIds.join(',')}; runs ${runNumbers.join(',')}; parallel ${parallel}; results in ${resultsDir}${JUDGE ? '; judging each run' : ''}`);
 if (!args.yes) {
   console.error(`\nThis spends AI usage (one ${NAME} session and a person per run). Re-run with --yes.`);

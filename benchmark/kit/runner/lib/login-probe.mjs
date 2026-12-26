@@ -153,8 +153,8 @@ function readProbeInner(kind, r) {
     if (r.status === 0 && answered(r.stdout)) return { ok: true, error: null };
     return { ok: false, error: clip(r.stderr || r.stdout || `exit ${r.status}`) };
   }
-  const doc = docs.find((d) => d && typeof d === 'object' && ('result' in d || 'is_error' in d || 'error' in d)) ?? null;
-  if (doc?.is_error || doc?.error) return { ok: false, error: clip(typeof doc.result === 'string' && doc.result ? doc.result : errText(doc.error)) };
+  const doc = docs.find((d) => d && typeof d === 'object' && ('result' in d || 'response' in d || 'is_error' in d || 'error' in d)) ?? null;
+  if (doc?.is_error || doc?.error || (doc?.status && doc.status !== 'SUCCESS')) return { ok: false, error: clip(typeof doc.result === 'string' && doc.result ? doc.result : typeof doc.response === 'string' && doc.response ? doc.response : errText(doc.error ?? doc.status)) };
   if (r.status !== 0) return { ok: false, error: clip((typeof doc?.result === 'string' && doc.result) || r.stderr || r.stdout || `exit ${r.status}`) };
   const reply = doc ? (doc.result ?? doc.response ?? doc.text) : r.stdout;
   if (answered(typeof reply === 'string' ? reply : '')) return { ok: true, error: null };

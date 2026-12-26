@@ -165,6 +165,54 @@ function codexMcpArgs({ cfgFile }) {
   ];
 }
 
+/** Resolve the person agent config, letting BENCH_PERSON_* override config/ui-driver.json. */
+export function resolvePersonCfg(base, env = process.env) {
+  if (!env.BENCH_PERSON_CLI) return { ...base };
+  const cli = env.BENCH_PERSON_CLI;
+  return {
+    ...base,
+    cli,
+    model: env.BENCH_PERSON_MODEL || base.model,
+    account: env.BENCH_PERSON_ACCOUNT || path.basename(cli),
+    env: path.basename(cli) === 'claude' ? (base.env || {}) : {},
+  };
+}
+
+/** Write a workspace-scoped Antigravity plugin so `agy --no-server` loads tamma-ui without touching ~/.gemini. */
+export function writeAgyMcpPlugin({ personCwd, cfgFile, serverPath = path.join(HERE, 'person-mcp.mjs') }) {
+  const pluginDir = path.join(personCwd, '.agents', 'plugins', 'tamma-ui');
+  fs.mkdirSync(pluginDir, { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, 'plugin.json'), JSON.stringify({ name: 'tamma-ui' }, null, 2));
+  fs.writeFileSync(
+    path.join(pluginDir, 'mcp_config.json'),
+    JSON.stringify({
+      mcpServers: {
+        'tamma-ui': {
+          command: process.execPath,
+          args: [serverPath],
+          env: { UI_PERSON_CONFIG: cfgFile },
+        },
+      },
+    }, null, 2),
+  );
+  return pluginDir;
+}
+
+export function agyPersonArgs({ model, input, conversationId = null, extraArgs = [] }) {
+  const settings = JSON.stringify({ permissions: { deny: ['command(*)'] } });
+  return [
+    '--no-server',
+    ...(conversationId ? ['--conversation', conversationId] : ['--new-project']),
+    '--model', model,
+    '--output-format', 'stream-json',
+    '--disable-slash-commands',
+    '--dangerously-skip-permissions',
+    '--settings', settings,
+    ...(extraArgs || []),
+    '--print', input,
+  ];
+}
+
 export async function runPerson({ personCfg, mcpCfg, answerServer = null, prompt, workDir, deadlineMs, stopCheck = () => null, log = () => {} }) {
   // A number, or a function when the limit starts with the request (runDeadline).
   const deadline = () => (typeof deadlineMs === 'function' ? deadlineMs() : deadlineMs);
@@ -177,7 +225,9 @@ export async function runPerson({ personCfg, mcpCfg, answerServer = null, prompt
   const streamFile = path.join(workDir, 'person.stream.jsonl');
   const sessionId = crypto.randomUUID();
   const cli = personCfg.cli || 'claude';
-  const isCodex = path.basename(cli) === 'codex';
+  const cliBase = path.basename(cli);
+  const isCodex = cliBase === 'codex';
+  const isAgy = cliBase === 'agy';
 
   // A clean environment, like the judges: nothing from the runner's shell (no CLAUDE_CONFIG_DIR
   // unless config/ui-driver.json sets one). Private answer server credentials live ONLY in env.
@@ -191,52 +241,60 @@ export async function runPerson({ personCfg, mcpCfg, answerServer = null, prompt
   }
 
   const personCwd = path.join(workDir, 'person-cwd');
-  if (isCodex) fs.mkdirSync(personCwd, { recursive: true });
+  if (isCodex || isAgy) fs.mkdirSync(personCwd, { recursive: true });
+  if (isAgy) writeAgyMcpPlugin({ personCwd, cfgFile });
 
   const hiddenRedactor = createSecretRedactor(answerServer?.hiddenAnswers);
   const sessions = [];
   const finishFile = mcpCfg.finish_file;
   let codexThreadId = null;
+  let agyConversationId = null;
   for (let attempt = 0; attempt <= (personCfg.max_resumes ?? 2); attempt++) {
     if (fs.existsSync(finishFile) || Date.now() > deadline() || stopCheck()) break;
+    const input =
+      attempt === 0
+        ? isCodex
+          ? `${PERSONA}\n\nIMPORTANT: Do NOT use shell or file tools. Use ONLY the \`tamma-ui\` MCP tools (\`launch_app\`, \`tree\`, \`find\`, \`screenshot\`, \`click\`, \`type\`, \`key\`, \`scroll\`, \`wait_for\`, \`wait\`, \`terminal\`, \`answer_question\`, \`read_requirements\`, \`object_to_requirements\`, \`report_defect\`, \`finish\`).\n\n${prompt}`
+          : isAgy
+            ? `${PERSONA}\n\nIMPORTANT: Do NOT use shell, browser, or file tools (except reading MCP tool schema files when needed to call \`call_mcp_tool\`). Use ONLY the \`tamma-ui\` MCP tools (\`launch_app\`, \`tree\`, \`find\`, \`screenshot\`, \`click\`, \`type\`, \`key\`, \`scroll\`, \`wait_for\`, \`wait\`, \`terminal\`, \`answer_question\`, \`read_requirements\`, \`object_to_requirements\`, \`report_defect\`, \`finish\`).\n\n${prompt}`
+            : prompt
+        : 'Your session stopped before you called finish. Look at the app again (tree or screenshot) and carry on from where things are. Call finish when the Orchestrator says the work is done, or it failed, or you cannot go on.';
     const args = isCodex
       ? attempt === 0 || !codexThreadId
         ? ['exec', '--json', '-m', personCfg.model, '-C', personCwd, ...codexMcpArgs({ cfgFile }), ...(personCfg.extra_args || []), '-']
         : ['exec', 'resume', codexThreadId, '--json', '-m', personCfg.model, ...codexMcpArgs({ cfgFile }), ...(personCfg.extra_args || []), '-']
-      : [
-          '-p',
-          '--model', personCfg.model,
-          '--output-format', 'stream-json',
-          '--verbose',
-          '--mcp-config', mcpFile,
-          '--strict-mcp-config',
-          '--tools', '',
-          '--allowedTools', 'mcp__tamma-ui',
-          '--permission-mode', 'dontAsk',
-          '--settings', JSON.stringify({ disableAllHooks: true }),
-          ...(attempt === 0 ? ['--session-id', sessionId, '--append-system-prompt', PERSONA] : ['--resume', sessionId]),
-          ...(personCfg.extra_args || []),
-        ];
-    const input =
-      attempt === 0
-        ? isCodex
-          ? `${PERSONA}\n\nIMPORTANT: Do NOT use shell or file tools. Use ONLY the \`tamma-ui\` MCP tools (\`launch_app\`, \`tree\`, \`find\`, \`screenshot\`, \`click\`, \`type\`, \`key\`, \`scroll\`, \`wait_for\`, \`wait\`, \`terminal\`, \`answer_question\`, \`report_defect\`, \`finish\`).\n\n${prompt}`
-          : prompt
-        : 'Your session stopped before you called finish. Look at the app again (tree or screenshot) and carry on from where things are. Call finish when the Orchestrator says the work is done, or it failed, or you cannot go on.';
+      : isAgy
+        ? agyPersonArgs({ model: personCfg.model, input, conversationId: attempt === 0 ? null : agyConversationId, extraArgs: personCfg.extra_args })
+        : [
+            '-p',
+            '--model', personCfg.model,
+            '--output-format', 'stream-json',
+            '--verbose',
+            '--mcp-config', mcpFile,
+            '--strict-mcp-config',
+            '--tools', '',
+            '--allowedTools', 'mcp__tamma-ui',
+            '--permission-mode', 'dontAsk',
+            '--settings', JSON.stringify({ disableAllHooks: true }),
+            ...(attempt === 0 ? ['--session-id', sessionId, '--append-system-prompt', PERSONA] : ['--resume', sessionId]),
+            ...(personCfg.extra_args || []),
+          ];
     log(`  person agent ${attempt === 0 ? 'started' : `resumed (${attempt})`}: ${cli} / ${personCfg.model}`);
-    const s = await runOnce({ cli, isCodex, args, wrap: personCfg.wrap ?? null, env: cleanPersonEnv, cwd: isCodex ? personCwd : undefined, input, streamFile, hiddenRedactor, killAtMs: () => deadline() + (personCfg.grace_after_deadline_s ?? 180) * 1000, finishFile, stopCheck });
+    const s = await runOnce({ cli, isCodex, isAgy, args, wrap: personCfg.wrap ?? null, env: cleanPersonEnv, cwd: isCodex || isAgy ? personCwd : undefined, input: isAgy ? null : input, streamFile, hiddenRedactor, killAtMs: () => deadline() + (personCfg.grace_after_deadline_s ?? 180) * 1000, finishFile, stopCheck });
     if (s.threadId) codexThreadId = s.threadId;
+    if (s.conversationId) agyConversationId = s.conversationId;
     sessions.push(s);
-    if (s.quota || s.result?.subtype === 'error_max_budget_usd' || /usage limit|rate limit|out of (extra )?usage/i.test(s.result?.result ?? '')) break;
+    if (s.quota || s.result?.subtype === 'error_max_budget_usd' || /usage limit|rate limit|out of (extra )?usage|resource exhausted/i.test(s.result?.result ?? '')) break;
   }
   const finish = fs.existsSync(finishFile) ? JSON.parse(fs.readFileSync(finishFile, 'utf8')) : null;
   const sum = (f) => sessions.reduce((a, s) => a + (Number(s.result?.[f]) || 0), 0);
   const usage = (k) => sessions.reduce((a, s) => a + (Number(s.result?.usage?.[k]) || 0), 0);
   return {
+    cli: cliBase,
     model: personCfg.model,
     account: personCfg.account ?? null,
-    account_folder: mask(String(isCodex ? env.CODEX_HOME ?? '~/.codex' : env.CLAUDE_CONFIG_DIR ?? '(tool default)')),
-    session_id: codexThreadId ?? sessionId,
+    account_folder: mask(String(isAgy ? '~/.gemini' : isCodex ? env.CODEX_HOME ?? '~/.codex' : env.CLAUDE_CONFIG_DIR ?? '(tool default)')),
+    session_id: agyConversationId ?? codexThreadId ?? sessionId,
     stopped_by_runner: sessions.map((s) => s.stoppedBy).find(Boolean) ?? null,
     quota_refused: sessions.map((s) => s.quota).find(Boolean) ?? null,
     sessions: sessions.map((s) => ({ exit: s.exit, signal: s.signal, killed: s.killed, stopped_by: s.stoppedBy ?? null, subtype: s.result?.subtype ?? null, is_error: s.result?.is_error ?? null, num_turns: s.result?.num_turns ?? null, cost_usd: s.result?.total_cost_usd ?? null, last_text: hiddenRedactor.redactString(mask(String(s.result?.result ?? s.stderr ?? ''))).slice(0, 600) })),
@@ -252,16 +310,17 @@ export async function runPerson({ personCfg, mcpCfg, answerServer = null, prompt
   };
 }
 
-async function runOnce({ cli, isCodex = false, args, wrap = null, env, cwd, input, streamFile, hiddenRedactor = null, killAtMs, finishFile, stopCheck }) {
+async function runOnce({ cli, isCodex = false, isAgy = false, args, wrap = null, env, cwd, input, streamFile, hiddenRedactor = null, killAtMs, finishFile, stopCheck }) {
   const out = fs.createWriteStream(streamFile, { flags: 'a' });
   // wrap: the run's write sandbox for the person agent (runner/lib/run-sandbox.mjs kitAgentWrap).
   const [cmd, argv] = wrap ? wrap(cli, args) : [cli, args];
-  const child = spawn(cmd, argv, { env, cwd, stdio: ['pipe', 'pipe', 'pipe'] });
-  child.stdin.end(input);
+  const child = spawn(cmd, argv, { env, cwd, stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+  if (input !== null) child.stdin.end(input);
   let buf = '';
   let result = null;
   let quota = null;
   let threadId = null;
+  let conversationId = null;
   let lastText = '';
   let stderr = '';
   const redact = (s) => (hiddenRedactor ? hiddenRedactor.redactString(s) : s);
@@ -278,7 +337,33 @@ async function runOnce({ cli, isCodex = false, args, wrap = null, env, cwd, inpu
       } catch {
         continue; // partial
       }
-      if (isCodex) {
+      if (isAgy) {
+        if (msg?.event === 'init' && msg.conversation_id) conversationId = msg.conversation_id;
+        if (msg?.event === 'result' && msg.result) {
+          const fin = msg.result;
+          if (fin.conversation_id) conversationId = fin.conversation_id;
+          const u = fin.usage || {};
+          const ok = fin.status === 'SUCCESS';
+          const errText = String(fin.error ?? fin.response ?? '');
+          result = {
+            subtype: ok ? 'success' : 'error',
+            is_error: !ok,
+            num_turns: fin.num_turns ?? null,
+            result: String(fin.response ?? fin.error ?? ''),
+            usage: {
+              input_tokens: Number(u.input_tokens) || 0,
+              output_tokens: Number(u.output_tokens) || 0,
+              cache_read_input_tokens: Number(u.cache_read_tokens) || 0,
+              cache_creation_input_tokens: 0,
+              reasoning_output_tokens: Number(u.thinking_tokens) || 0,
+            },
+            total_cost_usd: null,
+          };
+          if (!ok && /usage limit|rate limit|quota|resource exhausted|capacity/i.test(errText)) {
+            quota = { type: 'agy', resets_at: null, reason: errText.slice(0, 300) };
+          }
+        }
+      } else if (isCodex) {
         if (msg?.type === 'thread.started' && msg.thread_id) threadId = msg.thread_id;
         if (msg?.type === 'item.completed' && msg.item?.type === 'agent_message' && typeof msg.item.text === 'string') {
           lastText = msg.item.text;
@@ -345,5 +430,5 @@ async function runOnce({ cli, isCodex = false, args, wrap = null, env, cwd, inpu
   }
   if (buf) out.write(redact(buf));
   out.end();
-  return { exit: exited.code, signal: exited.signal, killed, stoppedBy, result, quota, threadId, stderr: stderr.slice(-2000) };
+  return { exit: exited.code, signal: exited.signal, killed, stoppedBy, result, quota, threadId, conversationId, stderr: stderr.slice(-2000) };
 }
