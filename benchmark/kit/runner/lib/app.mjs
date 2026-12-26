@@ -12,6 +12,25 @@ export { BENCH_SECRET_ENV_KEYS, scrubBenchSecrets };
  * The copy in /Applications is deliberately NOT a default: it is the person's own install and
  * may be running with their data.
  */
+/**
+ * What an app built on this machine was built from: build.json next to TammaDesktop.app.
+ *   { "base": "v0.1.78", "commit": <built commit>, "branches": [{ "name", "commit" }], "tammad_sha256" }
+ * No file: a release. A file that is incomplete, or that describes another build, stops the run:
+ * a result has to say exactly which code it measured.
+ */
+export function readLocalBuild(file, tammadSha256) {
+  if (!fs.existsSync(file)) return null;
+  const stop = (why) => { throw new Error(`${file}: ${why}. A local build must say what it was built from.`); };
+  let b;
+  try { b = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { stop(`not readable (${e.message})`); }
+  const full = (c) => /^[0-9a-f]{40}$/.test(String(c ?? ''));
+  if (!b?.base) stop('no "base" (the release it starts from)');
+  if (!full(b.commit)) stop('"commit" must be the full id of the commit that was built');
+  if (!Array.isArray(b.branches) || b.branches.some((x) => !x?.name || !full(x.commit))) stop('"branches" must list each branch with its name and full commit id');
+  if (!b.tammad_sha256 || b.tammad_sha256 !== tammadSha256) stop('"tammad_sha256" is not that of this app, so the file belongs to another build');
+  return { base: String(b.base), commit: b.commit, branches: b.branches.map(({ name, commit }) => ({ name, commit })) };
+}
+
 export function resolveApp(explicit) {
   let appPath = explicit || process.env.BENCH_APP;
   if (!appPath) {
@@ -38,10 +57,12 @@ export function resolveApp(explicit) {
   // `tamma unattended ...` prepares each fresh data folder. BENCH_CLI overrides.
   const cli = process.env.BENCH_CLI || path.join(path.dirname(appPath), 'cli', 'tamma');
   const cliSha = fs.existsSync(cli) ? run('/usr/bin/shasum', ['-a', '256', cli]) : null;
+  const local = readLocalBuild(path.join(path.dirname(appPath), 'build.json'), sha.ok ? sha.stdout.split(' ')[0] : null);
   return {
     path: appPath,
     version,
-    build: 'release',
+    build: local ? 'local' : 'release',
+    local_build: local,
     tammad,
     desktop_binary: fs.existsSync(desktop) ? desktop : null,
     tammad_sha256: sha.ok ? sha.stdout.split(' ')[0] : null,

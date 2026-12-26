@@ -183,7 +183,7 @@ async function oneRun({ taskId, n }) {
     automation_level: null,
     task: { id: task.id, slug: task.slug, answers_version: answersVersion(task), tests_version: testsVersion(task), kind: task.kind, project: task.project, title: task.title, request: task.request },
     run_index: n,
-    app: { version: app.version, cli_version: app.cli_version, version_from: versionCheck.from, kit_written_for: setups.app_version ?? null, build: app.build, path: app.path, tammad_sha256: app.tammad_sha256, cli_sha256: app.cli_sha256, driven_through: app.driven_through },
+    app: { version: app.version, cli_version: app.cli_version, version_from: versionCheck.from, kit_written_for: setups.app_version ?? null, build: app.build, ...(app.local_build ? { local_build: app.local_build } : {}), path: app.path, tammad_sha256: app.tammad_sha256, cli_sha256: app.cli_sha256, driven_through: app.driven_through },
     run_key: runKey,
     jev: null,
     policy: { file: path.basename(args.policy || 'config/policy.json'), preset_project_commands: policy.preset_project_commands.enabled, run_timeout_minutes: policy.limits.run_timeout_minutes, on_time_minutes: limits.on_time_minutes, limits_from: limits.source },
