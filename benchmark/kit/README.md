@@ -73,6 +73,11 @@ schema are the same as for every other setup, with `driver: "claude-code-with-pe
 no app and runs today: `node runner/run.mjs --driver person --yes` (`runner/run-claude-code.mjs`;
 its settings are under setup 0, `claude_code`, in `config/setups.json`). See SETUPS.md.
 
+Its sandbox lets commands open **local ports**, which the project's own HTTP tests need; the internet
+stays closed. Before each run `runner/lib/port-check.mjs` proves it with the real CLI and the run's own
+settings, and the run is refused if it fails. A stand-in on this machine plays the AI, so the check uses
+none. Runs made before this check could not open a port: don't use their times as the time to beat.
+
 ## What the benchmark sets inside the app, and what it does not
 
 It sets two things:
@@ -229,7 +234,8 @@ for every run: finished, cut at the time limit, failed or never started. They gi
 with model, tool and waiting time, the longest turns and what they ran, steps done again and why,
 gaps with nobody working, failed turns, the machine load, and the time next to Opus alone and to the
 previous run with the same models, and whether Tamma's own visual check really ran (a run that
-skipped it is not compared as an equal). What a run did not leave behind is listed as missing. A run with
+skipped it is not compared as an equal). **Who did what** lists the model of every role as the run's own
+records give it, not as the settings asked for it. What a run did not leave behind is listed as missing. A run with
 no result file gets `analysis/no-result.md`; add `--log <file>` to include the end of its log.
 
 The **cause** is written by whoever looks at the run: put it in `analysis/<run>.cause.md` and run the

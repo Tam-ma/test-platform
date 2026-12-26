@@ -433,6 +433,10 @@ export function buildClaudeSandboxSettings({
       filesystem: {
         denyRead,
       },
+      // The project's own tests start a local server. The internet stays closed.
+      network: {
+        allowLocalBinding: true,
+      },
     },
     permissions: {
       deny: permDeny,

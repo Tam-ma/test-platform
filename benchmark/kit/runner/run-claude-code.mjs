@@ -60,6 +60,7 @@ import {
   buildClaudeSandboxSettings,
   verifyClaudeSandboxAvailable,
 } from './lib/isolation.mjs';
+import { checkLocalPort } from './lib/port-check.mjs';
 import { resolveRoles } from './lib/configure.mjs';
 import { evaluate } from './lib/evaluate.mjs';
 import { loadRecord, loadSample } from './lib/machine-load.mjs';
@@ -466,7 +467,10 @@ async function oneRun({ taskId, n }) {
       extraProtectedDirs: [resultsDir],
     });
     writeJson(sandboxSettingsFile, sandboxSettings);
-    sandboxMeta = { enabled: true, engine: sb.engine, settings_file: sandboxSettingsFile };
+    const port = await checkLocalPort({ cli: cfg.cli, settingsFile: sandboxSettingsFile });
+    if (!port.ok) throw new Error(`Refusing to start Claude Code run: ${port.reason}`);
+    log(`  local port check: ok (${(port.ms / 1000).toFixed(1)} s, no AI used)`);
+    sandboxMeta = { enabled: true, engine: sb.engine, settings_file: sandboxSettingsFile, local_port: port };
   } else {
     fs.mkdirSync(workDir, { recursive: true });
   }
