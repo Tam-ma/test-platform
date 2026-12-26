@@ -61,7 +61,7 @@ import { ToolClient } from './lib/ui/tool-client.mjs';
 import { VIDEO_METHOD, WindowRecorder } from './lib/ui/recorder.mjs';
 import { ensurePlacer, placeAndCheck, placementAllowed } from './lib/ui/placement.mjs';
 import { Observer } from './lib/ui/observer.mjs';
-import { buildPersonPrompt, runPerson } from './lib/ui/person.mjs';
+import { buildPersonPrompt, resolvePersonCfg, runPerson } from './lib/ui/person.mjs';
 import { buildTimeline, neededPersonFromEvents, personActions, readJsonl, summarizeDefects } from './lib/ui/ui-results.mjs';
 import { applyTestsEdited, storeOf, testsEditedRefusals } from './lib/tests-edited.mjs';
 import { applyRequirementsFaults, PERSON_RULES } from './lib/ui/requirements-card.mjs';
@@ -202,17 +202,7 @@ let currentSb = null;
 /** The app's and its daemon's environment: cleanEnv, with temp files and caches in the run's sandbox. */
 const appEnv = (h) => appEnvFor(currentSb, cleanEnv(h));
 /** The person agent as the run uses it (BENCH_PERSON_* override config/ui-driver.json). */
-const personBase = () => ({
-  ...ui.person,
-  ...(process.env.BENCH_PERSON_CLI
-    ? {
-        cli: process.env.BENCH_PERSON_CLI,
-        model: process.env.BENCH_PERSON_MODEL || ui.person.model,
-        account: process.env.BENCH_PERSON_ACCOUNT || process.env.BENCH_PERSON_CLI,
-        env: process.env.BENCH_PERSON_CLI === 'claude' ? ui.person.env : {},
-      }
-    : {}),
-});
+const personBase = () => resolvePersonCfg(ui.person);
 
 /** Problems that stop a run before anything starts (no AI usage). */
 function preflight() {
@@ -1070,7 +1060,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     // Over the same window as wall_time_s (the request until done, or until the kit stopped waiting).
     const windowEnd = requestAt && Number.isFinite(activeTime.wall_time_s) ? new Date(Date.parse(requestAt) + activeTime.wall_time_s * 1000).toISOString() : null;
     result.time_breakdown = timeBreakdown({ events, turns: turnsWithEvents(turns, events, windowEnd), waits: result.needed_person.list, from: windowEnd ? requestAt : null, to: windowEnd });
-    if (person.quota_refused) fail('person_quota', "the person agent's Claude account is out of usage; the person never acted (config/ui-driver.json person.env picks the account)", `${person.account_folder}: ${person.quota_refused.type ?? ''} limit, ${person.quota_refused.reason ?? ''}, resets ${person.quota_refused.resets_at ?? '?'}`);
+    if (person.quota_refused) fail('person_quota', "the person agent's account is out of usage; the person never acted (config/ui-driver.json person or BENCH_PERSON_* picks the account)", `${person.account_folder}: ${person.quota_refused.type ?? ''} limit, ${person.quota_refused.reason ?? ''}, resets ${person.quota_refused.resets_at ?? '?'}`);
     if (!requestAt && !person.quota_refused) fail('request', 'the person never sent the request to the Orchestrator', person.finish?.summary ?? person.sessions.at(-1)?.last_text ?? '');
     if (exhausted && !workflowId) fail('quota', "the orchestrator's account is out of usage; the app suspended its turn", String(exhausted.payload?.detail ?? '').slice(0, 600));
     if (classification.timedOut && !timeoutFailureRecorded) {
