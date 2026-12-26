@@ -266,6 +266,7 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
     answers_version: answers(result),
     tests_version: result.task?.tests_version ?? null,
     app_version: result.app?.version ?? null,
+    local_build: result.app?.local_build ?? null,
     outcome: result.outcome ?? 'unknown',
     end_reason: result.end_reason ?? null,
     failures: (result.failures ?? []).map((f) => ({ stage: f.stage, reason: oneLine(f.reason, 300) })),
@@ -325,7 +326,8 @@ export const CAUSE_TEMPLATE = `**Not written yet.** Say, with evidence (events, 
 export function analysisMarkdown(a, cause = null) {
   const out = [`# Where the time went: ${a.run_id ?? 'no run'}`, ''];
   const T = a.time;
-  out.push(`- **Outcome:** ${a.outcome}${a.end_reason ? ` (${oneLine(a.end_reason, 300)})` : ''}, Tamma ${a.app_version ?? 'unknown version'}`);
+  out.push(`- **Outcome:** ${a.outcome}${a.end_reason ? ` (${oneLine(a.end_reason, 300)})` : ''}, Tamma ${a.app_version ?? 'unknown version'}${a.local_build ? ', **built here**' : ''}`);
+  if (a.local_build) out.push(`- **Built from:** ${a.local_build.base} plus ${a.local_build.branches.map((b) => `${b.name} (${b.commit.slice(0, 9)})`).join(', ') || 'nothing'}; commit ${a.local_build.commit}`);
   out.push(`- **Time:** ${t(T.wall_s)}${a.outcome === 'done' ? '' : ' until the kit stopped waiting; the task was not finished'}. Opus alone: ${t(T.opus_alone_s)}. Beat Opus: ${T.beat_opus == null ? 'not known' : T.beat_opus === true ? 'yes' : T.beat_opus || 'no'}.`);
   if (a.previous) out.push(`- **Previous run with the same models:** ${t(a.previous.wall_s)}, ${a.previous.outcome}, Tamma ${a.previous.app_version ?? '?'}${a.previous.busy_mac ? ', on a busy Mac' : ''} (${a.previous.run_id})`);
   else out.push('- **Previous run with the same models:** none found');

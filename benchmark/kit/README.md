@@ -168,7 +168,8 @@ two kinds of score, and neither changes pass/fail:
   - each task's hidden `quality/quality.test.mjs`: failure paths answered with a handled error
     (no stack trace, the server stays up); structured log lines for key operations and failures,
     with no seeded secret or personal data; no partial or corrupt data after a failed write, a
-    crash or concurrent writers; request ids or traces where the app has a tracing hook;
+    crash or concurrent writers (a rollback counts only when somebody else's change happens between
+    the change and its failure); request ids or traces where the app has a tracing hook;
   - **tests:** the run's own tests are run on the reference code, then on each known-bad variant
     of the task. A variant is "caught" when one of them fails. When fewer than half of the run's
     passing tests can run on the reference (they use the run's own modules, as most tests of a
@@ -497,6 +498,12 @@ version, pass `--app-version <x.y.z>` or set `BENCH_APP_VERSION`: the run then s
 A batch records its version at the first start (`app_version` in its state file) and pins every
 run to it, resumes included, so a newer build downloaded mid-batch stops a run instead of mixing
 versions. Releases older than 0.1.22 are refused.
+
+**A build made on this machine** goes into its own folder under `app/`, with a `build.json` next to
+`TammaDesktop.app`: `base` (the release), `commit` (what was built), `branches` (each `name` and full
+`commit`) and `tammad_sha256`. Then run `sh runner/make-bench-app.sh <folder>`. The result records it as
+`app.local_build`, and the analysis names the branches. A `build.json` that is incomplete or belongs to
+another build stops the run.
 
 ## What has been checked, and what has not
 
