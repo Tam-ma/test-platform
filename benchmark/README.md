@@ -24,6 +24,10 @@ snapshot (`runner/snapshot-ranking.mjs`) writes each account's folder back as th
 `BENCH_<TOOL>_HOME_<n>` variable that names it, and stops before writing if a folder has no such
 variable or an account id is not a neutral label (`--rename "<app name>=claude-4"`).
 
+**Push with `node benchmark/kit/runner/check-push.mjs --push`.** It refuses results and self-test folders, run
+files, nested git repositories and paths in a person's home folder, in any commit that is not on origin
+yet. CI checks pull requests the same way, but by then the commits are already public.
+
 These parts of the kit never go in the repository, and `kit/.gitignore` keeps them out:
 
 - `kit/tasks/`: the tasks, including hidden acceptance tests, reference solutions and clarification answers.
