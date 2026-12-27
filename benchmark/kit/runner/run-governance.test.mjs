@@ -6,9 +6,12 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  assertExplicitEffort,
+  assertFrozenToolVersion,
   assertTaskVersionCurrent,
   checkModelRunCap,
   collectSavedModelRuns,
+  extractEffort,
   loadTaskVersions,
   markExtraRuns,
   modelAloneRunKey,
@@ -277,4 +280,29 @@ test('Finding 6: legacy driver/provider names and --effort in command produce id
     test_version: 'v4',
   };
   assert.equal(modelAloneRunKey(legacySaved), modelAloneRunKey(newRun));
+});
+
+  test('opencode agent normalization, explicit effort enforcement, and frozen tool version guard', () => {
+  assert.equal(normalizeAgent({ driver: 'opencode-with-person' }), 'opencode');
+  assert.equal(normalizeAgent({ setup: { agent: 'opencode' } }), 'opencode');
+  assert.equal(extractEffort({ opencode: { effort: 'normal' } }), 'normal');
+
+  assert.equal(assertExplicitEffort('medium', 'claude/opus'), 'medium');
+  assert.equal(assertExplicitEffort('normal', 'opencode/glm'), 'normal');
+  assert.throws(() => assertExplicitEffort('default', 'claude/opus'), /"default" is not allowed/);
+  assert.throws(() => assertExplicitEffort('', 'claude/opus'), /effort must be set explicitly/);
+  assert.throws(() => assertExplicitEffort(null, 'claude/opus'), /effort must be set explicitly/);
+  assert.throws(() => assertExplicitEffort(true, 'claude/opus'), /effort must be set explicitly/);
+  assert.throws(() => assertExplicitEffort('true', 'claude/opus'), /invalid effort/);
+
+  assert.equal(assertFrozenToolVersion({ cli: 'claude', expectedVersion: '2.1.358', actualVersion: '2.1.358 (Claude Code)' }).ok, true);
+  assert.equal(assertFrozenToolVersion({ cli: 'opencode', expectedVersion: '2.6.7', actualVersion: 'opencode v2.6.7' }).ok, true);
+  assert.throws(
+    () => assertFrozenToolVersion({ cli: 'opencode', expectedVersion: '2.6.7', actualVersion: 'opencode v2.6.70' }),
+    /frozen tool version mismatch/,
+  );
+  assert.throws(
+    () => assertFrozenToolVersion({ cli: 'claude', expectedVersion: '2.1.358', actualVersion: '2.1.360 (Claude Code)' }),
+    /frozen tool version mismatch/,
+  );
 });

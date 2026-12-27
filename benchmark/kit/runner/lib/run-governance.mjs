@@ -26,16 +26,48 @@ export function normalizeAgent(r) {
   if (raw === 'claude-code-with-person' || raw === 'claude-code' || raw === 'claude') return 'claude';
   if (raw === 'codex-with-person' || raw === 'codex') return 'codex';
   if (raw === 'antigravity-with-person' || raw === 'antigravity' || raw === 'agy') return 'antigravity';
+  if (raw === 'opencode-with-person' || raw === 'opencode') return 'opencode';
   return raw || 'claude';
 }
 
 export function extractEffort(r) {
-  const direct = r?.claude_code?.effort ?? r?.codex?.effort ?? r?.antigravity?.effort ?? r?.effort;
+  const direct = r?.claude_code?.effort ?? r?.codex?.effort ?? r?.antigravity?.effort ?? r?.opencode?.effort ?? r?.effort;
   if (typeof direct === 'string' && direct.trim()) return direct.trim();
-  const cmd = String(r?.claude_code?.command ?? r?.codex?.command ?? r?.antigravity?.command ?? '');
+  const cmd = String(r?.claude_code?.command ?? r?.codex?.command ?? r?.antigravity?.command ?? r?.opencode?.command ?? '');
   const m = /--effort\s+([A-Za-z0-9_.-]+)/.exec(cmd);
   if (m) return m[1];
   return 'default';
+}
+
+/** Refuse to start a new run without an explicit valid non-"default" effort level. */
+export function assertExplicitEffort(effort, label = 'run') {
+  if (typeof effort !== 'string') {
+    throw new Error(`Refused to start ${label}: effort must be set explicitly (got ${typeof effort}); "default" is not allowed.`);
+  }
+  const val = effort.trim();
+  if (!val || val.toLowerCase() === 'default') {
+    throw new Error(`Refused to start ${label}: effort must be set explicitly (got "${val || 'missing'}"); "default" is not allowed.`);
+  }
+  if (!/^(minimal|low|medium|normal|high|xhigh|max)$/i.test(val)) {
+    throw new Error(`Refused to start ${label}: invalid effort "${val}" (use one of: minimal, low, medium, normal, high, xhigh, max).`);
+  }
+  return val.toLowerCase();
+}
+
+/** Refuse to start if the installed CLI version drifted from the frozen round version. */
+export function assertFrozenToolVersion({ cli, expectedVersion, actualVersion }) {
+  const expected = typeof expectedVersion === 'string' ? expectedVersion.trim() : '';
+  if (!expected) return { ok: true, expected: null, actual: actualVersion ?? null };
+  const actual = typeof actualVersion === 'string' ? actualVersion.trim() : '';
+  const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tokenRe = new RegExp(`(?:^|[^0-9A-Za-z._-])v?${escaped}(?=$|[^0-9A-Za-z._-])`);
+  if (!actual || !tokenRe.test(actual)) {
+    throw new Error(
+      `Refused to start: frozen tool version mismatch for "${cli}" (expected "${expected}", installed "${actual || 'unknown'}"). ` +
+      `Stop the round and report the tool update before running more tests.`,
+    );
+  }
+  return { ok: true, expected, actual };
 }
 
 export function loadTaskVersions(file = DEFAULT_VERSIONS_FILE) {

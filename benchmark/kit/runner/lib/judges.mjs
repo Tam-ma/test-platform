@@ -10,13 +10,16 @@
 //
 // THESE ARE AI CALLS. They are only made with --judge (or runner/judge.mjs). Their usage is
 // recorded with the verdicts and is never added to the run's own numbers.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { cleanEnv } from './app.mjs';
 import { runAsync } from './post-run.mjs';
-import { git, mask, run } from './util.mjs';
+import { git, mask, nowIso, run } from './util.mjs';
 import { JUDGE_HEADINGS } from './quality.mjs';
+
+export const RUBRIC_VERSION = 'rubric-v2';
 
 export const VERDICT_SCHEMA = {
   type: 'object',
@@ -51,13 +54,43 @@ export const HEADING_GUIDE = {
   observability: 'a request or operation can be followed: request ids or traces (using the app\'s own hook if it has one), and logs that tie together',
 };
 
+function formatProductAnswers(task) {
+  const parts = [];
+  if (task?.product_answers && typeof task.product_answers === 'object') {
+    const topics = task.product_answers.topics;
+    if (Array.isArray(topics) && topics.length) {
+      for (const t of topics) {
+        if (!t || typeof t !== 'object') continue;
+        const label = t.id || t.topic || 'topic';
+        const text = String(t.answer ?? t.text ?? '').trim();
+        if (text) parts.push(`- ${label}: ${text}`);
+      }
+    }
+    const general = String(task.product_answers.general ?? task.product_answers.default ?? '').trim();
+    if (general) parts.push(`- general: ${general}`);
+  }
+  const clar = String(task?.clarification_answer ?? '').trim();
+  if (clar && !parts.some((p) => p.includes(clar))) parts.push(clar);
+  return parts.join('\n');
+}
+
 export function buildJudgePrompt({ task, baselineSha, evidence = null }) {
+  const answersText = formatProductAnswers(task);
   return [
     'You are judging the outcome of a coding task. Someone else was given the request below and has stopped working.',
+    'You do not know which model or tool produced this work; judge only the repository and the check evidence.',
     'The folder you are in is a copy of the project repository as they left it. Check the outcome yourself.',
     '',
     '## The request they were given',
     task.request,
+    ...(answersText
+      ? [
+          '',
+          '## Product answers (specification the person gives when asked)',
+          answersText,
+          'Treat these answers as part of the specification that the solution must satisfy.',
+        ]
+      : []),
     '',
     '## How to check',
     `- The project started at commit ${baselineSha}. What counts is what is committed on the branch "main".`,
@@ -181,7 +214,7 @@ export function commandFor(judge, prompt, { cwd = null } = {}) {
     case 'claude':
       return {
         cmd: judge.bin || 'claude',
-        args: ['-p', '--model', judge.model, '--output-format', 'json', '--json-schema', schema, '--permission-mode', 'dontAsk', '--allowedTools', CLAUDE_ALLOWED.join(' '), '--strict-mcp-config', '--no-session-persistence', ...(judge.extra_args || [])],
+        args: ['-p', '--model', judge.model, ...(judge.effort ? ['--effort', String(judge.effort)] : []), '--output-format', 'json', '--json-schema', schema, '--permission-mode', 'dontAsk', '--allowedTools', CLAUDE_ALLOWED.join(' '), '--strict-mcp-config', '--no-session-persistence', ...(judge.extra_args || [])],
         input: prompt,
       };
     case 'agy': {
@@ -197,9 +230,10 @@ export function commandFor(judge, prompt, { cwd = null } = {}) {
   }
 }
 
-/** A judge's own copy of the repository as the run left it. It has no remote. */
-function copyForJudge(projectDir, dest) {
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
+/** A judge's own blinded copy of the repository as the run left it. Neutral path, no remote. */
+function copyForJudge(projectDir) {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'mithqal-judge-'));
+  const dest = path.join(parent, 'repo');
   const clone = run('git', ['clone', '--quiet', '--no-hardlinks', projectDir, dest]);
   if (!clone.ok) throw new Error(`could not copy the project for the judge: ${clone.out.trim()}`);
   git(dest, 'remote', 'remove', 'origin');
@@ -216,24 +250,41 @@ function copyForJudge(projectDir, dest) {
  * @param kit  { tests_pass, checks_pass } from evaluate.mjs: the kit's own mechanical checks
  */
 export function judgeRun({ task, projectDir, baseline, judges, workDir, enabled, orchestratorSaidDone, kit, evidenceDir = path.join(workDir, 'evidence') }) {
-  const out = { orchestrator_said_done: Boolean(orchestratorSaidDone), judges: {} };
-  // The evidence is copied into each judge's copy as .judge-evidence/ (ignored by git there).
   const hasEvidence = Boolean(evidenceDir) && fs.existsSync(evidenceDir);
+  const evidenceFiles = hasEvidence ? fs.readdirSync(evidenceDir).sort() : [];
   const prompt = buildJudgePrompt({ task, baselineSha: baseline?.sha ?? 'unknown', evidence: hasEvidence ? '.judge-evidence' : null });
+  const promptSha256 = crypto.createHash('sha256').update(prompt).digest('hex');
   fs.mkdirSync(workDir, { recursive: true });
-  fs.writeFileSync(path.join(workDir, 'judge-prompt.txt'), prompt);
+  const promptFile = path.join(workDir, 'judge-prompt.txt');
+  fs.writeFileSync(promptFile, prompt);
+  const out = {
+    rubric_version: RUBRIC_VERSION,
+    prompt_sha256: promptSha256,
+    evidence_files: evidenceFiles,
+    orchestrator_said_done: Boolean(orchestratorSaidDone),
+    judges: {},
+  };
 
   for (const judge of judges || []) {
     // The account folder the judge's tool runs with: its default unless the roles file sets one.
     const accountFolder = judge.env?.CLAUDE_CONFIG_DIR ?? judge.env?.GEMINI_HOME ?? '(tool default)';
-    const base = { model: judge.model, tool: judge.cli, account_folder: mask(String(accountFolder)) };
+    const base = {
+      model: judge.model,
+      tool: judge.cli,
+      effort: judge.effort ?? 'high',
+      rubric_version: RUBRIC_VERSION,
+      prompt_sha256: promptSha256,
+      evidence_files: evidenceFiles,
+      account_folder: mask(String(accountFolder)),
+      attempts: [],
+    };
     if (!enabled) {
       out.judges[judge.name] = { ...base, status: 'not_run', why: 'judging makes AI calls; run with --judge, or runner/judge.mjs later' };
       continue;
     }
+    const attemptAt = nowIso();
     try {
-      const stamp = Date.now().toString(36);
-      const cwd = copyForJudge(projectDir, path.join(workDir, `judge-${judge.name}-${stamp}`, 'repo'));
+      const cwd = copyForJudge(projectDir);
       const spec = commandFor(judge, prompt, { cwd });
       if (hasEvidence) {
         fs.cpSync(evidenceDir, path.join(cwd, '.judge-evidence'), { recursive: true });
@@ -248,10 +299,14 @@ export function judgeRun({ task, projectDir, baseline, judges, workDir, enabled,
       fs.writeFileSync(path.join(workDir, `judge-${judge.name}.stdout.txt`), r.stdout);
       if (r.stderr) fs.writeFileSync(path.join(workDir, `judge-${judge.name}.stderr.txt`), r.stderr);
       const verdict = r.ok ? parseVerdict(r.stdout) : null;
+      const secs = Math.round(r.ms / 1000);
       if (!verdict) {
-        out.judges[judge.name] = { ...base, status: 'error', why: r.ok ? 'no verdict found in what the judge printed' : `exit ${r.status ?? r.signal}: ${mask(r.out).trim().slice(-400)}`, seconds: Math.round(r.ms / 1000) };
+        const why = r.ok ? 'no verdict found in what the judge printed' : `exit ${r.status ?? r.signal}: ${mask(r.out).trim().slice(-400)}`;
+        base.attempts.push({ at: attemptAt, status: 'error', exit_code: r.status ?? null, seconds: secs, why });
+        out.judges[judge.name] = { ...base, status: 'error', why, seconds: secs, raw_response: mask(r.stdout).slice(0, 12000) };
         continue;
       }
+      base.attempts.push({ at: attemptAt, status: 'judged', exit_code: r.status ?? 0, seconds: secs });
       out.judges[judge.name] = {
         ...base,
         status: 'judged',
@@ -261,12 +316,15 @@ export function judgeRun({ task, projectDir, baseline, judges, workDir, enabled,
         tests_evidence: String(verdict.tests_evidence ?? '').slice(0, 800),
         quality: verdict.quality,
         scores: normalizeScores(verdict.scores),
-        seconds: Math.round(r.ms / 1000),
+        seconds: secs,
         usage: parseUsage(r.stdout),
+        raw_response: mask(r.stdout).slice(0, 12000),
         changed_its_copy: git(cwd, 'rev-parse', 'HEAD').stdout.trim() !== headBefore || git(cwd, 'status', '--porcelain').stdout.trim() !== '',
       };
     } catch (e) {
-      out.judges[judge.name] = { ...base, status: 'error', why: mask(String(e.message)).slice(0, 400) };
+      const why = mask(String(e.message)).slice(0, 400);
+      base.attempts.push({ at: attemptAt, status: 'error', exit_code: null, seconds: 0, why });
+      out.judges[judge.name] = { ...base, status: 'error', why, raw_response: '' };
     }
   }
   return { ...out, ...compareVerdicts(out, kit) };
@@ -290,15 +348,32 @@ export async function judgeRunAsync({
   deadlineMs = Infinity,
   log = () => {},
 }) {
-  const out = { orchestrator_said_done: Boolean(orchestratorSaidDone), judges: {} };
   const hasEvidence = Boolean(evidenceDir) && fs.existsSync(evidenceDir);
+  const evidenceFiles = hasEvidence ? fs.readdirSync(evidenceDir).sort() : [];
   const prompt = buildJudgePrompt({ task, baselineSha: baseline?.sha ?? 'unknown', evidence: hasEvidence ? '.judge-evidence' : null });
+  const promptSha256 = crypto.createHash('sha256').update(prompt).digest('hex');
   fs.mkdirSync(workDir, { recursive: true });
   fs.writeFileSync(path.join(workDir, 'judge-prompt.txt'), prompt);
+  const out = {
+    rubric_version: RUBRIC_VERSION,
+    prompt_sha256: promptSha256,
+    evidence_files: evidenceFiles,
+    orchestrator_said_done: Boolean(orchestratorSaidDone),
+    judges: {},
+  };
 
   for (const judge of judges || []) {
     const accountFolder = judge.env?.CLAUDE_CONFIG_DIR ?? judge.env?.GEMINI_HOME ?? '(tool default)';
-    const base = { model: judge.model, tool: judge.cli, account_folder: mask(String(accountFolder)) };
+    const base = {
+      model: judge.model,
+      tool: judge.cli,
+      effort: judge.effort ?? 'high',
+      rubric_version: RUBRIC_VERSION,
+      prompt_sha256: promptSha256,
+      evidence_files: evidenceFiles,
+      account_folder: mask(String(accountFolder)),
+      attempts: [],
+    };
     if (!enabled) {
       out.judges[judge.name] = { ...base, status: 'not_run', why: 'judging makes AI calls; run with --judge, or runner/judge.mjs later' };
       continue;
@@ -306,14 +381,16 @@ export async function judgeRunAsync({
     const configuredMs = (task.limits?.judge_timeout_minutes ? task.limits.judge_timeout_minutes * 60000 : null) ?? judge.timeout_ms ?? 20 * 60000;
     const remainingMs = Number.isFinite(deadlineMs) ? deadlineMs - Date.now() : configuredMs;
     if (Number.isFinite(deadlineMs) && remainingMs <= 5000) {
-      out.judges[judge.name] = { ...base, status: 'timeout', why: 'post-run time cap reached before judge started', seconds: 0 };
+      const why = 'post-run time cap reached before judge started';
+      base.attempts.push({ at: nowIso(), status: 'timeout', exit_code: null, seconds: 0, why });
+      out.judges[judge.name] = { ...base, status: 'timeout', why, seconds: 0, raw_response: '' };
       log(`  post-run: skipped judge ${judge.name} (post-run time cap reached)`);
       continue;
     }
     const timeoutMs = Math.min(configuredMs, remainingMs);
+    const attemptAt = nowIso();
     try {
-      const stamp = Date.now().toString(36);
-      const cwd = copyForJudge(projectDir, path.join(workDir, `judge-${judge.name}-${stamp}`, 'repo'));
+      const cwd = copyForJudge(projectDir);
       const spec = commandFor(judge, prompt, { cwd });
       if (hasEvidence) {
         fs.cpSync(evidenceDir, path.join(cwd, '.judge-evidence'), { recursive: true });
@@ -328,15 +405,21 @@ export async function judgeRunAsync({
       const r = await runAsync(cmd, argv, { cwd, env, exactEnv: true, input: spec.input, timeoutMs });
       fs.writeFileSync(path.join(workDir, `judge-${judge.name}.stdout.txt`), r.stdout);
       if (r.stderr) fs.writeFileSync(path.join(workDir, `judge-${judge.name}.stderr.txt`), r.stderr);
+      const secs = Math.round(r.ms / 1000);
       if (r.timedOut) {
-        out.judges[judge.name] = { ...base, status: 'timeout', why: `judge timed out after ${Math.round(r.ms / 1000)}s (post-run time cap)`, seconds: Math.round(r.ms / 1000) };
+        const why = `judge timed out after ${secs}s (post-run time cap)`;
+        base.attempts.push({ at: attemptAt, status: 'timeout', exit_code: r.status ?? null, seconds: secs, why });
+        out.judges[judge.name] = { ...base, status: 'timeout', why, seconds: secs, raw_response: mask(r.stdout).slice(0, 12000) };
         continue;
       }
       const verdict = r.ok ? parseVerdict(r.stdout) : null;
       if (!verdict) {
-        out.judges[judge.name] = { ...base, status: 'error', why: r.ok ? 'no verdict found in what the judge printed' : `exit ${r.status ?? r.signal}: ${mask(r.out).trim().slice(-400)}`, seconds: Math.round(r.ms / 1000) };
+        const why = r.ok ? 'no verdict found in what the judge printed' : `exit ${r.status ?? r.signal}: ${mask(r.out).trim().slice(-400)}`;
+        base.attempts.push({ at: attemptAt, status: 'error', exit_code: r.status ?? null, seconds: secs, why });
+        out.judges[judge.name] = { ...base, status: 'error', why, seconds: secs, raw_response: mask(r.stdout).slice(0, 12000) };
         continue;
       }
+      base.attempts.push({ at: attemptAt, status: 'judged', exit_code: r.status ?? 0, seconds: secs });
       out.judges[judge.name] = {
         ...base,
         status: 'judged',
@@ -346,12 +429,15 @@ export async function judgeRunAsync({
         tests_evidence: String(verdict.tests_evidence ?? '').slice(0, 800),
         quality: verdict.quality,
         scores: normalizeScores(verdict.scores),
-        seconds: Math.round(r.ms / 1000),
+        seconds: secs,
         usage: parseUsage(r.stdout),
+        raw_response: mask(r.stdout).slice(0, 12000),
         changed_its_copy: git(cwd, 'rev-parse', 'HEAD').stdout.trim() !== headBefore || git(cwd, 'status', '--porcelain').stdout.trim() !== '',
       };
     } catch (e) {
-      out.judges[judge.name] = { ...base, status: 'error', why: mask(String(e.message)).slice(0, 400) };
+      const why = mask(String(e.message)).slice(0, 400);
+      base.attempts.push({ at: attemptAt, status: 'error', exit_code: null, seconds: 0, why });
+      out.judges[judge.name] = { ...base, status: 'error', why, raw_response: '' };
     }
   }
   return { ...out, ...compareVerdicts(out, kit) };
