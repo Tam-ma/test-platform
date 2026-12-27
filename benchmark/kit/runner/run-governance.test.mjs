@@ -121,12 +121,14 @@ test('recordInDevArchive writes index entry without moving originals and resolve
   }
 });
 
-test('Finding 1: max-3 cap scans all result folders in store root and refuses when store is unreadable', () => {
+test('Finding 1: max-3 cap scans all results* folders (including results2026) and refuses when store is unreadable', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-store-'));
   try {
     const folderA = path.join(root, 'results-window-a');
+    const folderA2 = path.join(root, 'results2026');
     const folderB = path.join(root, 'results-window-b');
     fs.mkdirSync(folderA, { recursive: true });
+    fs.mkdirSync(folderA2, { recursive: true });
     fs.mkdirSync(folderB, { recursive: true });
     for (let i = 1; i <= 3; i++) {
       const r = {
@@ -142,7 +144,8 @@ test('Finding 1: max-3 cap scans all result folders in store root and refuses wh
         outcome: 'done',
         started_at: `2026-12-26T18:0${i}:00Z`,
       };
-      fs.writeFileSync(path.join(folderA, `${r.run_id}.json`), JSON.stringify(r));
+      const targetDir = i === 3 ? folderA2 : folderA;
+      fs.writeFileSync(path.join(targetDir, `${r.run_id}.json`), JSON.stringify(r));
     }
     // Starting in folderB must see the 3 runs in folderA and refuse.
     const saved = collectSavedModelRuns({ resultsRoot: root, extraDirs: [folderB] });
@@ -189,7 +192,11 @@ test('Finding 4: summarize.mjs excludes extra runs from averages and shows them 
         kit_checks: { pass: i <= 3, checks: [] },
         wall_time_s: i <= 3 ? 300 : 9999,
         too_slow: false,
-        ai: { totals: { turns: 10, input_tokens: 1000, output_tokens: 500, cost_usd_est: i <= 3 ? 2 : 99 }, by_role: [] },
+        ai: {
+          totals: { turns: 10, input_tokens: 1000, output_tokens: 500, cost_usd_est: i <= 3 ? 2 : 99 },
+          by_role: [{ role: 'claude-code', account: 'claude-1', provider: 'claude-code', model: 'claude-opus-5-5', turns: i <= 3 ? 10 : 99, input_tokens: 1000, output_tokens: 500, cache_read_tokens: 0, cache_write_tokens: 0, seconds: 100, cost_usd_est: i <= 3 ? 2 : 99 }],
+          by_account: [{ account: 'claude-1', provider: 'claude-code', model: 'claude-opus-5-5', roles: ['claude-code'], turns: i <= 3 ? 10 : 99, failed_turns: 0, input_tokens: 1000, output_tokens: 500, cache_read_tokens: 0, cache_write_tokens: 0, cost_usd_est: i <= 3 ? 2 : 99 }],
+        },
         needed_person: { total: 1 },
       };
       fs.writeFileSync(path.join(dir, `${r.run_id}.json`), JSON.stringify(r));
@@ -204,7 +211,13 @@ test('Finding 4: summarize.mjs excludes extra runs from averages and shows them 
     assert.equal(summaryJson.by_setup[0].kit_checks_pass, 3);
     assert.equal(summaryJson.by_setup[0].cost_usd_est_mean, 2);
     assert.equal(summaryJson.by_task[0].runs, 3);
+    assert.equal(summaryJson.by_role[0].runs_in_setup, 3);
+    assert.equal(summaryJson.by_role[0].turns_total, 30);
+    assert.equal(summaryJson.by_account[0].turns, 30);
+    assert.equal(summaryJson.by_account[0].cost_usd_est, 6);
     assert.match(summaryMd, /## Extra runs \(past the first 3 valid\)/);
+    // Side-by-side table must report 3 runs and 3/3 passed (excluding extra run 4).
+    assert.match(summaryMd, /\| roombook-move \| 0 \(claude-opus-5-5\) \| 3 \| 3\/3 \|/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -229,6 +242,13 @@ test('Finding 5: missing fields refuse on start and return "unknown" for ambiguo
     person_agent: {},
   };
   assert.equal(resolveTestVersion(ambiguous), 'unknown');
+
+  // Saved run with missing answers_version matches both v2 (v0) and v3 (roombook-move/2) -> must return "unknown", NOT "v2".
+  const ambiguousAnswers = {
+    task: { id: 'roombook-move', starter_sha256: '23ce8c43431b' },
+    person_agent: { model: 'claude-sonnet-5-5' },
+  };
+  assert.equal(resolveTestVersion(ambiguousAnswers), 'unknown');
 });
 
 test('Finding 6: legacy driver/provider names and --effort in command produce identical keys', () => {

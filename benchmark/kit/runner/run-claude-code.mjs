@@ -507,7 +507,7 @@ async function oneRun({ taskId, n }) {
     taskId: task.id,
     starterSha256: task.starter_sha256,
     requestText: task.request,
-    answersVersion: answersVersion(localTask) ?? 'v0',
+    answersVersion: answersVersion(localTask) ?? (localTask.clarification_answer ? 'v0' : null),
     personModel: personCfg.model,
   });
   // Hard cap: at most 3 valid runs per (task, test_version, setup, agent, model, effort),

@@ -412,7 +412,7 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
         taskId: task.id,
         starterSha256: task.starter_sha256,
         requestText: task.request,
-        answersVersion: answersVersion(task) ?? 'v0',
+        answersVersion: answersVersion(task) ?? (task.clarification_answer ? 'v0' : null),
         personModel: personBase().model,
       });
 

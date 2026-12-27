@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm'
 import { createTestDb, type TestDbHandle } from '../test-utils/db'
 import { benchmarkResults, organizations, users } from '../db/schema'
 import { APIKeyService } from '../services/api-key.service'
+import { FROZEN_TASKS } from '../services/bench/tasks'
 import { v1Routes } from './v1.routes'
 
 describe('bench governance rules (versions, Tamma import gate, max-3 cap)', () => {
@@ -56,22 +57,29 @@ describe('bench governance rules (versions, Tamma import gate, max-3 cap)', () =
       env,
     )
 
+  const roombook = FROZEN_TASKS.find((t) => t.task === 'roombook-move')!
+
   const baseRun = (over: Record<string, unknown> = {}) => ({
     schema: 'tamma-benchmark-run/2',
     run_id: `s0__orch-opus__task-roombook-move__run-${nanoid(6)}`,
     driver: 'claude-code-with-person',
     setup: { id: 0, label: 'with person' },
     orchestrator: { account: 'claude-1', model: 'claude-opus-5-5', provider: 'claude-code' },
+    task_version: roombook.version,
+    starter_sha256: roombook.sha256,
     task: {
       id: 'roombook-move',
       slug: 'roombook-move',
+      version: roombook.version,
+      starter_sha256: roombook.sha256,
       kind: 'feature',
       project: 'roombook',
       title: 'Move booking',
-      request: 'Move booking',
+      request: roombook.ticket,
     },
     test_version: 'v4',
-    checks_version: '1930545e7ddc',
+    checks_version: 'checks-v2-2026-12-26',
+    started_at: '2026-12-26T18:00:00.000Z',
     outcome: 'done',
     kit_checks: { pass: true, checks: [{ id: 'npm_test_on_main', ok: true }] },
     too_slow: false,
@@ -107,60 +115,74 @@ describe('bench governance rules (versions, Tamma import gate, max-3 cap)', () =
     expect(officialUnlocked.status).toBe(201)
   })
 
-  it('groups /comparison by plain testVersion and checksVersion even when starterSha256 is identical', async () => {
+  it('groups /comparison by plain testVersion and full checksVersion even when non-null starterSha256 is identical', async () => {
     const { plainKey } = await makeKey()
     const batchRes = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'ver-split' })
     const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
 
-    // v3 and v4 share the same task & starter; checks_version also splits rows.
-    const rV3 = baseRun({ run_id: 's0-v3-1', test_version: 'v3', checks_version: '1930545e7ddc', wall_time_s: 200 })
-    const rV4 = baseRun({ run_id: 's0-v4-1', test_version: 'v4', checks_version: '1930545e7ddc', wall_time_s: 400 })
-    const rV4OldChecks = baseRun({ run_id: 's0-v4-old', test_version: 'v4', checks_version: '5559d17f76e3', wall_time_s: 600 })
+    // v3 and v4 share the exact same non-null frozen starterSha256; long checks labels are not truncated.
+    const rV3 = baseRun({ run_id: 's0-v3-1', test_version: 'v3', checks_version: 'checks-v2-2026-12-26-a', wall_time_s: 200 })
+    const rV4 = baseRun({ run_id: 's0-v4-1', test_version: 'v4', checks_version: 'checks-v2-2026-12-26-a', wall_time_s: 400 })
+    const rV4OtherChecks = baseRun({ run_id: 's0-v4-b', test_version: 'v4', checks_version: 'checks-v2-2026-12-26-b', wall_time_s: 600 })
 
-    for (const r of [rV3, rV4, rV4OldChecks]) {
+    for (const r of [rV3, rV4, rV4OtherChecks]) {
       expect((await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, r)).status).toBe(201)
     }
+
+    const stored = await h.db.select().from(benchmarkResults)
+    expect(new Set(stored.map((s) => s.starterSha256))).toEqual(new Set([roombook.sha256]))
 
     const cmp = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/comparison`)
     expect(cmp.status).toBe(200)
     const rows = ((await cmp.json()) as { data: Array<Record<string, unknown>> }).data
     expect(rows).toHaveLength(3)
     expect(rows.map((r) => [r.testVersion, r.checksVersion, r.medianActiveSeconds])).toEqual([
-      ['v3', '1930545e7ddc', 200],
-      ['v4', '1930545e7ddc', 400],
-      ['v4', '5559d17f76e3', 600],
+      ['v3', 'checks-v2-2026-12-26-a', 200],
+      ['v4', 'checks-v2-2026-12-26-a', 400],
+      ['v4', 'checks-v2-2026-12-26-b', 600],
     ])
   })
 
-  it('enforces the max-3 cap at import across batches, marking 4th+ valid runs as extra and excluding them from averages', async () => {
+  it('enforces the max-3 cap at import across batches, provider aliases, and concurrent requests', async () => {
     const { plainKey } = await makeKey()
     const b1Res = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'window-a' })
     const b2Res = await send(plainKey, 'POST', '/v1/bench/batches', { label: 'window-b' })
     const b1 = ((await b1Res.json()) as { data: { id: string } }).data.id
     const b2 = ((await b2Res.json()) as { data: { id: string } }).data.id
 
-    // 2 valid + 1 setup_problem in batch 1 -> all non-extra (2 valid counted)
-    for (const [id, outcome, wall] of [
-      ['r1', 'done', 100],
-      ['r2', 'done', 200],
-      ['r-crash', 'setup_problem', 50],
+    // 2 valid (with different provider aliases for Claude) + 1 setup_problem in batch 1
+    for (const [id, outcome, wall, provider, startedAt] of [
+      ['r1', 'done', 100, 'claude-code', '2026-12-26T18:01:00.000Z'],
+      ['r2', 'done', 200, 'claude-code-with-person', '2026-12-26T18:02:00.000Z'],
+      ['r-crash', 'setup_problem', 50, 'claude-code', '2026-12-26T18:03:00.000Z'],
     ] as const) {
-      const res = await send(plainKey, 'POST', `/v1/bench/batches/${b1}/runs`, baseRun({ run_id: id, outcome, wall_time_s: wall }))
+      const res = await send(
+        plainKey,
+        'POST',
+        `/v1/bench/batches/${b1}/runs`,
+        baseRun({
+          run_id: id,
+          outcome,
+          wall_time_s: wall,
+          started_at: startedAt,
+          orchestrator: { account: 'claude-1', model: 'claude-opus-5-5', provider },
+        }),
+      )
       expect(res.status).toBe(201)
       expect(((await res.json()) as { data: { isExtra: boolean } }).data.isExtra).toBe(false)
     }
 
-    // 3rd valid in batch 2 -> still non-extra (total valid = 3)
-    const r3Res = await send(plainKey, 'POST', `/v1/bench/batches/${b2}/runs`, baseRun({ run_id: 'r3', wall_time_s: 300 }))
+    // Concurrent 3rd and 4th valid runs racing for the 3rd slot -> deterministically only 3 valid stay non-extra!
+    const [r3Res, r4Res] = await Promise.all([
+      send(plainKey, 'POST', `/v1/bench/batches/${b2}/runs`, baseRun({ run_id: 'r3', wall_time_s: 300, started_at: '2026-12-26T18:04:00.000Z' })),
+      send(plainKey, 'POST', `/v1/bench/batches/${b2}/runs`, baseRun({ run_id: 'r4', wall_time_s: 9999, started_at: '2026-12-26T18:05:00.000Z' })),
+    ])
     expect(r3Res.status).toBe(201)
-    expect(((await r3Res.json()) as { data: { isExtra: boolean } }).data.isExtra).toBe(false)
-
-    // 4th valid in batch 2 -> marked isExtra = true, stored in DB, excluded from /comparison averages
-    const r4Res = await send(plainKey, 'POST', `/v1/bench/batches/${b2}/runs`, baseRun({ run_id: 'r4', wall_time_s: 9999 }))
     expect(r4Res.status).toBe(201)
-    expect(((await r4Res.json()) as { data: { isExtra: boolean } }).data.isExtra).toBe(true)
 
+    const [r3Row] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.runKey, 'r3'))
     const [r4Row] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.runKey, 'r4'))
+    expect(r3Row?.isExtra).toBe(false)
     expect(r4Row?.isExtra).toBe(true)
 
     const cmp2 = await send(plainKey, 'GET', `/v1/bench/batches/${b2}/comparison`)
@@ -168,7 +190,7 @@ describe('bench governance rules (versions, Tamma import gate, max-3 cap)', () =
     expect(((await cmp2.json()) as { data: unknown[] }).data).toEqual([
       expect.objectContaining({
         testVersion: 'v4',
-        checksVersion: '1930545e7ddc',
+        checksVersion: 'checks-v2-2026-12-26',
         runs: 1,
         extraRuns: 1,
         medianActiveSeconds: 300,

@@ -96,18 +96,18 @@ export function matchTaskVersionStrict({ taskId, starterSha256 = null, requestSh
  * without starter_sha256 or person_model). Returns all compatible entries; if >1 match, the run
  * is ambiguous ("unknown") rather than guessing the first one.
  */
-export function matchTaskVersionsHistorical({ taskId, starterSha256 = null, requestSha256 = null, requestText = null, answersVersion = 'v0', personModel = null }, doc = loadTaskVersions()) {
+export function matchTaskVersionsHistorical({ taskId, starterSha256 = null, requestSha256 = null, requestText = null, answersVersion = null, personModel = null }, doc = loadTaskVersions()) {
   const list = doc?.tasks?.[taskId];
   if (!Array.isArray(list) || !list.length) return [];
   const req = normHash(requestSha256) || sha12(requestText);
   const starter = normHash(starterSha256);
-  const ans = normAns(answersVersion);
+  const ans = typeof answersVersion === 'string' && answersVersion.trim() ? answersVersion.trim() : null;
   const person = normPerson(personModel);
   const matches = [];
   for (const entry of list) {
     const reqOk = req !== null ? normHash(entry.request_sha256) === req : true;
     const starterOk = starter !== null ? normHash(entry.starter_sha256) === starter : true;
-    const ansOk = normAns(entry.answers_version) === ans;
+    const ansOk = ans !== null ? normAns(entry.answers_version) === ans : true;
     const personOk = person !== null ? normPerson(entry.person_model) === person : true;
     if (reqOk && starterOk && ansOk && personOk) matches.push(entry);
   }
@@ -165,7 +165,7 @@ export function resolveTestVersion(result, doc = loadTaskVersions()) {
     taskId: result?.task?.id,
     starterSha256: result?.task?.starter_sha256 ?? result?.starter_sha256 ?? null,
     requestText: result?.task?.request ?? null,
-    answersVersion: result?.task?.answers_version ?? 'v0',
+    answersVersion: result?.task?.answers_version ?? null,
     personModel: result?.person_agent?.model ?? null,
   }, doc);
   if (hits.length === 1) return hits[0].version;
@@ -176,7 +176,9 @@ export function resolveTestVersion(result, doc = loadTaskVersions()) {
 /** Separate checks version (hidden tests hash/label); never bumps the test version. */
 export function resolveChecksVersion(result) {
   const v = result?.checks_version ?? result?.task?.tests_version ?? null;
-  return typeof v === 'string' && v.trim() ? v.trim().slice(0, 12) : 'unversioned';
+  if (typeof v !== 'string' || !v.trim()) return 'unversioned';
+  const s = v.trim();
+  return /^[a-f0-9]{64}$/i.test(s) ? s.slice(0, 12) : s.slice(0, 64);
 }
 
 /**
@@ -229,7 +231,7 @@ export function collectSavedModelRuns({ resultsRoot = process.env.BENCH_RESULTS_
   }
   const dirs = new Set();
   for (const ent of rootEntries) {
-    if (ent.isDirectory() && /^results(?:$|[-_].*)/.test(ent.name)) {
+    if (ent.isDirectory() && /^results/i.test(ent.name)) {
       dirs.add(path.resolve(resultsRoot, ent.name));
     }
   }

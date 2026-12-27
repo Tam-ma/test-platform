@@ -43,6 +43,14 @@
         "answers_version": "v0",
         "person_model": "claude-sonnet-5-5",
         "reason": "Initial tabby-currency benchmark task with Sonnet 5.5 as the simulated person."
+      },
+      {
+        "version": "v2",
+        "starter_sha256": "87e6e872b9e5",
+        "request_sha256": "06a32d68cd58",
+        "answers_version": "v0",
+        "person_model": "gemini-4-neon-medium",
+        "reason": "Froze starter repository hash, updated request wording, and switched simulated person to Gemini 4 Neon."
       }
     ],
     "gridcalc-sort": [
@@ -53,6 +61,14 @@
         "answers_version": "v0",
         "person_model": "claude-sonnet-5-5",
         "reason": "Initial gridcalc-sort benchmark task with Sonnet 5.5 as the simulated person."
+      },
+      {
+        "version": "v2",
+        "starter_sha256": "e892badc4274",
+        "request_sha256": "34e3814f7ca4",
+        "answers_version": "v0",
+        "person_model": "gemini-4-neon-medium",
+        "reason": "Froze starter repository hash, updated request wording, and switched simulated person to Gemini 4 Neon."
       }
     ],
     "gridcalc-workbook": [
@@ -63,6 +79,14 @@
         "answers_version": "v0",
         "person_model": "claude-sonnet-5-5",
         "reason": "Initial gridcalc-workbook benchmark task with Sonnet 5.5 as the simulated person."
+      },
+      {
+        "version": "v2",
+        "starter_sha256": "07b70428c661",
+        "request_sha256": "0611ea195f8f",
+        "answers_version": "v0",
+        "person_model": "gemini-4-neon-medium",
+        "reason": "Froze starter repository hash, updated request wording, and switched simulated person to Gemini 4 Neon."
       }
     ],
     "roombook-platform": [
@@ -73,36 +97,44 @@
         "answers_version": "v0",
         "person_model": "claude-sonnet-5-5",
         "reason": "Initial roombook-platform benchmark task with Sonnet 5.5 as the simulated person."
+      },
+      {
+        "version": "v2",
+        "starter_sha256": "47093363f60b",
+        "request_sha256": "91d55b0bbfda",
+        "answers_version": "v0",
+        "person_model": "gemini-4-neon-medium",
+        "reason": "Froze starter repository hash, updated request wording, and switched simulated person to Gemini 4 Neon."
       }
     ],
     "expense-split": [
       {
         "version": "v1",
-        "starter_sha256": null,
+        "starter_sha256": "3e71ce224e65",
         "request_sha256": "c6b4a46f18a0",
         "answers_version": "v0",
-        "person_model": null,
-        "reason": "Initial expense-split benchmark task."
+        "person_model": "gemini-4-neon-medium",
+        "reason": "Initial frozen expense-split benchmark task with Gemini 4 Neon as the simulated person."
       }
     ],
     "sheet-ops": [
       {
         "version": "v1",
-        "starter_sha256": null,
+        "starter_sha256": "ea7c4d2aa423",
         "request_sha256": "9cda0f72170c",
         "answers_version": "v0",
-        "person_model": null,
-        "reason": "Initial sheet-ops benchmark task."
+        "person_model": "gemini-4-neon-medium",
+        "reason": "Initial frozen sheet-ops benchmark task with Gemini 4 Neon as the simulated person."
       }
     ],
     "room-recurring": [
       {
         "version": "v1",
-        "starter_sha256": null,
+        "starter_sha256": "10a613fae20e",
         "request_sha256": "a3de48eef390",
         "answers_version": "v0",
-        "person_model": null,
-        "reason": "Initial room-recurring benchmark task."
+        "person_model": "gemini-4-neon-medium",
+        "reason": "Initial frozen room-recurring benchmark task with Gemini 4 Neon as the simulated person."
       }
     ]
   }

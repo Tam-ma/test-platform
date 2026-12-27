@@ -46,6 +46,13 @@ export type IngestStatus = 'new' | 'replaced' | 'unchanged'
 
 const MIN_ROLES = 3 // the kit's summarize.mjs: a Tamma run with fewer distinct roles is flagged
 const MAX_MODEL_ALONE_RUNS = 3 // first 3 valid runs per (task, test_version, setup 0, agent, model) count; more are marked extra
+const normalizeAgentProvider = (raw: string | null | undefined): string => {
+  const s = String(raw ?? 'claude').toLowerCase().trim()
+  if (s === 'claude-code-with-person' || s === 'claude-code' || s === 'claude') return 'claude'
+  if (s === 'codex-with-person' || s === 'codex') return 'codex'
+  if (s === 'antigravity-with-person' || s === 'antigravity' || s === 'agy') return 'antigravity'
+  return s || 'claude'
+}
 const micro = (usd: number | null | undefined) => (typeof usd === 'number' ? Math.round(usd * 1_000_000) : null)
 const int = (v: number | null | undefined) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null)
 const bool = (v: boolean | null | undefined) => (typeof v === 'boolean' ? v : null)
@@ -1037,37 +1044,46 @@ export class BenchIngestService {
         if (stillSame) backfilled = true
       }
 
-      return { status: backfilled ? 'replaced' : 'unchanged', id: existing.id, runKey: r.run_id, isExtra: Boolean(existing.isExtra) }
+      const reconciledExtra = await this.reconcileExtraFlags(organizationId, batch.dryRun, await this.taskFor(r, prov), existing.id, r)
+      if (reconciledExtra !== Boolean(existing.isExtra)) backfilled = true
+      return { status: backfilled ? 'replaced' : 'unchanged', id: existing.id, runKey: r.run_id, isExtra: reconciledExtra }
     }
 
     if (this.raw) await this.raw.put(rawRef, rawText)
     const taskId = await this.taskFor(r, prov)
     const id = existing?.id ?? nanoid()
-    const isExtra = await this.resolveIsExtra(organizationId, batch.dryRun, taskId, id, r)
-    await this.writeRun(id, batchId, taskId, prov.starterSha256, rawRef, r, amb, Boolean(existing), isExtra)
+    const initialExtra = Boolean(r.is_extra === true)
+    await this.writeRun(id, batchId, taskId, prov.starterSha256, rawRef, r, amb, Boolean(existing), initialExtra)
+    const isExtra = await this.reconcileExtraFlags(organizationId, batch.dryRun, taskId, id, r)
     await this.refreshBatch(batchId, r)
     return { status: existing ? 'replaced' : 'new', id, runKey: r.run_id, isExtra }
   }
 
   /**
-   * Enforce the max-3 cap at import time for setup 0 (models alone) across all batches in the
-   * organization (matching dryRun, taskId, testVersion, setupId, modelProvider, modelId).
-   * Runs past the first 3 valid runs are stored with `isExtra = true` and never dropped.
+   * Deterministically reconcile the max-3 cap AFTER writing so concurrent imports cannot race for
+   * the 3rd slot, and identical reimports of historical over-cap rows get marked extra as well.
+   * Orders all valid setup-0 runs for the normalized key by (startedAt ASC, createdAt ASC, id ASC):
+   * the first 3 remain non-extra (unless explicitly flagged is_extra) and any 4th+ is marked extra.
    */
-  private async resolveIsExtra(
+  private async reconcileExtraFlags(
     organizationId: string,
     dryRun: boolean,
     taskId: string,
     currentId: string,
     r: RunFile,
   ): Promise<boolean> {
-    if (r.is_extra === true) return true
     if (String(r.setup.id) !== '0') return false
-    if (r.outcome === 'setup_problem' || r.outcome === 'not_started') return false
+    if (r.outcome === 'setup_problem' || r.outcome === 'not_started') return Boolean(r.is_extra === true)
     const testVersion = typeof r.test_version === 'string' && /^v\d+$/.test(r.test_version.trim()) ? r.test_version.trim() : null
-    const modelProvider = r.orchestrator.provider ?? r.driver ?? null
+    const targetProvider = normalizeAgentProvider(r.orchestrator.provider ?? r.driver)
     const rows = await this.db
-      .select({ id: benchmarkResults.id })
+      .select({
+        id: benchmarkResults.id,
+        modelProvider: benchmarkResults.modelProvider,
+        startedAt: benchmarkResults.startedAt,
+        createdAt: benchmarkResults.createdAt,
+        isExtra: benchmarkResults.isExtra,
+      })
       .from(benchmarkResults)
       .innerJoin(benchmarkRuns, eq(benchmarkResults.runId, benchmarkRuns.id))
       .where(
@@ -1077,15 +1093,25 @@ export class BenchIngestService {
           eq(benchmarkResults.taskId, taskId),
           testVersion === null ? isNull(benchmarkResults.testVersion) : eq(benchmarkResults.testVersion, testVersion),
           eq(benchmarkResults.setupId, '0'),
-          modelProvider === null ? isNull(benchmarkResults.modelProvider) : eq(benchmarkResults.modelProvider, modelProvider),
           eq(benchmarkResults.modelId, r.orchestrator.model),
-          eq(benchmarkResults.isExtra, false),
           ne(benchmarkResults.outcome, 'setup_problem'),
           ne(benchmarkResults.outcome, 'not_started'),
-          ne(benchmarkResults.id, currentId),
         ),
       )
-    return rows.length >= MAX_MODEL_ALONE_RUNS
+      .orderBy(asc(benchmarkResults.startedAt), asc(benchmarkResults.createdAt), asc(benchmarkResults.runKey), asc(benchmarkResults.id))
+
+    const matching = rows.filter((row) => normalizeAgentProvider(row.modelProvider) === targetProvider)
+    let counted = 0
+    let currentExtra = Boolean(r.is_extra === true)
+    for (const row of matching) {
+      const shouldBeExtra = (row.id === currentId && r.is_extra === true) || counted >= MAX_MODEL_ALONE_RUNS
+      if (!shouldBeExtra) counted++
+      if (row.id === currentId) currentExtra = shouldBeExtra
+      if (shouldBeExtra && !row.isExtra) {
+        await this.db.update(benchmarkResults).set({ isExtra: true }).where(eq(benchmarkResults.id, row.id))
+      }
+    }
+    return currentExtra
   }
 
   private deriveNewMetrics(r: RunFile, starterSha256: string | null, amb: VerifiedAmbiguity) {
@@ -1118,7 +1144,10 @@ export class BenchIngestService {
       hasNeededPerson
     const rawTestVer = typeof r.test_version === 'string' && /^v\d+$/.test(r.test_version.trim()) ? r.test_version.trim() : null
     const rawChecksVer = (r.checks_version ?? r.task.tests_version ?? null)
-    const checksVersion = typeof rawChecksVer === 'string' && rawChecksVer.trim() ? rawChecksVer.trim().slice(0, 12) : null
+    const trimmedChecks = typeof rawChecksVer === 'string' && rawChecksVer.trim() ? rawChecksVer.trim() : null
+    const checksVersion = trimmedChecks
+      ? (/^[a-f0-9]{64}$/i.test(trimmedChecks) ? trimmedChecks.slice(0, 12) : trimmedChecks.slice(0, 64))
+      : null
     return {
       starterSha256,
       testVersion: rawTestVer,
