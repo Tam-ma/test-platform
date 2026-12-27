@@ -218,5 +218,29 @@ describe('bench governance rules (versions, Tamma import gate, max-3 cap)', () =
     )
     expect(highRes.status).toBe(201)
     expect(((await highRes.json()) as { data: { isExtra: boolean } }).data.isExtra).toBe(false)
+
+    // Explicit is_extra=true stays extra even after subsequent normal runs are ingested,
+    // and never consumes one of the 3 cap slots.
+    const expExtraRes = await send(
+      plainKey,
+      'POST',
+      `/v1/bench/batches/${b2}/runs`,
+      baseRun({ run_id: 'r-high-exp', effort: 'high', is_extra: true, started_at: '2026-12-26T18:05:30.000Z' }),
+    )
+    expect(expExtraRes.status).toBe(201)
+    expect(((await expExtraRes.json()) as { data: { isExtra: boolean } }).data.isExtra).toBe(true)
+
+    const high2Res = await send(
+      plainKey,
+      'POST',
+      `/v1/bench/batches/${b2}/runs`,
+      baseRun({ run_id: 'r-high-2', effort: 'high', started_at: '2026-12-26T18:07:00.000Z' }),
+    )
+    expect(high2Res.status).toBe(201)
+    expect(((await high2Res.json()) as { data: { isExtra: boolean } }).data.isExtra).toBe(false)
+
+    const [expAfter] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.runKey, 'r-high-exp'))
+    expect(expAfter?.explicitExtra).toBe(true)
+    expect(expAfter?.isExtra).toBe(true)
   })
 })

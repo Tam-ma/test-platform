@@ -1092,6 +1092,7 @@ export class BenchIngestService {
         effort: benchmarkResults.effort,
         startedAt: benchmarkResults.startedAt,
         createdAt: benchmarkResults.createdAt,
+        explicitExtra: benchmarkResults.explicitExtra,
         isExtra: benchmarkResults.isExtra,
       })
       .from(benchmarkResults)
@@ -1116,7 +1117,7 @@ export class BenchIngestService {
     let counted = 0
     let currentExtra = Boolean(r.is_extra === true)
     for (const row of matching) {
-      const explicitExtra = row.id === currentId && r.is_extra === true
+      const explicitExtra = Boolean(row.explicitExtra) || (row.id === currentId && r.is_extra === true)
       const shouldBeExtra = explicitExtra || counted >= MAX_MODEL_ALONE_RUNS
       if (!shouldBeExtra) counted++
       if (row.id === currentId) currentExtra = shouldBeExtra
@@ -1209,6 +1210,7 @@ export class BenchIngestService {
       testVersion: derived.testVersion,
       checksVersion: derived.checksVersion,
       effort: derived.effort,
+      explicitExtra: Boolean(r.is_extra === true),
       isExtra,
       modelId: r.orchestrator.model,
       modelName: r.orchestrator.model,
