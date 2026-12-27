@@ -8,6 +8,7 @@
 
 import { Hono } from 'hono'
 import type { HonoContext } from '../index'
+import { rateLimit } from '../middleware/auth.middleware'
 import {
   buildAuthorizationRedirect,
   buildCookie,
@@ -24,9 +25,9 @@ const authRoutes = new Hono<HonoContext>()
 
 /**
  * GET /auth/oidc/start
- * Starts an OIDC Authorization Code + PKCE sign-in with Hamza Labs Auth.
+ * Starts an OIDC Authorization Code + PKCE sign-in with Hamza Labs Auth (rate-limited).
  */
-authRoutes.get('/oidc/start', async (c) => {
+authRoutes.get('/oidc/start', rateLimit({ windowMs: 60_000, max: 30 }), async (c) => {
   let config
   try {
     config = loadOidcConfig(c.env)
@@ -95,12 +96,20 @@ authRoutes.get('/me', async (c) => {
 
 /**
  * POST /auth/logout
- * Revokes the active session in D1. Requires matching Origin when APP_ORIGIN is configured (CSRF protection).
+ * Revokes the active session in D1. Fail-closed CSRF check: requires APP_ORIGIN configured and matching Origin.
  */
 authRoutes.post('/logout', async (c) => {
   const origin = c.req.header('Origin')
-  const appOrigin = c.env.APP_ORIGIN?.trim()
-  if (appOrigin && origin !== appOrigin) {
+  const rawAppOrigin = c.env.APP_ORIGIN?.trim()
+  let expectedOrigin: string | null = null
+  if (rawAppOrigin) {
+    try {
+      expectedOrigin = new URL(rawAppOrigin).origin
+    } catch {
+      expectedOrigin = null
+    }
+  }
+  if (!expectedOrigin || origin !== expectedOrigin) {
     return c.json({ error: 'Cross-origin logout rejected' }, 403)
   }
   await revokeSessionFromRequest(c.req.header('Cookie'), c.env, c.get('db'))

@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 import { nanoid } from 'nanoid'
 import { createTestDb, type TestDbHandle } from '../test-utils/db'
-import { organizations, users } from '../db/schema'
+import { oidcRequests, oidcSessions, organizations, users } from '../db/schema'
+import { eq } from 'drizzle-orm'
 import { authRoutes } from './auth.routes'
 import { v1Routes } from './v1.routes'
 import { base64url, resetOidcCachesForTests } from '../services/oidc.service'
@@ -214,5 +215,49 @@ describe('Mithqal Hamza Labs Auth OIDC & fail-closed access control', () => {
     expect(cbRes.status).toBe(303)
     expect(cbRes.headers.get('Location')).toBe('https://qa.mithqal.dev/login?signin=no_account')
     expect(cbRes.headers.getSetCookie().some((c) => c.startsWith('__Host-mithqal-session='))).toBe(false)
+  })
+
+  it('enforces issuer match, strict __Host- cookie name on HTTPS, expired request cleanup, and fail-closed logout', async () => {
+    // 1. Expired oidc_requests rows are reaped on /auth/oidc/start
+    await h.db.insert(oidcRequests).values({
+      stateSha256: 'stale-state',
+      browserSha256: 'stale-browser',
+      issuer: 'https://auth.qa.hamzalabs.dev',
+      verifier: 'v',
+      nonce: 'n',
+      createdAt: Date.now() - 1_000_000,
+      expiresAt: Date.now() - 10_000,
+    })
+    const mock = mockOidcProvider('owner-sub-123')
+    const startRes = await app().request('/auth/oidc/start', {}, env)
+    expect(startRes.status).toBe(303)
+    const stale = await h.db.select().from(oidcRequests).where(eq(oidcRequests.stateSha256, 'stale-state'))
+    expect(stale).toHaveLength(0)
+
+    // Complete sign-in to get a real session token
+    const loc = new URL(startRes.headers.get('Location')!)
+    mock.setNonce(loc.searchParams.get('nonce')!)
+    const browserCookie = startRes.headers.get('Set-Cookie')!.split(';')[0]
+    const cbRes = await app().request(
+      `/auth/oidc/callback?state=${encodeURIComponent(loc.searchParams.get('state')!)}&code=good-code`,
+      { headers: { Cookie: browserCookie } },
+      env,
+    )
+    const sessionCookie = cbRes.headers.getSetCookie().find((c) => c.startsWith('__Host-mithqal-session='))!.split(';')[0]
+    const rawToken = sessionCookie.split('=')[1]
+
+    // 2. HTTPS API must reject mithqal-session-local cookie name (must use __Host-mithqal-session)
+    const wrongCookieRes = await app().request('/auth/me', { headers: { Cookie: `mithqal-session-local=${rawToken}` } }, env)
+    expect(wrongCookieRes.status).toBe(401)
+
+    // 3. Session with a different issuer in D1 must be rejected
+    await h.db.update(oidcSessions).set({ issuer: 'https://other.issuer.example' })
+    const wrongIssRes = await app().request('/auth/me', { headers: { Cookie: sessionCookie } }, env)
+    expect(wrongIssRes.status).toBe(401)
+
+    // 4. Logout fails closed (403) when APP_ORIGIN is unset
+    const unsetOriginEnv = { ...env, APP_ORIGIN: undefined }
+    const noAppOriginOut = await app().request('/auth/logout', { method: 'POST', headers: { Cookie: sessionCookie, Origin: 'https://qa.mithqal.dev' } }, unsetOriginEnv)
+    expect(noAppOriginOut.status).toBe(403)
   })
 })

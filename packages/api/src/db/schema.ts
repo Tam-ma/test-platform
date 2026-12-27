@@ -638,7 +638,9 @@ export const oidcRequests = sqliteTable('oidc_requests', {
   nonce: text('nonce').notNull(),
   createdAt: integer('created_at').notNull(),
   expiresAt: integer('expires_at').notNull(),
-})
+}, (table) => [
+  index('oidc_requests_expires_idx').on(table.expiresAt),
+])
 
 /**
  * Mithqal OIDC sessions (strongly consistent in D1 for immediate revocation on logout).
@@ -650,4 +652,6 @@ export const oidcSessions = sqliteTable('oidc_sessions', {
   orgId: text('org_id').notNull(),
   createdAt: integer('created_at').notNull(),
   expiresAt: integer('expires_at').notNull(),
-})
+}, (table) => [
+  index('oidc_sessions_expires_idx').on(table.expiresAt),
+])

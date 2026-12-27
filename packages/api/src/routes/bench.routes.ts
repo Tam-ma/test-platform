@@ -47,6 +47,7 @@ benchRoutes.post('/batches', requireScope('bench:ingest'), zValidator('json', ba
 })
 
 benchRoutes.get('/batches', requireScope('bench:read'), async (c) => {
+  c.header('Cache-Control', 'private, no-store')
   return c.json({ data: await service(c).listBatches(c.get('activeOrgId')!) })
 })
 
@@ -107,6 +108,7 @@ benchRoutes.post('/batches/:id/runs', requireScope('bench:ingest'), async (c) =>
 
 benchRoutes.get('/batches/:id/runs', requireScope('bench:read'), async (c) => {
   try {
+    c.header('Cache-Control', 'private, no-store')
     return c.json({ data: await service(c).listRuns(c.get('activeOrgId')!, c.req.param('id')) })
   } catch (e) {
     if (e instanceof IngestError) return c.json({ error: e.message }, e.status)
@@ -145,6 +147,7 @@ benchRoutes.get('/batches/:id/comparison', requireScope('bench:read'), async (c)
       roleUsage.push(...ru)
       judges.push(...jr)
     }
+    c.header('Cache-Control', 'private, no-store')
     return c.json({ data: compareRuns(selected, leaked, roleUsage, judges) })
   } catch (e) {
     if (e instanceof IngestError) return c.json({ error: e.message }, e.status)
@@ -178,6 +181,7 @@ benchRoutes.get('/batches/:id/runs/:resultId', requireScope('bench:read'), async
       selfJudged: isSelfJudged(run.modelId, j.judgeModel),
       disagreesWithChecks: run.compiles !== null && j.status === 'judged' && j.taskDone !== null ? j.taskDone !== checksCorrect : null,
     }))
+    c.header('Cache-Control', 'private, no-store')
     return c.json({
       data: {
         run: { ...run, taskDescription: taskDescriptionOf(run.taskId) },

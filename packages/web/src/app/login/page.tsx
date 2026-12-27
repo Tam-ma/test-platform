@@ -4,6 +4,7 @@ import React, { useEffect } from 'react';
 import type { Route } from 'next';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
+import { safeReturnPath } from '@/lib/utils/safeReturnPath';
 
 const SIGNIN_MESSAGES: Record<string, string> = {
   no_account: 'This Hamza Labs Auth account does not have access to Mithqal.',
@@ -21,11 +22,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!loading && isAuthenticated) {
-      const requested = searchParams?.get('returnUrl');
-      const returnUrl =
-        requested && requested.startsWith('/') && !requested.startsWith('//')
-          ? requested
-          : '/dashboard/benchmarks';
+      const returnUrl = safeReturnPath(searchParams?.get('returnUrl'), window.location.origin);
       router.push(returnUrl as Route);
     }
   }, [isAuthenticated, loading, router, searchParams]);

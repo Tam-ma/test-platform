@@ -9,7 +9,7 @@
  *   new accounts get no access by themselves.
  */
 
-import { and, eq, gt } from 'drizzle-orm'
+import { and, eq, gt, lt } from 'drizzle-orm'
 import type { DrizzleD1Database } from 'drizzle-orm/d1'
 import type * as schema from '../db/schema'
 import { oidcRequests, oidcSessions } from '../db/schema'
@@ -29,7 +29,7 @@ export interface OidcEnv {
 export interface OidcConfig {
   issuer: string
   clientId: string
-  clientSecret: string | null
+  clientSecret: string
   appOrigin: string
   apiOrigin: string
   allowedSubs: Set<string>
@@ -126,11 +126,13 @@ export function loadOidcConfig(env: OidcEnv): OidcConfig {
       .map((s) => s.trim())
       .filter(Boolean),
   )
+  const clientSecret = env.OIDC_CLIENT_SECRET?.trim() ?? ''
+  if (!clientSecret) throw new OidcError('OIDC_CLIENT_SECRET is required for confidential client')
   const defaultOrgId = env.DEFAULT_ORG_ID?.trim() || ''
   return {
     issuer,
     clientId,
-    clientSecret: env.OIDC_CLIENT_SECRET?.trim() || null,
+    clientSecret,
     appOrigin,
     apiOrigin,
     allowedSubs,
@@ -316,7 +318,8 @@ export async function verifyIdToken(
         ? (claims.aud as string[])
         : []
   if (!auds.includes(config.clientId)) throw new OidcError('audience mismatch')
-  if (auds.length > 1 && claims.azp !== config.clientId) throw new OidcError('azp mismatch')
+  if (claims.azp !== undefined && claims.azp !== config.clientId) throw new OidcError('azp mismatch')
+  if (auds.length > 1 && claims.azp !== config.clientId) throw new OidcError('azp required for multi-audience token')
   if (typeof claims.exp !== 'number' || claims.exp * 1000 + SKEW_MS <= now) throw new OidcError('token expired')
   if (typeof claims.iat !== 'number' || claims.iat * 1000 - SKEW_MS > now || now - claims.iat * 1000 > MAX_TOKEN_AGE_MS) {
     throw new OidcError('token iat out of range')
@@ -324,10 +327,10 @@ export async function verifyIdToken(
   if (typeof claims.nonce !== 'string' || !equalInConstantTime(claims.nonce, expectedNonce)) {
     throw new OidcError('nonce mismatch')
   }
-  if (typeof claims.sub !== 'string' || !claims.sub.trim() || claims.sub.length > 255) {
-    throw new OidcError('missing subject')
+  if (typeof claims.sub !== 'string' || !claims.sub || claims.sub !== claims.sub.trim() || claims.sub.length > 255) {
+    throw new OidcError('invalid subject')
   }
-  return claims.sub.trim()
+  return claims.sub
 }
 
 const formEncode = (v: string) => new URLSearchParams({ v }).toString().slice(2)
@@ -384,6 +387,8 @@ export async function buildAuthorizationRedirect(
   const nonce = randomToken()
   const verifier = randomToken()
   const now = Date.now()
+  // Reap expired pending requests to prevent unbounded D1 growth.
+  await db.delete(oidcRequests).where(lt(oidcRequests.expiresAt, now))
   await db.insert(oidcRequests).values({
     stateSha256: await sha256Hex(state),
     browserSha256: await sha256Hex(browser),
@@ -464,6 +469,8 @@ export async function completeOidcCallback(
     orgId: config.defaultOrgId,
     createdAt: now,
   }
+  // Reap expired sessions on new sign-in.
+  await db.delete(oidcSessions).where(lt(oidcSessions.expiresAt, now))
   await db.insert(oidcSessions).values({
     tokenSha256: await sha256Hex(sessionToken),
     sub: session.sub,
@@ -485,17 +492,18 @@ export async function readSessionFromRequest(
   env: OidcEnv,
   db: DB,
 ): Promise<MithqalSession | null> {
-  const apiOrigin = env.API_ORIGIN?.trim() || 'http://localhost:3187'
-  const token =
-    readCookie(cookieHeader, sessionCookieName(apiOrigin)) ??
-    readCookie(cookieHeader, '__Host-mithqal-session') ??
-    readCookie(cookieHeader, 'mithqal-session-local')
+  const expectedIssuer = env.OIDC_ISSUER?.trim()
+  const apiOrigin = env.API_ORIGIN?.trim()
+  if (!expectedIssuer || !apiOrigin) return null
+  const token = readCookie(cookieHeader, sessionCookieName(apiOrigin))
   if (!token || !TOKEN_RE.test(token)) return null
   const [row] = await db
     .select()
     .from(oidcSessions)
     .where(and(eq(oidcSessions.tokenSha256, await sha256Hex(token)), gt(oidcSessions.expiresAt, Date.now())))
   if (!row) return null
+  // Identity is strictly (iss, sub): reject sessions from any other issuer.
+  if (row.issuer !== expectedIssuer) return null
   // Re-check allowlist on every request so removing a sub revokes access immediately.
   const allowed = new Set(
     (env.ALLOWED_OIDC_SUBS ?? '')
@@ -512,11 +520,9 @@ export async function revokeSessionFromRequest(
   env: OidcEnv,
   db: DB,
 ): Promise<void> {
-  const apiOrigin = env.API_ORIGIN?.trim() || 'http://localhost:3187'
-  const token =
-    readCookie(cookieHeader, sessionCookieName(apiOrigin)) ??
-    readCookie(cookieHeader, '__Host-mithqal-session') ??
-    readCookie(cookieHeader, 'mithqal-session-local')
+  const apiOrigin = env.API_ORIGIN?.trim()
+  if (!apiOrigin) return
+  const token = readCookie(cookieHeader, sessionCookieName(apiOrigin))
   if (token && TOKEN_RE.test(token)) {
     await db.delete(oidcSessions).where(eq(oidcSessions.tokenSha256, await sha256Hex(token)))
   }

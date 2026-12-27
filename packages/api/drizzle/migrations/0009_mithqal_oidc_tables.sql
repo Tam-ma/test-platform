@@ -8,6 +8,8 @@ CREATE TABLE `oidc_requests` (
 	`expires_at` integer NOT NULL
 );
 --> statement-breakpoint
+CREATE INDEX `oidc_requests_expires_idx` ON `oidc_requests` (`expires_at`);
+--> statement-breakpoint
 CREATE TABLE `oidc_sessions` (
 	`token_sha256` text PRIMARY KEY NOT NULL,
 	`sub` text NOT NULL,
@@ -16,3 +18,5 @@ CREATE TABLE `oidc_sessions` (
 	`created_at` integer NOT NULL,
 	`expires_at` integer NOT NULL
 );
+--> statement-breakpoint
+CREATE INDEX `oidc_sessions_expires_idx` ON `oidc_sessions` (`expires_at`);

@@ -42,20 +42,24 @@ export interface HonoContext {
 
 const app = new Hono<HonoContext>()
 
-// CORS configuration for frontend
+// CORS configuration: allow only APP_ORIGIN; allow localhost only in development.
 app.use('/*', cors({
   origin: (origin, c) => {
-    const allowedOrigins = [
-      'https://mithqal.dev',
-      'https://qa.mithqal.dev',
-      'http://localhost:3100',
-      'http://localhost:3000',
-      'http://localhost:5173',
-      'http://localhost:5174',
-    ]
+    if (!origin) return ''
+    const allowed = new Set<string>()
     const configured = c.env?.APP_ORIGIN?.trim()
-    if (configured && !allowedOrigins.includes(configured)) allowedOrigins.push(configured)
-    return origin && allowedOrigins.includes(origin) ? origin : ''
+    if (configured) {
+      try {
+        allowed.add(new URL(configured).origin)
+      } catch {
+        // ignore invalid APP_ORIGIN
+      }
+    }
+    if ((c.env?.ENVIRONMENT || 'development') === 'development') {
+      allowed.add('http://localhost:3100')
+      allowed.add('http://localhost:3000')
+    }
+    return allowed.has(origin) ? origin : ''
   },
   credentials: true, // Enable cookies for OIDC session
   allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
