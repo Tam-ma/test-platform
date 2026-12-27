@@ -7,6 +7,155 @@ import { KIT_DIR, readJson } from './util.mjs';
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 export const DEFAULT_MODEL = '(account default)';
 
+const isRealModel = (m) => Boolean(m && typeof m === 'string' && m.trim() && m !== DEFAULT_MODEL && m !== 'unknown' && m !== 'undefined');
+
+/**
+ * Resolve a role/account's real model name from a run result when a row recorded `(account default)`.
+ * Checks `stage_models[role]` (matching account when given) and `role_fallbacks.fallbacks`.
+ */
+export function resolveRunModel(result, { model, role = null, account = null } = {}) {
+  if (isRealModel(model)) return model;
+  const fromKey = (k) => {
+    const idx = String(k).indexOf('/');
+    return idx >= 0 ? { acct: String(k).slice(0, idx), mod: String(k).slice(idx + 1) } : { acct: null, mod: String(k) };
+  };
+  const pickFromMap = (used) => {
+    if (!used || typeof used !== 'object') return null;
+    const entries = Object.keys(used).map(fromKey).filter((x) => isRealModel(x.mod));
+    if (account) {
+      const exact = entries.filter((x) => x.acct === account);
+      if (exact.length === 1) return exact[0].mod;
+    }
+    const unique = [...new Set(entries.map((x) => x.mod))];
+    return unique.length === 1 ? unique[0] : null;
+  };
+  if (role && result?.stage_models?.[role]) {
+    const hit = pickFromMap(result.stage_models[role]);
+    if (hit) return hit;
+  }
+  if (role && Array.isArray(result?.role_fallbacks?.fallbacks)) {
+    const fb = result.role_fallbacks.fallbacks.find((f) => f?.role === role && f?.ran_on);
+    if (fb) {
+      const { acct, mod } = fromKey(fb.ran_on);
+      if (isRealModel(mod) && (!account || !acct || acct === account)) return mod;
+    }
+  }
+  if (account && result?.stage_models && typeof result.stage_models === 'object') {
+    const mods = new Set();
+    for (const used of Object.values(result.stage_models)) {
+      for (const k of Object.keys(used || {})) {
+        const { acct, mod } = fromKey(k);
+        if (acct === account && isRealModel(mod)) mods.add(mod);
+      }
+    }
+    if (mods.size === 1) return [...mods][0];
+  }
+  return model || DEFAULT_MODEL;
+}
+
+/** Compact token count: 0 -> "0", <1k -> exact, 1k..999k -> "12.3k" / "824k", >=1M -> "4.94M". */
+export function fmtTok(v) {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return '–';
+  const n = Math.round(v);
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 100_000) return `${Math.round(n / 1000)}k`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}
+
+/**
+ * Per-model token breakdown for a single run: [{ model, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, turns, cost_usd_est }].
+ * Resolves `(account default)` to the real reported model and falls back to `ai.totals` / `ai.by_model` for setup 0 runs.
+ */
+export function tokensByModelFromRun(result) {
+  const map = new Map();
+  const add = (model, { input_tokens = 0, cache_write_tokens = 0, cache_read_tokens = 0, output_tokens = 0, turns = 0, cost_usd_est = null }) => {
+    const key = model || DEFAULT_MODEL;
+    const g = map.get(key) ?? { model: key, input_tokens: 0, cache_write_tokens: 0, cache_read_tokens: 0, output_tokens: 0, turns: 0, cost_usd_est: 0, cost_known: true };
+    g.input_tokens += num(input_tokens);
+    g.cache_write_tokens += num(cache_write_tokens);
+    g.cache_read_tokens += num(cache_read_tokens);
+    g.output_tokens += num(output_tokens);
+    g.turns += num(turns);
+    if (typeof cost_usd_est === 'number' && Number.isFinite(cost_usd_est)) g.cost_usd_est += cost_usd_est;
+    else g.cost_known = false;
+    map.set(key, g);
+  };
+  const byRole = result?.ai?.by_role;
+  if (Array.isArray(byRole) && byRole.length) {
+    for (const row of byRole) {
+      const model = resolveRunModel(result, { model: row.model, role: row.role, account: row.account });
+      add(model, row);
+    }
+  } else if (result?.ai?.by_model && typeof result.ai.by_model === 'object' && Object.keys(result.ai.by_model).length) {
+    for (const [m, u] of Object.entries(result.ai.by_model)) {
+      add(m, {
+        input_tokens: u.inputTokens ?? u.input_tokens ?? 0,
+        cache_write_tokens: u.cacheCreationInputTokens ?? u.cache_write_tokens ?? 0,
+        cache_read_tokens: u.cacheReadInputTokens ?? u.cache_read_tokens ?? 0,
+        output_tokens: u.outputTokens ?? u.output_tokens ?? 0,
+        turns: result.ai?.totals?.turns ?? 0,
+        cost_usd_est: typeof u.costUSD === 'number' ? u.costUSD : result.ai?.totals?.cost_usd_est ?? null,
+      });
+    }
+  } else if (result?.ai?.totals) {
+    const t = result.ai.totals;
+    const m = result.claude_code?.model_reported || result.antigravity?.model_reported || result.orchestrator?.model || DEFAULT_MODEL;
+    add(m, {
+      input_tokens: t.input_tokens ?? 0,
+      cache_write_tokens: t.cache_write_tokens ?? t.cache_creation_input_tokens ?? 0,
+      cache_read_tokens: t.cache_read_tokens ?? t.cache_read_input_tokens ?? 0,
+      output_tokens: t.output_tokens ?? 0,
+      turns: t.turns ?? 0,
+      cost_usd_est: t.cost_usd_est ?? null,
+    });
+  }
+  return [...map.values()]
+    .map((g) => ({
+      model: g.model,
+      turns: g.turns,
+      input_tokens: g.input_tokens,
+      cache_write_tokens: g.cache_write_tokens,
+      cache_read_tokens: g.cache_read_tokens,
+      output_tokens: g.output_tokens,
+      cost_usd_est: g.cost_known ? Number(g.cost_usd_est.toFixed(6)) : null,
+    }))
+    .sort((a, b) => (b.output_tokens + b.input_tokens) - (a.output_tokens + a.input_tokens) || a.model.localeCompare(b.model));
+}
+
+/** Aggregate per-model tokens across multiple runs (divided by `divisor`, default 1 for totals or `runs.length` for per-run mean). */
+export function aggregateTokensByModel(runs, divisor = 1) {
+  const map = new Map();
+  const d = divisor > 0 ? divisor : 1;
+  for (const r of runs) {
+    for (const m of tokensByModelFromRun(r)) {
+      const g = map.get(m.model) ?? { model: m.model, input_tokens: 0, cache_write_tokens: 0, cache_read_tokens: 0, output_tokens: 0 };
+      g.input_tokens += m.input_tokens;
+      g.cache_write_tokens += m.cache_write_tokens;
+      g.cache_read_tokens += m.cache_read_tokens;
+      g.output_tokens += m.output_tokens;
+      map.set(m.model, g);
+    }
+  }
+  return [...map.values()]
+    .map((g) => ({
+      model: g.model,
+      input_tokens: Math.round(g.input_tokens / d),
+      cache_write_tokens: Math.round(g.cache_write_tokens / d),
+      cache_read_tokens: Math.round(g.cache_read_tokens / d),
+      output_tokens: Math.round(g.output_tokens / d),
+    }))
+    .sort((a, b) => (b.output_tokens + b.input_tokens) - (a.output_tokens + a.input_tokens) || a.model.localeCompare(b.model));
+}
+
+/** Format [{ model, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens }] as a compact readable cell. */
+export function formatTokensByModel(entries) {
+  if (!entries?.length) return '–';
+  return entries
+    .map((e) => `${e.model}: ${fmtTok(e.input_tokens)} / ${fmtTok(e.cache_write_tokens)} / ${fmtTok(e.cache_read_tokens)} / ${fmtTok(e.output_tokens)}`)
+    .join('; ');
+}
+
 export function loadPricing() {
   return readJson(path.join(KIT_DIR, 'config', 'pricing.json'));
 }
@@ -88,7 +237,14 @@ export function collectMetrics(events, turnMap, ctx) {
   // ---- every AI turn --------------------------------------------------------------------------
   const agents = new Map(); // sub-thread id -> role name the app gave it
   const recordedRole = new Map(); // turn id -> role, as the app recorded it
-  for (const e of events) if (e.type === 'COST.TURN.RECORDED' && e.payload?.turn_id && e.payload?.role) recordedRole.set(e.payload.turn_id, e.payload.role);
+  const recordedModel = new Map(); // turn id -> real reported/actual/launched model from COST.TURN.RECORDED
+  for (const e of events) {
+    if (e.type !== 'COST.TURN.RECORDED' || !e.payload?.turn_id) continue;
+    const p = e.payload;
+    if (p.role) recordedRole.set(p.turn_id, p.role);
+    const rm = [p.reportedModel, p.actualModel, p.launchedModel, p.model].find(isRealModel);
+    if (rm) recordedModel.set(p.turn_id, rm);
+  }
   const recordedCost = new Map(); // attempt id -> what the app recorded as this turn's own cost
   for (const e of events) {
     const p = e.payload || {};
@@ -145,12 +301,14 @@ export function collectMetrics(events, turnMap, ctx) {
       const u = turnUsage(sessionTotals, p, provider, t.session);
       const cost = turnCost(sessionCosts, p, recordedCost.get(p.attemptId), t.session, provider);
       if (cost) recordedCost.set(p.attemptId, cost);
+      const usageModel = Array.isArray(p.modelUsage) ? p.modelUsage.map((m) => m?.model).find(isRealModel) : null;
+      const realModel = [p.actualModel, p.reportedModel, p.launchedModel, p.resolvedModel, usageModel, recordedModel.get(p.attemptId), p.model].find(isRealModel) ?? p.model;
       t.attempts.push({
         ok,
         role: p.role ?? null,
         attempt_id: p.attemptId ?? null,
         account: p.accountId,
-        model: p.model,
+        model: realModel,
         input_tokens: num(u.input_tokens),
         // The app's usage view counts reasoning tokens as output; so does this.
         output_tokens: num(u.output_tokens) + num(u.reasoning_tokens),
@@ -228,6 +386,8 @@ export function collectMetrics(events, turnMap, ctx) {
     }));
   };
   const by_role = group((r) => `${r.role}\u0000${r.account}\u0000${r.model}`, (r) => ({ role: r.role, account: r.account, provider: r.provider, model: r.model }));
+  const by_model = group((r) => `${r.model}`, (r) => ({ model: r.model }));
+  for (const m of by_model) m.roles = [...new Set(rows.filter((r) => r.model === m.model).map((r) => r.role))];
   const by_sub_agent = group((r) => `${r.stage}\u0000${r.role}\u0000${r.account}\u0000${r.model}`, (r) => ({ sub_agent: r.stage, role: r.role, account: r.account, provider: r.provider, model: r.model }));
   const by_account = group((r) => `${r.account}\u0000${r.model}`, (r) => ({ account: r.account, provider: r.provider, model: r.model }));
   for (const a of by_account) a.roles = [...new Set(rows.filter((r) => r.account === a.account && r.model === a.model).map((r) => r.role))];
@@ -315,5 +475,5 @@ export function collectMetrics(events, turnMap, ctx) {
   const eventTypes = {};
   for (const e of events) eventTypes[e.type] = (eventTypes[e.type] || 0) + 1;
 
-  return { ai: { totals, by_role, by_sub_agent, by_account, turns: rows, provider_failures: providerFailures }, done, timeline, app_side, internal_reviews, event_counts: eventTypes };
+  return { ai: { totals, by_role, by_model, by_sub_agent, by_account, turns: rows, provider_failures: providerFailures }, done, timeline, app_side, internal_reviews, event_counts: eventTypes };
 }

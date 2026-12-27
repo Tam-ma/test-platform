@@ -11,7 +11,7 @@ import { Hono, type Context } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { createHash } from 'node:crypto'
 import { and, eq, inArray } from 'drizzle-orm'
-import { benchmarkResults, benchmarkRuns, runChecks, runMedia } from '../db/schema'
+import { benchmarkResults, benchmarkRuns, runChecks, runMedia, runRoleUsage } from '../db/schema'
 import { z } from 'zod'
 import { requireScope } from '../middleware/auth.middleware'
 import { getFrozenTask } from '../services/bench/tasks'
@@ -130,7 +130,11 @@ benchRoutes.get('/batches/:id/comparison', requireScope('bench:read'), async (c)
         .innerJoin(benchmarkResults, eq(runChecks.benchmarkResultId, benchmarkResults.id))
         .where(and(inArray(benchmarkResults.runId, batchIds), eq(runChecks.kind, 'machine_leak'), eq(runChecks.pass, false)))).map(x => x.id))
       : new Set<string>()
-    return c.json({ data: compareRuns(selected, leaked) })
+    const selectedIds = selected.map(r => r.id)
+    const roleUsage = selectedIds.length
+      ? await c.get('db').select().from(runRoleUsage).where(inArray(runRoleUsage.benchmarkResultId, selectedIds))
+      : []
+    return c.json({ data: compareRuns(selected, leaked, roleUsage) })
   } catch (e) {
     if (e instanceof IngestError) return c.json({ error: e.message }, e.status)
     throw e
