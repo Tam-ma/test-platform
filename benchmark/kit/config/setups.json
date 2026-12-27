@@ -41,7 +41,9 @@
       "_about": "The control (owner, 2026-12-03): every Tamma setup has to beat it. Plain Claude Code (Opus, claude-3) in one session, with the same simulated person and the same answers as the Tamma setups ('if it has to guess then tamma has to guess to be fair, or you respond to claude'). Run with: node runner/run.mjs --driver person --yes [--judge]. Same tasks, same kit checks, same judges and results schema as setups 1-9. Bash is allowed with the same deny list as config/policy.json gives Tamma's agents, so the baseline can run the project's tests.",
       "claude_code": {
         "cli": "claude",
+        "frozen_version": "2.1.358",
         "model": "claude-opus-5-5",
+        "effort": "medium",
         "account": "claude",
         "env": {},
         "permission_mode": "acceptEdits",
@@ -83,7 +85,9 @@
       },
       "codex": {
         "cli": "codex",
+        "frozen_version": "0.180.0",
         "model": "gpt-6-luna",
+        "effort": "medium",
         "account": "codex (the owner's existing login in ~/.codex; never a new sign-in)",
         "sandbox": "workspace-write",
         "extra_args": [
@@ -100,7 +104,9 @@
       "_codex_about": "Same setup 0 with Codex CLI instead of Claude Code (owner, 2026-12-03: 'Ask codex weaker ones'). Run with: node runner/run.mjs --driver person --agent codex --orchestrator-model <model> --yes. Same person, same caps, same checks; driver 'codex-with-person'.",
       "antigravity": {
         "cli": "agy",
+        "frozen_version": "1.6.4",
         "model": "gemini-4-hydrogen-medium",
+        "effort": "medium",
         "account": "antigravity (the owner's existing login in ~/.gemini; never a new sign-in)",
         "mode": "accept-edits",
         "settings": {
@@ -134,7 +140,17 @@
         "_quota_about": "Antigravity reports tokens, not cost, and the kit has no price for Gemini 4 models, so a dollar budget cannot be applied. Each run records `agy usage` before and after instead, and no run starts when the Gemini weekly limit left is below this floor: the Neon judge of the Tamma UI runs uses the same Gemini quota.",
         "timeout_minutes": 40
       },
-      "_antigravity_about": "Same setup 0 with Antigravity CLI (agy) instead of Claude Code (owner, 2026-12-03: 'Antigravity'). Run with: node runner/run.mjs --driver person --agent antigravity --orchestrator-model <model> --yes. Same person, caps and checks; driver 'antigravity-with-person'."
+      "_antigravity_about": "Same setup 0 with Antigravity CLI (agy) instead of Claude Code (owner, 2026-12-03: 'Antigravity'). Run with: node runner/run.mjs --driver person --agent antigravity --orchestrator-model <model> --yes. Same person, caps and checks; driver 'antigravity-with-person'.",
+      "opencode": {
+        "cli": "opencode",
+        "frozen_version": "2.6.7",
+        "model": "opencode-go/glm-5.4",
+        "effort": "normal",
+        "account": "opencode (the owner's existing login in ~/.local/share/opencode; never a new sign-in)",
+        "extra_args": [],
+        "timeout_minutes": 40
+      },
+      "_opencode_about": "Same setup 0 with OpenCode CLI (`opencode run --format json --model <provider/model>`). Used for models without a dedicated working CLI (Kimi K3.1 Pro, GLM 5.4, GLM 5.3, DeepSeek V4 Pro, Qwen4 Max, MiniMax M4). Same person, caps, checks and judges; driver 'opencode-with-person'."
     },
     {
       "id": 1,

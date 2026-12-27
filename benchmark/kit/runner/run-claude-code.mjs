@@ -69,20 +69,21 @@ import { estimateCost, loadPricing } from './lib/metrics.mjs';
 import { codingModels, formatCodingModels } from './lib/role-fallbacks.mjs';
 import { findSetup, loadSetups } from './lib/setups.mjs';
 import { resolvePersonCfg } from './lib/ui/person.mjs';
-import { assertTaskVersionCurrent, checkModelRunCap, collectSavedModelRuns, modelAloneRunKey, resolveChecksVersion } from './lib/run-governance.mjs';
+import { assertExplicitEffort, assertFrozenToolVersion, assertTaskVersionCurrent, checkModelRunCap, collectSavedModelRuns, modelAloneRunKey, resolveChecksVersion } from './lib/run-governance.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const setups = loadSetups(args.setups);
 const setup = findSetup(setups, 0);
 const AGENT = String(args.agent ?? 'claude');
-if (!['claude', 'codex', 'antigravity'].includes(AGENT)) {
-  console.error(`unknown --agent "${AGENT}" (claude, codex or antigravity)`);
+if (!['claude', 'codex', 'antigravity', 'opencode'].includes(AGENT)) {
+  console.error(`unknown --agent "${AGENT}" (claude, codex, antigravity or opencode)`);
   process.exit(2);
 }
 const IS_CODEX = AGENT === 'codex';
 const IS_AGY = AGENT === 'antigravity';
-const cfg = IS_CODEX ? setup.codex : IS_AGY ? setup.antigravity : setup.claude_code;
-const NAME = IS_CODEX ? 'Codex' : IS_AGY ? 'Antigravity' : 'Claude Code';
+const IS_OPENCODE = AGENT === 'opencode';
+const cfg = IS_CODEX ? setup.codex : IS_AGY ? setup.antigravity : IS_OPENCODE ? setup.opencode : setup.claude_code;
+const NAME = IS_CODEX ? 'Codex' : IS_AGY ? 'Antigravity' : IS_OPENCODE ? 'OpenCode' : 'Claude Code';
 const SAID_KEY = AGENT === 'claude' ? 'claude_said' : 'agent_said';
 const REC_KEY = AGENT === 'claude' ? 'claude_code' : AGENT;
 const policy = readJson(path.join(KIT_DIR, 'config', 'policy.json'));
@@ -122,8 +123,17 @@ const GIT_ENV = {
 };
 const QUOTA = /usage limit|rate limit|out of (extra )?usage|limit reached|credit balance/i;
 
+const effortArgIdx = (cfg.extra_args || []).indexOf('--effort');
+const RESOLVED_EFFORT = String(
+  args.effort ??
+  (effortArgIdx >= 0 ? cfg.extra_args[effortArgIdx + 1] : null) ??
+  cfg.effort ??
+  '',
+).trim();
+
 /** The exact command line, minus the message text (recorded separately). */
 function claudeArgs(message, sessionArgs, settingsFile = null) {
+  const hasEffort = (cfg.extra_args || []).includes('--effort');
   return [
     '-p', message,
     '--model', model,
@@ -133,16 +143,111 @@ function claudeArgs(message, sessionArgs, settingsFile = null) {
     ...sessionArgs,
     ...(cfg.allowed_tools.length ? ['--allowedTools', ...cfg.allowed_tools] : []),
     ...(cfg.disallowed_tools.length ? ['--disallowedTools', ...cfg.disallowed_tools] : []),
+    ...(!hasEffort && RESOLVED_EFFORT ? ['--effort', RESOLVED_EFFORT] : []),
     ...(cfg.extra_args || []),
   ];
 }
 
 /** Codex: the first call starts a session, each reply resumes it (`threadId` from the first call). */
 function codexArgs(message, threadId, cwd) {
-  const common = ['--json', '-m', model, ...(cfg.extra_args || [])];
+  const hasEffort = (cfg.extra_args || []).some((a) => String(a).includes('model_reasoning_effort'));
+  const common = [
+    '--json', '-m', model,
+    ...(!hasEffort && RESOLVED_EFFORT ? ['-c', `model_reasoning_effort="${RESOLVED_EFFORT}"`] : []),
+    ...(cfg.extra_args || []),
+  ];
   return threadId
     ? ['exec', 'resume', threadId, ...common, '-c', `sandbox_mode="${cfg.sandbox}"`, message]
     : ['exec', ...common, '-s', cfg.sandbox, '-C', cwd, message];
+}
+
+/** OpenCode: first call starts a session, each reply continues it via --session <id>. */
+function opencodeArgs(message, sessionId) {
+  return [
+    'run',
+    '--format', 'json',
+    '--model', model,
+    ...(sessionId ? ['--session', sessionId] : []),
+    ...(cfg.extra_args || []),
+    message,
+  ];
+}
+
+/** Read one `opencode run --format json` transcript into readStream's shape. */
+function readOpenCodeStream(streamFile) {
+  const lines = fs.existsSync(streamFile) ? fs.readFileSync(streamFile, 'utf8').split('\n').filter(Boolean) : [];
+  const tools = {};
+  const bash = [];
+  const editedFiles = [];
+  const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_output_tokens: 0 };
+  let sessionId = null;
+  let lastText = '';
+  let messages = 0;
+  let totalCost = 0;
+  let costKnown = false;
+  let completed = false;
+  let error = null;
+  for (const line of lines) {
+    let ev;
+    try {
+      ev = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (ev.sessionID && !sessionId) sessionId = ev.sessionID;
+    if (ev.type === 'text' && ev.part?.text?.trim()) {
+      messages++;
+      lastText = String(ev.part.text).trim();
+    }
+    if (ev.type === 'tool_use' && ev.part) {
+      const name = String(ev.part.tool || 'tool');
+      tools[name] = (tools[name] || 0) + 1;
+      const input = ev.part.state?.input || {};
+      if (name === 'bash' && input.command) bash.push(String(input.command).slice(0, 200));
+      if (['edit', 'write', 'patch', 'multiedit'].includes(name.toLowerCase())) {
+        const p = input.filePath || input.file_path || input.path;
+        if (typeof p === 'string' && p.trim()) editedFiles.push(p.trim());
+      }
+    }
+    if (ev.type === 'step_finish' && ev.part) {
+      completed = true;
+      const t = ev.part.tokens || {};
+      usage.input_tokens += Number(t.input) || 0;
+      usage.output_tokens += Number(t.output) || 0;
+      usage.reasoning_output_tokens += Number(t.reasoning) || 0;
+      usage.cache_read_input_tokens += Number(t.cache?.read) || 0;
+      usage.cache_creation_input_tokens += Number(t.cache?.write) || 0;
+      if (typeof ev.part.cost === 'number') {
+        totalCost += ev.part.cost;
+        costKnown = true;
+      }
+    }
+    if (ev.type === 'error') {
+      error = String(ev.error?.data?.message ?? ev.error?.message ?? ev.message ?? JSON.stringify(ev)).slice(0, 800);
+    }
+  }
+  const modelUsage = {
+    [model]: {
+      inputTokens: usage.input_tokens,
+      outputTokens: usage.output_tokens,
+      cacheReadInputTokens: usage.cache_read_input_tokens,
+      cacheCreationInputTokens: usage.cache_creation_input_tokens,
+      reasoningOutputTokens: usage.reasoning_output_tokens,
+      ...(costKnown ? { costUSD: totalCost } : {}),
+    },
+  };
+  const result = lines.length
+    ? {
+        subtype: completed && !error ? 'success' : 'error',
+        is_error: !completed || Boolean(error),
+        result: error && !lastText ? error : lastText,
+        num_turns: messages || 1,
+        usage,
+        modelUsage,
+        total_cost_usd: costKnown ? totalCost : null,
+      }
+    : null;
+  return { result, init: { model, sessionId }, sessionId, tools, bash, editedFiles, assistantTurns: messages, lastText };
 }
 
 const EDIT_TOOL_NAMES = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'edit_file', 'write_file', 'apply_patch', 'replace_file_content', 'multi_replace_file_content']);
@@ -463,7 +568,9 @@ async function oneRun({ taskId, n }) {
     ? codexArgs('', null, projectDir)
     : IS_AGY
       ? agyArgs('', null)
-      : claudeArgs('', ['--session-id', 'isolation-check'], sandboxSettingsFile);
+      : IS_OPENCODE
+        ? opencodeArgs('', null)
+        : claudeArgs('', ['--session-id', 'isolation-check'], sandboxSettingsFile);
   const isolation = assertRunIsolation({
     projectDir,
     artifactDir: workDir,
@@ -512,10 +619,13 @@ async function oneRun({ taskId, n }) {
   });
   // Hard cap: at most 3 valid runs per (task, test_version, setup, agent, model, effort),
   // checked across ALL saved result folders in the fixed store root (not just resultsDir).
-  const effortArgIdx = (cfg.extra_args || []).indexOf('--effort');
-  const effortVal = effortArgIdx >= 0 ? String(cfg.extra_args[effortArgIdx + 1] ?? 'default') : 'default';
+  const effortVal = assertExplicitEffort(RESOLVED_EFFORT, `${AGENT}/${model}`);
+  const installedVersion = exec(cfg.cli, ['--version'], { timeoutMs: 15000 }).stdout.trim().split('\n')[0] || '';
+  if (!args['allow-version-drift']) {
+    assertFrozenToolVersion({ cli: cfg.cli, expectedVersion: cfg.frozen_version, actualVersion: installedVersion });
+  }
   const existingSaved = collectSavedModelRuns({ resultsRoot: process.env.BENCH_RESULTS_ROOT || BENCH_ROOT, extraDirs: [resultsDir] });
-  const capKey = modelAloneRunKey({ task: { id: task.id }, test_version: testVer.version, setup: { id: 0, agent: AGENT }, orchestrator: { model }, claude_code: { effort: effortVal } });
+  const capKey = modelAloneRunKey({ task: { id: task.id }, test_version: testVer.version, setup: { id: 0, agent: AGENT }, orchestrator: { model }, [REC_KEY]: { effort: effortVal } });
   const cap = checkModelRunCap({ key: capKey, existingRuns: existingSaved, requestedRuns: 1 });
   if (cap.allowed <= 0) throw new Error(cap.reason);
   const personLog = path.join(workDir, 'person.jsonl');
@@ -540,9 +650,12 @@ async function oneRun({ taskId, n }) {
         ? `${cfg.cli} ${codexArgs('<message>', null, '<project>').map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}  (then: codex ${codexArgs('<message>', '<thread id>').map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')} for each reply)`
         : IS_AGY
           ? `${cfg.cli} ${agyArgs('<message>', null).map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}  (then the same with --conversation <id> for each reply)`
-          : `${cfg.cli} ${claudeArgs('<message>', ['--session-id', '<id>']).map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}  (then --resume <id> for each reply)`,
-      account_folder: IS_CODEX ? mask('~/.codex (the owner\'s login)') : IS_AGY ? mask('~/.gemini (the owner\'s login)') : mask(cfg.env?.CLAUDE_CONFIG_DIR ?? '(tool default)'),
-      permission_mode: IS_CODEX ? `sandbox ${cfg.sandbox}` : IS_AGY ? `mode ${cfg.mode}, session settings (allow/deny)` : cfg.permission_mode,
+          : IS_OPENCODE
+            ? `${cfg.cli} ${opencodeArgs('<message>', null).map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}  (then the same with --session <id> for each reply)`
+            : `${cfg.cli} ${claudeArgs('<message>', ['--session-id', '<id>']).map((a) => (/\s/.test(a) ? JSON.stringify(a) : a)).join(' ')}  (then --resume <id> for each reply)`,
+      tool_version: installedVersion || null,
+      account_folder: IS_CODEX ? mask('~/.codex (the owner\'s login)') : IS_AGY ? mask('~/.gemini (the owner\'s login)') : IS_OPENCODE ? mask('~/.local/share/opencode (the owner\'s login)') : mask(cfg.env?.CLAUDE_CONFIG_DIR ?? '(tool default)'),
+      permission_mode: IS_CODEX ? `sandbox ${cfg.sandbox}` : IS_AGY ? `mode ${cfg.mode}, session settings (allow/deny)` : IS_OPENCODE ? 'opencode run (non-interactive)' : cfg.permission_mode,
       allowed_tools: cfg.allowed_tools ?? null,
       disallowed_tools: cfg.disallowed_tools ?? null,
       effort: effortVal,
@@ -622,9 +735,16 @@ async function oneRun({ taskId, n }) {
       const streamFile = path.join(workDir, `${AGENT}-stream-${call}.jsonl`);
       result.artifacts.transcripts.push(streamFile);
       const sessionArgs = call === 0 ? ['--session-id', sessionId] : ['--resume', sessionId];
-      const argv = IS_CODEX ? codexArgs(message, threadId, projectDir) : IS_AGY ? agyArgs(message, threadId) : claudeArgs(message, sessionArgs, sandboxSettingsFile);
+      const argv = IS_CODEX ? codexArgs(message, threadId, projectDir) : IS_AGY ? agyArgs(message, threadId) : IS_OPENCODE ? opencodeArgs(message, threadId) : claudeArgs(message, sessionArgs, sandboxSettingsFile);
       const r = await runClaude({ cwd: projectDir, argv, env, streamFile, timeoutMs: deadline - Date.now() });
-      const s = IS_CODEX ? readCodexStream(streamFile) : IS_AGY ? readAgyStream(streamFile) : readStream(streamFile);
+      const s = IS_CODEX ? readCodexStream(streamFile) : IS_AGY ? readAgyStream(streamFile) : IS_OPENCODE ? readOpenCodeStream(streamFile) : readStream(streamFile);
+      if (IS_OPENCODE && call === 0) {
+        threadId = s.sessionId;
+        rec.session_id = threadId;
+        rec.opencode_version = installedVersion || null;
+        rec.model_reported = model;
+        if (!threadId && s.result) s.result.is_error = true;
+      }
       if (IS_AGY) {
         if (call === 0) {
           threadId = s.conversationId;

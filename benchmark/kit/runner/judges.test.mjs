@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { agyReadSettings, commandFor, judgeRun, judgeRunAsync } from './lib/judges.mjs';
+import { agyReadSettings, buildJudgePrompt, commandFor, judgeRun, judgeRunAsync, RUBRIC_VERSION } from './lib/judges.mjs';
 import { JUDGE_HEADINGS } from './lib/quality.mjs';
 
 function makeTempRepo(root) {
@@ -136,8 +136,31 @@ test('judgeRun and judgeRunAsync pass read_file permission for the judge copy on
     });
     assert.equal(asyncOut.judges.neon.status, 'judged');
     assert.equal(asyncOut.judges.neon.quality, 1);
+    assert.equal(asyncOut.rubric_version, 'rubric-v2');
+    assert.equal(asyncOut.judges.neon.rubric_version, 'rubric-v2');
+    assert.equal(asyncOut.judges.neon.attempts.length, 1);
+    assert.equal(asyncOut.judges.neon.attempts[0].status, 'judged');
+    assert.ok(asyncOut.judges.neon.raw_response.includes('No changes on main.'));
     checkArgs(asyncWork);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('rubric-v2 buildJudgePrompt includes product_answers and clarification_answer and enforces blinding', () => {
+  assert.equal(RUBRIC_VERSION, 'rubric-v2');
+  const prompt = buildJudgePrompt({
+    task: {
+      request: 'Move bookings across rooms.',
+      clarification_answer: 'Keep the same wall-clock time in Europe/Berlin.',
+      product_answers: {
+        topics: [{ id: 'timezone', answer: 'Recurring edits apply to this and following occurrences.' }],
+      },
+    },
+    baselineSha: 'abc1234',
+  });
+  assert.match(prompt, /Product answers/);
+  assert.match(prompt, /Recurring edits apply to this and following occurrences/);
+  assert.match(prompt, /Keep the same wall-clock time in Europe\/Berlin/);
+  assert.match(prompt, /do not know which model or tool/);
 });

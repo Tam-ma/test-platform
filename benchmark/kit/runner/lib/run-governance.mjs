@@ -26,16 +26,40 @@ export function normalizeAgent(r) {
   if (raw === 'claude-code-with-person' || raw === 'claude-code' || raw === 'claude') return 'claude';
   if (raw === 'codex-with-person' || raw === 'codex') return 'codex';
   if (raw === 'antigravity-with-person' || raw === 'antigravity' || raw === 'agy') return 'antigravity';
+  if (raw === 'opencode-with-person' || raw === 'opencode') return 'opencode';
   return raw || 'claude';
 }
 
 export function extractEffort(r) {
-  const direct = r?.claude_code?.effort ?? r?.codex?.effort ?? r?.antigravity?.effort ?? r?.effort;
+  const direct = r?.claude_code?.effort ?? r?.codex?.effort ?? r?.antigravity?.effort ?? r?.opencode?.effort ?? r?.effort;
   if (typeof direct === 'string' && direct.trim()) return direct.trim();
-  const cmd = String(r?.claude_code?.command ?? r?.codex?.command ?? r?.antigravity?.command ?? '');
+  const cmd = String(r?.claude_code?.command ?? r?.codex?.command ?? r?.antigravity?.command ?? r?.opencode?.command ?? '');
   const m = /--effort\s+([A-Za-z0-9_.-]+)/.exec(cmd);
   if (m) return m[1];
   return 'default';
+}
+
+/** Refuse to start a new run without an explicit non-"default" effort level. */
+export function assertExplicitEffort(effort, label = 'run') {
+  const val = typeof effort === 'string' ? effort.trim() : '';
+  if (!val || val.toLowerCase() === 'default') {
+    throw new Error(`Refused to start ${label}: effort must be set explicitly (got "${val || 'missing'}"); "default" is not allowed.`);
+  }
+  return val;
+}
+
+/** Refuse to start if the installed CLI version drifted from the frozen round version. */
+export function assertFrozenToolVersion({ cli, expectedVersion, actualVersion }) {
+  const expected = typeof expectedVersion === 'string' ? expectedVersion.trim() : '';
+  if (!expected) return { ok: true, expected: null, actual: actualVersion ?? null };
+  const actual = typeof actualVersion === 'string' ? actualVersion.trim() : '';
+  if (!actual || !actual.includes(expected)) {
+    throw new Error(
+      `Refused to start: frozen tool version mismatch for "${cli}" (expected "${expected}", installed "${actual || 'unknown'}"). ` +
+      `Stop the round and report the tool update before running more tests.`,
+    );
+  }
+  return { ok: true, expected, actual };
 }
 
 export function loadTaskVersions(file = DEFAULT_VERSIONS_FILE) {

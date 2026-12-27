@@ -11,6 +11,7 @@
       "name": "fable",
       "cli": "claude",
       "model": "claude-fable-5-2",
+      "effort": "high",
       "_note": "An agent outside the app. Runs in its own copy of the finished project. Signs in from BENCH_KIT_CLAUDE_HOME (local.env), the same login as the person agent.",
       "env": {
         "CLAUDE_CONFIG_DIR": "${BENCH_KIT_CLAUDE_HOME}"
@@ -20,6 +21,7 @@
       "name": "neon",
       "cli": "agy",
       "model": "gemini-4-neon-high",
+      "effort": "high",
       "_note": "An agent outside the app. Runs in its own copy of the finished project. Uses the default Antigravity account folder."
     }
   ]
