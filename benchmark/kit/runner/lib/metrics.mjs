@@ -50,7 +50,7 @@ export function resolveRunModel(result, { model, role = null, account = null } =
     }
     if (mods.size === 1) return [...mods][0];
   }
-  return model || DEFAULT_MODEL;
+  return model ?? null;
 }
 
 /** Compact token count: 0 -> "0", <1k -> exact, 1k..999k -> "12.3k" / "824k", >=1M -> "4.94M". */
