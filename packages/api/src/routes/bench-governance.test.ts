@@ -189,6 +189,7 @@ describe('bench governance rules (versions, Tamma import gate, max-3 cap)', () =
     expect(cmp2.status).toBe(200)
     expect(((await cmp2.json()) as { data: unknown[] }).data).toEqual([
       expect.objectContaining({
+        runKind: 'official',
         testVersion: 'v4',
         checksVersion: 'checks-v2-2026-12-26',
         runs: 1,
@@ -196,5 +197,26 @@ describe('bench governance rules (versions, Tamma import gate, max-3 cap)', () =
         medianActiveSeconds: 300,
       }),
     ])
+
+    // Replacing earlier valid run r1 with a setup_problem crash must promote r4 back to isExtra = false.
+    const crashReplace = await send(
+      plainKey,
+      'POST',
+      `/v1/bench/batches/${b1}/runs`,
+      baseRun({ run_id: 'r1', outcome: 'setup_problem', wall_time_s: 100, started_at: '2026-12-26T18:01:00.000Z' }),
+    )
+    expect(crashReplace.status).toBe(200)
+    const [r4After] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.runKey, 'r4'))
+    expect(r4After?.isExtra).toBe(false)
+
+    // Different effort ('high') gets its own cap bucket and is not marked extra.
+    const highRes = await send(
+      plainKey,
+      'POST',
+      `/v1/bench/batches/${b2}/runs`,
+      baseRun({ run_id: 'r-high-1', effort: 'high', started_at: '2026-12-26T18:06:00.000Z' }),
+    )
+    expect(highRes.status).toBe(201)
+    expect(((await highRes.json()) as { data: { isExtra: boolean } }).data.isExtra).toBe(false)
   })
 })

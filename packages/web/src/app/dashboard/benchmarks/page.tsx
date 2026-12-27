@@ -30,7 +30,7 @@ function fmtUsd(v: unknown) {
 }
 
 const columns = {
-  task: 'Task', testVersion: 'Test version', checksVersion: 'Checks version', agent: 'Agent', setup: 'Setup', model: 'Model', agentVersion: 'Version',
+  runKind: 'Kind', task: 'Task', testVersion: 'Test version', checksVersion: 'Checks version', agent: 'Agent', setup: 'Setup', model: 'Model', agentVersion: 'Version',
   runs: 'Runs', extraRuns: 'Extra runs', passed: 'Passed', measuredPasses: 'Runs with checks', falseDone: 'False done',
   setupProblems: 'Not valid', setupProblemReasons: 'Why not valid', machineLeaks: 'Left files or processes',
   singleRoleRuns: 'Single role', askedBeforeBuilding: 'Asked first', ambiguityBehaviourPassed: 'Ambiguity checks', medianSeconds: 'Median seconds',

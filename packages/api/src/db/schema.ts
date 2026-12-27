@@ -233,6 +233,7 @@ export const benchmarkResults = sqliteTable('benchmark_results', {
   starterSha256: text('starter_sha256'),
   testVersion: text('test_version'), // plain test version, e.g. 'v3', 'v4'
   checksVersion: text('checks_version'), // hidden checks version, separate from test_version
+  effort: text('effort'), // fixed effort level for the run, e.g. 'medium', 'high', 'default'
   isExtra: integer('is_extra', { mode: 'boolean' }).notNull().default(false), // past the first 3 valid runs for a key
 
   // Model response

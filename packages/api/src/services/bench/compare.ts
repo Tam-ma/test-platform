@@ -151,6 +151,7 @@ export function compareRuns(runs: Run[], leaked: Set<string> = new Set(), roleUs
       .sort((a, b) => a.role.localeCompare(b.role) || a.model.localeCompare(b.model))
 
     return {
+      runKind: 'official',
       task: first.taskId,
       testVersion: first.testVersion ?? 'unversioned',
       checksVersion: first.checksVersion ?? 'unversioned',

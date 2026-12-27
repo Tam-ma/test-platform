@@ -216,8 +216,11 @@ test('Finding 4: summarize.mjs excludes extra runs from averages and shows them 
     assert.equal(summaryJson.by_account[0].turns, 30);
     assert.equal(summaryJson.by_account[0].cost_usd_est, 6);
     assert.match(summaryMd, /## Extra runs \(past the first 3 valid\)/);
-    // Side-by-side table must report 3 runs and 3/3 passed (excluding extra run 4).
-    assert.match(summaryMd, /\| roombook-move \| 0 \(claude-opus-5-5\) \| 3 \| 3\/3 \|/);
+    // Side-by-side table must report 3 runs and 3/3 passed (excluding extra run 4), with Kind, Test version, Checks version.
+    assert.match(summaryMd, /\| official \| roombook-move \| v4 \| 1930545e7ddc \| 0 \(claude-opus-5-5\) \| 3 \| 3\/3 \|/);
+    assert.equal(summaryJson.by_setup[0].test_version, 'v4');
+    assert.equal(summaryJson.by_setup[0].checks_version, '1930545e7ddc');
+    assert.equal(summaryJson.by_setup[0].run_kind, 'official');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

@@ -1,15 +1,13 @@
 {
   "_about": "Settings for --driver ui: Tamma Desktop driven through its window by a person agent. The default tool server is the AX tool server (ui-driver/ax/AXToolServer.swift): it reads the Accessibility tree of the launched Tamma process only, presses controls with AXPress (then AXConfirm/AXPick; a click posted to the Tamma process only when the element has no action, logged as a defect), types with AXSelectedText/AXValue or key events posted to the Tamma process, and never activates the app or sends global mouse or key events, so there is no Automation Mode banner and the owner keeps the focus. Points outside the Tamma window are refused. The app setup (accounts, ranking, automation level, orchestrator model) is the same as the daemon driver's; only how the person acts differs.",
   "person": {
-    "cli": "claude",
-    "model": "claude-sonnet-5-5",
-    "env": {
-      "CLAUDE_CONFIG_DIR": "${BENCH_KIT_CLAUDE_HOME}"
-    },
+    "cli": "agy",
+    "model": "gemini-4-neon-medium",
+    "env": {},
     "max_resumes": 2,
     "grace_after_deadline_s": 180,
     "extra_args": [],
-    "account": "claude"
+    "account": "antigravity"
   },
   "tool_server": {
     "kind": "ax",

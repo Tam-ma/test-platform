@@ -53,6 +53,13 @@ const normalizeAgentProvider = (raw: string | null | undefined): string => {
   if (s === 'antigravity-with-person' || s === 'antigravity' || s === 'agy') return 'antigravity'
   return s || 'claude'
 }
+const extractRunEffort = (r: RunFile): string => {
+  const direct = r.claude_code?.effort ?? r.codex?.effort ?? r.antigravity?.effort ?? r.effort
+  if (typeof direct === 'string' && direct.trim()) return direct.trim()
+  const cmd = String(r.claude_code?.command ?? r.codex?.command ?? r.antigravity?.command ?? '')
+  const m = /--effort\s+([A-Za-z0-9_.-]+)/.exec(cmd)
+  return m ? m[1] : 'default'
+}
 const micro = (usd: number | null | undefined) => (typeof usd === 'number' ? Math.round(usd * 1_000_000) : null)
 const int = (v: number | null | undefined) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null)
 const bool = (v: boolean | null | undefined) => (typeof v === 'boolean' ? v : null)
@@ -892,6 +899,7 @@ export class BenchIngestService {
         derived.starterSha256 !== null ? isNull(benchmarkResults.starterSha256) : null,
         derived.testVersion !== null ? isNull(benchmarkResults.testVersion) : null,
         derived.checksVersion !== null ? isNull(benchmarkResults.checksVersion) : null,
+        derived.effort !== null ? isNull(benchmarkResults.effort) : null,
         derived.acceptancePassed !== null ? isNull(benchmarkResults.acceptancePassed) : null,
         derived.acceptanceTotal !== null ? isNull(benchmarkResults.acceptanceTotal) : null,
         derived.activeTaskMs !== null ? isNull(benchmarkResults.activeTaskMs) : null,
@@ -920,6 +928,7 @@ export class BenchIngestService {
             starterSha256: sql`COALESCE(${benchmarkResults.starterSha256}, ${derived.starterSha256})`,
             testVersion: sql`COALESCE(${benchmarkResults.testVersion}, ${derived.testVersion})`,
             checksVersion: sql`COALESCE(${benchmarkResults.checksVersion}, ${derived.checksVersion})`,
+            effort: sql`COALESCE(${benchmarkResults.effort}, ${derived.effort})`,
             acceptancePassed: sql`COALESCE(${benchmarkResults.acceptancePassed}, ${derived.acceptancePassed})`,
             acceptanceTotal: sql`COALESCE(${benchmarkResults.acceptanceTotal}, ${derived.acceptanceTotal})`,
             activeTaskMs: sql`COALESCE(${benchmarkResults.activeTaskMs}, ${derived.activeTaskMs})`,
@@ -1073,13 +1082,14 @@ export class BenchIngestService {
     r: RunFile,
   ): Promise<boolean> {
     if (String(r.setup.id) !== '0') return false
-    if (r.outcome === 'setup_problem' || r.outcome === 'not_started') return Boolean(r.is_extra === true)
     const testVersion = typeof r.test_version === 'string' && /^v\d+$/.test(r.test_version.trim()) ? r.test_version.trim() : null
     const targetProvider = normalizeAgentProvider(r.orchestrator.provider ?? r.driver)
+    const targetEffort = extractRunEffort(r)
     const rows = await this.db
       .select({
         id: benchmarkResults.id,
         modelProvider: benchmarkResults.modelProvider,
+        effort: benchmarkResults.effort,
         startedAt: benchmarkResults.startedAt,
         createdAt: benchmarkResults.createdAt,
         isExtra: benchmarkResults.isExtra,
@@ -1100,15 +1110,18 @@ export class BenchIngestService {
       )
       .orderBy(asc(benchmarkResults.startedAt), asc(benchmarkResults.createdAt), asc(benchmarkResults.runKey), asc(benchmarkResults.id))
 
-    const matching = rows.filter((row) => normalizeAgentProvider(row.modelProvider) === targetProvider)
+    const matching = rows.filter(
+      (row) => normalizeAgentProvider(row.modelProvider) === targetProvider && (row.effort ?? 'default') === targetEffort,
+    )
     let counted = 0
     let currentExtra = Boolean(r.is_extra === true)
     for (const row of matching) {
-      const shouldBeExtra = (row.id === currentId && r.is_extra === true) || counted >= MAX_MODEL_ALONE_RUNS
+      const explicitExtra = row.id === currentId && r.is_extra === true
+      const shouldBeExtra = explicitExtra || counted >= MAX_MODEL_ALONE_RUNS
       if (!shouldBeExtra) counted++
       if (row.id === currentId) currentExtra = shouldBeExtra
-      if (shouldBeExtra && !row.isExtra) {
-        await this.db.update(benchmarkResults).set({ isExtra: true }).where(eq(benchmarkResults.id, row.id))
+      if (shouldBeExtra !== Boolean(row.isExtra)) {
+        await this.db.update(benchmarkResults).set({ isExtra: shouldBeExtra }).where(eq(benchmarkResults.id, row.id))
       }
     }
     return currentExtra
@@ -1152,6 +1165,7 @@ export class BenchIngestService {
       starterSha256,
       testVersion: rawTestVer,
       checksVersion,
+      effort: extractRunEffort(r),
       acceptancePassed: acceptance.passed,
       acceptanceTotal: acceptance.total,
       activeTaskS,
@@ -1194,6 +1208,7 @@ export class BenchIngestService {
       starterSha256: derived.starterSha256,
       testVersion: derived.testVersion,
       checksVersion: derived.checksVersion,
+      effort: derived.effort,
       isExtra,
       modelId: r.orchestrator.model,
       modelName: r.orchestrator.model,
