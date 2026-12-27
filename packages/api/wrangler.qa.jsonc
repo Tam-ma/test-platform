@@ -18,13 +18,13 @@
     { "binding": "BENCH_RAW", "bucket_name": "mithqal-raw-qa" }
   ],
   "kv_namespaces": [
-    { "binding": "KV", "id": "REPLACE_WITH_QA_KV_ID" }
+    { "binding": "KV", "id": "371c36af3a2a4d888e063d12cf2e8057" }
   ],
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "mithqal-d1-qa",
-      "database_id": "REPLACE_WITH_QA_D1_ID",
+      "database_id": "dde821d7-cb08-427e-8f64-2e48903fdae4",
       "migrations_dir": "drizzle/migrations"
     }
   ]
