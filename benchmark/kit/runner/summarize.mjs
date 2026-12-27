@@ -23,6 +23,8 @@ const files = fs.existsSync(dir)
   ? fs.readdirSync(dir).filter((f) => /^(daemon-)?s\d+__orch-.+__task-.+__run-\d+\.json$/.test(f)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
   : [];
 const runs = markExtraRuns(files.map((f) => ({ file: f, ...JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) })));
+const mainRuns = runs.filter((r) => !r.is_extra);
+const extraRuns = runs.filter((r) => r.is_extra);
 const testVerCell = (r) => resolveTestVersion(r);
 const checksVerCell = (r) => resolveChecksVersion(r);
 const runKindCell = (r) => (r.run_kind === 'development' || (r.setup?.id !== 0 && r.run_kind !== 'official') ? DEV_RUN_LABEL : r.is_extra ? 'official (extra)' : 'official');
@@ -106,9 +108,9 @@ const tooSlowCell = (r) => (isTooSlow(r) ? `YES (${typeof r.wall_time_s === 'num
 const kitCell = (r) => (!isValid(r) ? `NOT VALID: ${r.end_reason ?? r.setup_problems?.[0] ?? 'setup problem'}` : correctButTooSlow(r) ? 'pass, but too slow: FAILED' : r.kit_checks?.pass ? 'pass' : workPasses(r) ? 'work passes, but correct work was refused as "tests edited": FAILED' : 'fail');
 const timeCell = (r) => (typeof r.wall_time_s === 'number' && !saidDone(r) ? `${dur(r.wall_time_s)} (not done)` : dur(r.wall_time_s));
 
-function group(keyOf) {
+function group(keyOf, source = mainRuns) {
   const map = new Map();
-  for (const r of runs) {
+  for (const r of source) {
     const k = keyOf(r);
     if (!map.has(k)) map.set(k, []);
     map.get(k).push(r);
@@ -192,7 +194,7 @@ const byTask = group((r) => `${r.setup?.id}|${r.orchestrator?.model}|${r.task?.i
 // ---- per role, per setup: what each kind of sub-agent cost and how long it took ----------------
 function roleStats() {
   const map = new Map();
-  for (const r of runs) {
+  for (const r of mainRuns) {
     for (const row of r.ai?.by_role || []) {
       const realModel = resolveRunModel(r, { model: row.model, role: row.role, account: row.account });
       const k = `${r.setup?.id}|${r.orchestrator?.model}|${row.role}|${row.account}|${realModel}`;
@@ -205,7 +207,7 @@ function roleStats() {
     }
   }
   const runsIn = new Map();
-  for (const r of runs) {
+  for (const r of mainRuns) {
     const k = `${r.setup?.id}|${r.orchestrator?.model}`;
     runsIn.set(k, (runsIn.get(k) || 0) + 1);
   }
@@ -250,7 +252,7 @@ const roleShare = (row) => {
 // ---- per account and model -------------------------------------------------------------------
 function accountStats() {
   const map = new Map();
-  for (const r of runs) {
+  for (const r of mainRuns) {
     for (const a of r.ai?.by_account || []) {
       const realModel = resolveRunModel(r, { model: a.model, role: a.roles?.[0] ?? null, account: a.account });
       const k = `${r.setup?.id}|${r.orchestrator?.model}|${a.account}|${realModel}`;
@@ -325,6 +327,19 @@ const md = [
   '',
   table(['Setup', 'Orchestrator', 'Coding model', 'Task', 'Test version', 'Checks version', ...headStats], byTask.map((g) => [g.key[0], g.key[1], g.coding_model, g.key[2], g.key[3], g.key[4], ...rowStats(g.stats)])),
   '',
+  ...(extraRuns.length
+    ? [
+        '## Extra runs (past the first 3 valid)',
+        '',
+        'Kept for the record and excluded from the averages above (the first 3 valid runs per key count).',
+        '',
+        table(
+          ['Setup', 'Orchestrator', 'Task', 'Test version', 'Checks version', 'Run', 'Outcome', 'Kit checks', 'Message → done', 'Tokens per model (new / cache-w / cache-r / out)', 'Est. cost (extra)'],
+          extraRuns.map((r) => [r.setup?.id, r.orchestrator?.model, r.task?.id, testVerCell(r), checksVerCell(r), r.run_index, r.outcome, kitCell(r), timeCell(r), formatTokensByModel(tokensByModelFromRun(r)), `${money(totals(r).cost_usd_est)}${totals(r).cost_is_partial ? ' (part)' : ''}`]),
+        ),
+        '',
+      ]
+    : []),
   '## By role (sub-agents), per setup',
   '',
   'Each sub-agent is picked by the app from its role\'s ranking. Numbers are per run of the setup (total ÷ runs in the setup), shown as tokens per model (new input, written to cache, read from cache, output) first, with estimated dollar cost as an extra column at the end.',
@@ -440,6 +455,9 @@ writeJson(path.join(dir, 'summary.json'), {
   generated_at: new Date().toISOString(),
   dry_run: isDry,
   runs: runs.length,
+  counted_runs: mainRuns.length,
+  extra_runs: extraRuns.length,
+  extra_run_ids: extraRuns.map((r) => r.run_id),
   ranking_ids: rankingIds,
   by_setup: bySetup.map(({ key, coding_model, stats: s }) => ({ setup: key[0], orchestrator_model: key[1], coding_model, ...s })),
   by_task: byTask.map(({ key, coding_model, stats: s }) => ({ setup: key[0], orchestrator_model: key[1], coding_model, task: key[2], ...s })),

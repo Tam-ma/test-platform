@@ -45,6 +45,7 @@ export class IngestError extends Error {
 export type IngestStatus = 'new' | 'replaced' | 'unchanged'
 
 const MIN_ROLES = 3 // the kit's summarize.mjs: a Tamma run with fewer distinct roles is flagged
+const MAX_MODEL_ALONE_RUNS = 3 // first 3 valid runs per (task, test_version, setup 0, agent, model) count; more are marked extra
 const micro = (usd: number | null | undefined) => (typeof usd === 'number' ? Math.round(usd * 1_000_000) : null)
 const int = (v: number | null | undefined) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null)
 const bool = (v: boolean | null | undefined) => (typeof v === 'boolean' ? v : null)
@@ -737,6 +738,7 @@ export class BenchIngestService {
   constructor(
     private db: DB,
     private raw?: RawStore,
+    private allowOfficialTamma = false,
   ) {}
 
   async createBatch(
@@ -829,7 +831,7 @@ export class BenchIngestService {
     organizationId: string,
     batchId: string,
     body: unknown,
-  ): Promise<{ status: IngestStatus; id: string; runKey: string }> {
+  ): Promise<{ status: IngestStatus; id: string; runKey: string; isExtra: boolean }> {
     const batch = await this.getBatch(organizationId, batchId)
     if (!batch) throw new IngestError('Batch not found', 404)
 
@@ -843,8 +845,14 @@ export class BenchIngestService {
       throw new IngestError('Not a tamma-benchmark-run/2 file', 400, parsed.success ? undefined : parsed.error.issues)
     }
     const r = parsed.data
-    if ((r as Record<string, unknown>).run_kind === 'development') {
+    if (r.run_kind === 'development') {
       throw new IngestError('Development runs are not imported into test-platform benchmarks; keep them in the local development archive.', 400)
+    }
+    if (String(r.setup.id) !== '0' && !(r.run_kind === 'official' && this.allowOfficialTamma)) {
+      throw new IngestError(
+        'Tamma runs (setup != 0) are not imported into test-platform benchmarks until official Tamma benchmarks are released; keep them in the local development archive.',
+        400,
+      )
     }
     if (r.dry_run !== batch.dryRun) {
       throw new IngestError(`A ${r.dry_run ? 'dry' : 'real'} run cannot go into a ${batch.dryRun ? 'dry' : 'real'} batch`, 409)
@@ -860,12 +868,13 @@ export class BenchIngestService {
       .select({
         id: benchmarkResults.id,
         rawRef: benchmarkResults.rawRef,
+        isExtra: benchmarkResults.isExtra,
       })
       .from(benchmarkResults)
       .where(and(eq(benchmarkResults.runId, batchId), eq(benchmarkResults.runKey, r.run_id)))
 
     if (existing?.rawRef === rawRef) {
-      // Backfill any NULL aggregate or per-check columns from pre-0005/0006 imports in single
+      // Backfill any NULL aggregate or per-check columns from pre-0005/0006/0008 imports in single
       // conditional SQL statements guarded by (id, raw_ref) using COALESCE, so a stale identical
       // reimport can never overwrite a newer run or any already-populated value.
       const derived = this.deriveNewMetrics(r, prov.starterSha256, amb)
@@ -874,6 +883,8 @@ export class BenchIngestService {
 
       const aggDiffChecks = [
         derived.starterSha256 !== null ? isNull(benchmarkResults.starterSha256) : null,
+        derived.testVersion !== null ? isNull(benchmarkResults.testVersion) : null,
+        derived.checksVersion !== null ? isNull(benchmarkResults.checksVersion) : null,
         derived.acceptancePassed !== null ? isNull(benchmarkResults.acceptancePassed) : null,
         derived.acceptanceTotal !== null ? isNull(benchmarkResults.acceptanceTotal) : null,
         derived.activeTaskMs !== null ? isNull(benchmarkResults.activeTaskMs) : null,
@@ -900,6 +911,8 @@ export class BenchIngestService {
           .update(benchmarkResults)
           .set({
             starterSha256: sql`COALESCE(${benchmarkResults.starterSha256}, ${derived.starterSha256})`,
+            testVersion: sql`COALESCE(${benchmarkResults.testVersion}, ${derived.testVersion})`,
+            checksVersion: sql`COALESCE(${benchmarkResults.checksVersion}, ${derived.checksVersion})`,
             acceptancePassed: sql`COALESCE(${benchmarkResults.acceptancePassed}, ${derived.acceptancePassed})`,
             acceptanceTotal: sql`COALESCE(${benchmarkResults.acceptanceTotal}, ${derived.acceptanceTotal})`,
             activeTaskMs: sql`COALESCE(${benchmarkResults.activeTaskMs}, ${derived.activeTaskMs})`,
@@ -1024,15 +1037,55 @@ export class BenchIngestService {
         if (stillSame) backfilled = true
       }
 
-      return { status: backfilled ? 'replaced' : 'unchanged', id: existing.id, runKey: r.run_id }
+      return { status: backfilled ? 'replaced' : 'unchanged', id: existing.id, runKey: r.run_id, isExtra: Boolean(existing.isExtra) }
     }
 
     if (this.raw) await this.raw.put(rawRef, rawText)
     const taskId = await this.taskFor(r, prov)
     const id = existing?.id ?? nanoid()
-    await this.writeRun(id, batchId, taskId, prov.starterSha256, rawRef, r, amb, Boolean(existing))
+    const isExtra = await this.resolveIsExtra(organizationId, batch.dryRun, taskId, id, r)
+    await this.writeRun(id, batchId, taskId, prov.starterSha256, rawRef, r, amb, Boolean(existing), isExtra)
     await this.refreshBatch(batchId, r)
-    return { status: existing ? 'replaced' : 'new', id, runKey: r.run_id }
+    return { status: existing ? 'replaced' : 'new', id, runKey: r.run_id, isExtra }
+  }
+
+  /**
+   * Enforce the max-3 cap at import time for setup 0 (models alone) across all batches in the
+   * organization (matching dryRun, taskId, testVersion, setupId, modelProvider, modelId).
+   * Runs past the first 3 valid runs are stored with `isExtra = true` and never dropped.
+   */
+  private async resolveIsExtra(
+    organizationId: string,
+    dryRun: boolean,
+    taskId: string,
+    currentId: string,
+    r: RunFile,
+  ): Promise<boolean> {
+    if (r.is_extra === true) return true
+    if (String(r.setup.id) !== '0') return false
+    if (r.outcome === 'setup_problem' || r.outcome === 'not_started') return false
+    const testVersion = typeof r.test_version === 'string' && /^v\d+$/.test(r.test_version.trim()) ? r.test_version.trim() : null
+    const modelProvider = r.orchestrator.provider ?? r.driver ?? null
+    const rows = await this.db
+      .select({ id: benchmarkResults.id })
+      .from(benchmarkResults)
+      .innerJoin(benchmarkRuns, eq(benchmarkResults.runId, benchmarkRuns.id))
+      .where(
+        and(
+          eq(benchmarkRuns.organizationId, organizationId),
+          eq(benchmarkRuns.dryRun, dryRun),
+          eq(benchmarkResults.taskId, taskId),
+          testVersion === null ? isNull(benchmarkResults.testVersion) : eq(benchmarkResults.testVersion, testVersion),
+          eq(benchmarkResults.setupId, '0'),
+          modelProvider === null ? isNull(benchmarkResults.modelProvider) : eq(benchmarkResults.modelProvider, modelProvider),
+          eq(benchmarkResults.modelId, r.orchestrator.model),
+          eq(benchmarkResults.isExtra, false),
+          ne(benchmarkResults.outcome, 'setup_problem'),
+          ne(benchmarkResults.outcome, 'not_started'),
+          ne(benchmarkResults.id, currentId),
+        ),
+      )
+    return rows.length >= MAX_MODEL_ALONE_RUNS
   }
 
   private deriveNewMetrics(r: RunFile, starterSha256: string | null, amb: VerifiedAmbiguity) {
@@ -1063,8 +1116,13 @@ export class BenchIngestService {
       exchanges.length > 0 ||
       /with-person$/.test(r.driver ?? '') ||
       hasNeededPerson
+    const rawTestVer = typeof r.test_version === 'string' && /^v\d+$/.test(r.test_version.trim()) ? r.test_version.trim() : null
+    const rawChecksVer = (r.checks_version ?? r.task.tests_version ?? null)
+    const checksVersion = typeof rawChecksVer === 'string' && rawChecksVer.trim() ? rawChecksVer.trim().slice(0, 12) : null
     return {
       starterSha256,
+      testVersion: rawTestVer,
+      checksVersion,
       acceptancePassed: acceptance.passed,
       acceptanceTotal: acceptance.total,
       activeTaskS,
@@ -1090,6 +1148,7 @@ export class BenchIngestService {
     r: RunFile,
     amb: VerifiedAmbiguity,
     replacing: boolean,
+    isExtra: boolean,
   ) {
     const t = r.ai?.totals ?? {}
     const judged = Object.entries(r.verdicts?.judges ?? {}).filter(([, j]) => j.status === 'judged')
@@ -1104,6 +1163,9 @@ export class BenchIngestService {
       runKey: r.run_id,
       taskId,
       starterSha256: derived.starterSha256,
+      testVersion: derived.testVersion,
+      checksVersion: derived.checksVersion,
+      isExtra,
       modelId: r.orchestrator.model,
       modelName: r.orchestrator.model,
       modelProvider: r.orchestrator.provider ?? r.driver ?? null,

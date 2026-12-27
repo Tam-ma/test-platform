@@ -21,7 +21,8 @@ import type { HonoContext } from '../index'
 
 const benchRoutes = new Hono<HonoContext>()
 
-const service = (c: Context<HonoContext>) => new BenchIngestService(c.get('db'), c.env?.BENCH_RAW)
+const service = (c: Context<HonoContext>) =>
+  new BenchIngestService(c.get('db'), c.env?.BENCH_RAW, c.env?.BENCH_ALLOW_OFFICIAL_TAMMA === '1')
 
 const batchBody = z.object({
   label: z.string().max(200).optional(),

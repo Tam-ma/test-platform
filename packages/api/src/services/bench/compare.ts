@@ -56,14 +56,25 @@ export function compareRuns(runs: Run[], leaked: Set<string> = new Set(), roleUs
   }
   const groups = new Map<string, Run[]>()
   for (const run of runs) {
-    // Never mix different test versions (starter hash) in one average or table row.
-    const key = JSON.stringify([run.taskId, run.starterSha256 ?? null, run.modelProvider, run.setupId, run.modelId, run.agentVersion])
+    // Never mix different test versions or checks versions in one average or table row.
+    const key = JSON.stringify([
+      run.taskId,
+      run.testVersion ?? 'unversioned',
+      run.checksVersion ?? 'unversioned',
+      run.modelProvider,
+      run.setupId,
+      run.modelId,
+      run.agentVersion,
+    ])
     const group = groups.get(key)
     if (group) group.push(run)
     else groups.set(key, [run])
   }
-  return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, group]) => {
-    const first = group[0]
+  return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, allRuns]) => {
+    const first = allRuns[0]
+    // Runs marked isExtra (past the first 3 valid for a key) are kept in the DB but excluded from averages.
+    const group = allRuns.filter(r => !r.isExtra)
+    const extraRuns = allRuns.length - group.length
     // A setup problem (an invalid request, a leak) says nothing about the agent: it is counted and
     // its reason shown, but it is in no result, time or question figure.
     const valid = group.filter(r => r.outcome !== 'setup_problem')
@@ -141,9 +152,10 @@ export function compareRuns(runs: Run[], leaked: Set<string> = new Set(), roleUs
 
     return {
       task: first.taskId,
-      testVersion: first.starterSha256 ? first.starterSha256.slice(0, 12) : 'unversioned',
+      testVersion: first.testVersion ?? 'unversioned',
+      checksVersion: first.checksVersion ?? 'unversioned',
       agent: first.modelProvider, setup: first.setupId, model: first.modelId,
-      agentVersion: first.agentVersion, runs: group.length,
+      agentVersion: first.agentVersion, runs: group.length, extraRuns,
       // Matches kit scoring: a run only counts as passed when checks pass AND it was not too_slow/timeout.
       passed: valid.filter(r => r.compiles === true && !isTooSlow(r)).length,
       checksPassed: valid.filter(r => r.compiles === true).length,

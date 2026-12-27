@@ -69,7 +69,7 @@ import { estimateCost, loadPricing } from './lib/metrics.mjs';
 import { codingModels, formatCodingModels } from './lib/role-fallbacks.mjs';
 import { findSetup, loadSetups } from './lib/setups.mjs';
 import { resolvePersonCfg } from './lib/ui/person.mjs';
-import { assertTaskVersionCurrent, checkModelRunCap, modelAloneRunKey, resolveChecksVersion } from './lib/run-governance.mjs';
+import { assertTaskVersionCurrent, checkModelRunCap, collectSavedModelRuns, modelAloneRunKey, resolveChecksVersion } from './lib/run-governance.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const setups = loadSetups(args.setups);
@@ -510,14 +510,13 @@ async function oneRun({ taskId, n }) {
     answersVersion: answersVersion(localTask) ?? 'v0',
     personModel: personCfg.model,
   });
-  // Hard cap: at most 3 valid runs per (task, test_version, setup, agent, model, effort).
+  // Hard cap: at most 3 valid runs per (task, test_version, setup, agent, model, effort),
+  // checked across ALL saved result folders in the fixed store root (not just resultsDir).
   const effortArgIdx = (cfg.extra_args || []).indexOf('--effort');
   const effortVal = effortArgIdx >= 0 ? String(cfg.extra_args[effortArgIdx + 1] ?? 'default') : 'default';
-  const existingLocal = fs.existsSync(resultsDir)
-    ? fs.readdirSync(resultsDir).filter((f) => /^s0__orch-.+__run-\d+\.json$/.test(f)).map((f) => { try { return readJson(path.join(resultsDir, f)); } catch { return null; } }).filter(Boolean)
-    : [];
+  const existingSaved = collectSavedModelRuns({ resultsRoot: process.env.BENCH_RESULTS_ROOT || BENCH_ROOT, extraDirs: [resultsDir] });
   const capKey = modelAloneRunKey({ task: { id: task.id }, test_version: testVer.version, setup: { id: 0, agent: AGENT }, orchestrator: { model }, claude_code: { effort: effortVal } });
-  const cap = checkModelRunCap({ key: capKey, existingRuns: existingLocal, requestedRuns: 1 });
+  const cap = checkModelRunCap({ key: capKey, existingRuns: existingSaved, requestedRuns: 1 });
   if (cap.allowed <= 0) throw new Error(cap.reason);
   const personLog = path.join(workDir, 'person.jsonl');
   const sessionId = crypto.randomUUID();
@@ -546,6 +545,7 @@ async function oneRun({ taskId, n }) {
       permission_mode: IS_CODEX ? `sandbox ${cfg.sandbox}` : IS_AGY ? `mode ${cfg.mode}, session settings (allow/deny)` : cfg.permission_mode,
       allowed_tools: cfg.allowed_tools ?? null,
       disallowed_tools: cfg.disallowed_tools ?? null,
+      effort: effortVal,
       timeout_minutes: timeoutMin,
       on_time_minutes: limits.on_time_minutes,
       session_id: sessionId,

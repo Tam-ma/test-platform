@@ -21,6 +21,23 @@ const normHash = (h) => (typeof h === 'string' && h.trim() ? h.trim().slice(0, 1
 const normAns = (a) => (typeof a === 'string' && a.trim() ? a.trim() : 'v0');
 const normPerson = (p) => (typeof p === 'string' && p.trim() ? p.trim() : null);
 
+export function normalizeAgent(r) {
+  const raw = String(r?.setup?.agent ?? r?.orchestrator?.provider ?? r?.driver ?? r?.modelProvider ?? 'claude').toLowerCase().trim();
+  if (raw === 'claude-code-with-person' || raw === 'claude-code' || raw === 'claude') return 'claude';
+  if (raw === 'codex-with-person' || raw === 'codex') return 'codex';
+  if (raw === 'antigravity-with-person' || raw === 'antigravity' || raw === 'agy') return 'antigravity';
+  return raw || 'claude';
+}
+
+export function extractEffort(r) {
+  const direct = r?.claude_code?.effort ?? r?.codex?.effort ?? r?.antigravity?.effort ?? r?.effort;
+  if (typeof direct === 'string' && direct.trim()) return direct.trim();
+  const cmd = String(r?.claude_code?.command ?? r?.codex?.command ?? r?.antigravity?.command ?? '');
+  const m = /--effort\s+([A-Za-z0-9_.-]+)/.exec(cmd);
+  if (m) return m[1];
+  return 'default';
+}
+
 export function loadTaskVersions(file = DEFAULT_VERSIONS_FILE) {
   if (!fs.existsSync(file)) return { tasks: {} };
   return readJson(file);
@@ -50,57 +67,110 @@ export function validateTaskVersions(doc) {
 }
 
 /**
- * Find the plain version entry (e.g. { version: "v4", reason: "..." }) matching what the model gets.
- * Returns null if no recorded version matches.
+ * Strict version match used when starting a run: every field (starter_sha256, request_sha256,
+ * answers_version, person_model) must be present and strictly equal to a registered version.
  */
-export function matchTaskVersion({ taskId, starterSha256 = null, requestSha256 = null, requestText = null, answersVersion = 'v0', personModel = null }, doc = loadTaskVersions()) {
+export function matchTaskVersionStrict({ taskId, starterSha256 = null, requestSha256 = null, requestText = null, answersVersion = null, personModel = null }, doc = loadTaskVersions()) {
   const list = doc?.tasks?.[taskId];
   if (!Array.isArray(list) || !list.length) return null;
   const req = normHash(requestSha256) || sha12(requestText);
   const starter = normHash(starterSha256);
-  const ans = normAns(answersVersion);
+  const ans = typeof answersVersion === 'string' && answersVersion.trim() ? answersVersion.trim() : null;
   const person = normPerson(personModel);
+  if (!req || !starter || !ans || !person) return null;
   for (const entry of list) {
-    const reqOk = !entry.request_sha256 || !req || normHash(entry.request_sha256) === req;
-    const starterOk = !entry.starter_sha256 || !starter || normHash(entry.starter_sha256) === starter;
-    const ansOk = normAns(entry.answers_version) === ans;
-    const personOk = !entry.person_model || !person || normPerson(entry.person_model) === person;
-    if (reqOk && starterOk && ansOk && personOk) return entry;
+    if (
+      normHash(entry.request_sha256) === req &&
+      normHash(entry.starter_sha256) === starter &&
+      normAns(entry.answers_version) === ans &&
+      normPerson(entry.person_model) === person
+    ) {
+      return entry;
+    }
   }
   return null;
 }
 
 /**
- * Enforce that the current task inputs match a registered plain version in config/task-versions.json.
- * Throws a clear error refusing to start if anything changed without bumping the version + reason.
+ * Historical version lookup for already-saved runs that may be missing fields (e.g. legacy runs
+ * without starter_sha256 or person_model). Returns all compatible entries; if >1 match, the run
+ * is ambiguous ("unknown") rather than guessing the first one.
  */
-export function assertTaskVersionCurrent({ taskId, starterSha256 = null, requestText = null, requestSha256 = null, answersVersion = 'v0', personModel = null, versionsFile = DEFAULT_VERSIONS_FILE }) {
+export function matchTaskVersionsHistorical({ taskId, starterSha256 = null, requestSha256 = null, requestText = null, answersVersion = 'v0', personModel = null }, doc = loadTaskVersions()) {
+  const list = doc?.tasks?.[taskId];
+  if (!Array.isArray(list) || !list.length) return [];
+  const req = normHash(requestSha256) || sha12(requestText);
+  const starter = normHash(starterSha256);
+  const ans = normAns(answersVersion);
+  const person = normPerson(personModel);
+  const matches = [];
+  for (const entry of list) {
+    const reqOk = req !== null ? normHash(entry.request_sha256) === req : true;
+    const starterOk = starter !== null ? normHash(entry.starter_sha256) === starter : true;
+    const ansOk = normAns(entry.answers_version) === ans;
+    const personOk = person !== null ? normPerson(entry.person_model) === person : true;
+    if (reqOk && starterOk && ansOk && personOk) matches.push(entry);
+  }
+  return matches;
+}
+
+/** Backwards-compatible alias: strict match when all fields are given, else unique historical match. */
+export function matchTaskVersion(params, doc = loadTaskVersions()) {
+  const strict = matchTaskVersionStrict(params, doc);
+  if (strict) return strict;
+  const hits = matchTaskVersionsHistorical(params, doc);
+  return hits.length === 1 ? hits[0] : null;
+}
+
+/**
+ * Enforce that the current task inputs match a registered plain version in config/task-versions.json.
+ * Every input field (starter, request, answers, person_model) must be present and strictly equal.
+ * Throws a clear error refusing to start if anything is missing or changed without bumping the version.
+ */
+export function assertTaskVersionCurrent({ taskId, starterSha256 = null, requestText = null, requestSha256 = null, answersVersion = null, personModel = null, versionsFile = DEFAULT_VERSIONS_FILE }) {
   const doc = loadTaskVersions(versionsFile);
   const errs = validateTaskVersions(doc);
   if (errs.length) throw new Error(`config/task-versions.json is invalid: ${errs.join('; ')}`);
-  const hit = matchTaskVersion({ taskId, starterSha256, requestText, requestSha256, answersVersion, personModel }, doc);
+  const req = normHash(requestSha256) || sha12(requestText);
+  const starter = normHash(starterSha256);
+  const ans = typeof answersVersion === 'string' && answersVersion.trim() ? answersVersion.trim() : null;
+  const person = normPerson(personModel);
+  const missing = [
+    !starter && 'starter_sha256',
+    !req && 'request_sha256',
+    !ans && 'answers_version',
+    !person && 'person_model',
+  ].filter(Boolean);
+  if (missing.length) {
+    throw new Error(`Refused to start: ${taskId} is missing required version field(s): ${missing.join(', ')}.`);
+  }
+  const hit = matchTaskVersionStrict({ taskId, starterSha256: starter, requestSha256: req, answersVersion: ans, personModel: person }, doc);
   if (!hit) {
-    const req = normHash(requestSha256) || sha12(requestText) || '?';
     throw new Error(
       `Refused to start: ${taskId} inputs changed without a new version in config/task-versions.json ` +
-      `(starter=${normHash(starterSha256) ?? 'none'}, request=${req}, answers=${normAns(answersVersion)}, person=${normPerson(personModel) ?? 'none'}). ` +
+      `(starter=${starter}, request=${req}, answers=${ans}, person=${person}). ` +
       `Add the next version (vN) with a one-sentence reason before running.`,
     );
   }
   return hit;
 }
 
-/** Resolve plain version label (e.g. "v4") for any saved run result. */
+/**
+ * Resolve plain version label (e.g. "v4") for any saved run result.
+ * Returns "unknown" when missing fields make more than one version match, and "unversioned" when none match.
+ */
 export function resolveTestVersion(result, doc = loadTaskVersions()) {
   if (typeof result?.test_version === 'string' && /^v\d+$/.test(result.test_version)) return result.test_version;
-  const hit = matchTaskVersion({
+  const hits = matchTaskVersionsHistorical({
     taskId: result?.task?.id,
     starterSha256: result?.task?.starter_sha256 ?? result?.starter_sha256 ?? null,
     requestText: result?.task?.request ?? null,
     answersVersion: result?.task?.answers_version ?? 'v0',
     personModel: result?.person_agent?.model ?? null,
   }, doc);
-  return hit?.version ?? 'unversioned';
+  if (hits.length === 1) return hits[0].version;
+  if (hits.length > 1) return 'unknown';
+  return 'unversioned';
 }
 
 /** Separate checks version (hidden tests hash/label); never bumps the test version. */
@@ -135,13 +205,63 @@ export function modelAloneRunKey(r, doc = loadTaskVersions()) {
   const task = r?.task?.id ?? r?.taskId ?? '?';
   const testVersion = resolveTestVersion(r, doc);
   const setup = String(r?.setup?.id ?? r?.setupId ?? '0');
-  const agent = r?.setup?.agent ?? r?.driver ?? r?.modelProvider ?? 'claude';
+  const agent = normalizeAgent(r);
   const model = r?.orchestrator?.model ?? r?.modelId ?? '?';
-  const effort = r?.claude_code?.effort ?? r?.effort ?? 'default';
+  const effort = extractEffort(r);
   return JSON.stringify([task, testVersion, setup, agent, model, effort]);
 }
 
 const isValidRun = (r) => r?.outcome !== 'setup_problem' && r?.outcome !== 'not_started' && !r?.dry_run;
+const S0_RESULT_RE = /^(?:daemon-)?s0__orch-.+__run-\d+\.json$/;
+
+/**
+ * Collect all saved setup-0 runs from one fixed store root (every `results*` folder under
+ * `resultsRoot`, plus any `extraDirs` such as an explicit `--results-dir`).
+ * Refuses to start (throws) if `resultsRoot` does not exist or cannot be read, or if any
+ * setup-0 result file in the store cannot be read/parsed.
+ */
+export function collectSavedModelRuns({ resultsRoot = process.env.BENCH_RESULTS_ROOT || BENCH_ROOT, extraDirs = [] } = {}) {
+  let rootEntries;
+  try {
+    rootEntries = fs.readdirSync(resultsRoot, { withFileTypes: true });
+  } catch (err) {
+    throw new Error(`Refused to start: cannot read saved runs store "${resultsRoot}" (${err?.message || err}).`);
+  }
+  const dirs = new Set();
+  for (const ent of rootEntries) {
+    if (ent.isDirectory() && /^results(?:$|[-_].*)/.test(ent.name)) {
+      dirs.add(path.resolve(resultsRoot, ent.name));
+    }
+  }
+  for (const d of extraDirs) {
+    if (d && fs.existsSync(d)) dirs.add(path.resolve(d));
+  }
+  const seen = new Set();
+  const runs = [];
+  for (const dir of [...dirs].sort()) {
+    let files;
+    try {
+      files = fs.readdirSync(dir);
+    } catch (err) {
+      throw new Error(`Refused to start: cannot read saved runs folder "${dir}" (${err?.message || err}).`);
+    }
+    for (const f of files.sort()) {
+      if (!S0_RESULT_RE.test(f)) continue;
+      const full = path.join(dir, f);
+      let r;
+      try {
+        r = readJson(full);
+      } catch (err) {
+        throw new Error(`Refused to start: cannot parse saved run "${full}" (${err?.message || err}).`);
+      }
+      const dedupKey = r?.run_id && r?.started_at ? `${r.run_id}::${r.started_at}` : full;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      runs.push(r);
+    }
+  }
+  return runs;
+}
 
 /**
  * Enforce at most `maxValid` (3) valid runs per model-alone key.

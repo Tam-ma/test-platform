@@ -231,6 +231,9 @@ export const benchmarkResults = sqliteTable('benchmark_results', {
   // Task reference
   taskId: text('task_id').notNull().references(() => testBank.id),
   starterSha256: text('starter_sha256'),
+  testVersion: text('test_version'), // plain test version, e.g. 'v3', 'v4'
+  checksVersion: text('checks_version'), // hidden checks version, separate from test_version
+  isExtra: integer('is_extra', { mode: 'boolean' }).notNull().default(false), // past the first 3 valid runs for a key
 
   // Model response
   generatedCode: text('generated_code'),

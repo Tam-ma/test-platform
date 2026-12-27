@@ -45,7 +45,7 @@ function app() {
   a.route('/v1', v1Routes)
   return a
 }
-const env = { BENCH_RAW: { put: async (k: string, v: string) => void stored.set(k, v) } }
+const env = { BENCH_RAW: { put: async (k: string, v: string) => void stored.set(k, v) }, BENCH_ALLOW_OFFICIAL_TAMMA: '1' }
 
 beforeEach(() => {
   h = createTestDb()
@@ -76,7 +76,8 @@ async function batchWithRuns() {
   const batchId = ((await res.json()) as any).data.id as string
   const out = []
   for (const f of runFiles) {
-    const r = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, f)
+    const payload = String(f.setup?.id) !== '0' ? { ...f, run_kind: 'official' } : f
+    const r = await send(plainKey, 'POST', `/v1/bench/batches/${batchId}/runs`, payload)
     out.push({ status: r.status, body: (await r.json()) as any })
   }
   return { plainKey, orgId, batchId, out }
@@ -570,6 +571,7 @@ describe('/v1/bench ingest (B2)', () => {
     const mkRun = (runId: string, overrides: Record<string, unknown>) => ({
       ...structuredClone(runFiles[0]),
       run_id: runId,
+      run_kind: 'official',
       setup: { id: 1, label: 'No playbook, Jev off' },
       orchestrator: { account: 'codex', model: 'model-x', provider: 'codex' },
       task_version: gc.version,
@@ -1162,16 +1164,18 @@ describe('/v1/bench ingest (B2)', () => {
     const chk2 = await h.db.select().from(runChecks).where(eq(runChecks.benchmarkResultId, byKey.get('amb-2')!.id))
     expect(chk2.find((c) => c.checkId === 'ambiguity:exact-split-leftover')).toMatchObject({ kind: 'ambiguity', pass: false })
 
-    // Verify comparison reports (a) askedBeforeBuilding and (b) ambiguityBehaviourPassed separately.
+    // Verify comparison reports (a) askedBeforeBuilding and (b) ambiguityBehaviourPassed separately
+    // (4th identical setup-0 run is marked extra by the max-3 cap and excluded from averages).
     const cmp = await send(plainKey, 'GET', `/v1/bench/batches/${batchId}/comparison`)
     expect(cmp.status).toBe(200)
     expect(((await cmp.json()) as { data: unknown[] }).data).toEqual([
       expect.objectContaining({
-        runs: 4,
+        runs: 3,
+        extraRuns: 1,
         askedBeforeBuilding: 2,
-        measuredAskedBeforeBuilding: 4,
+        measuredAskedBeforeBuilding: 3,
         ambiguityBehaviourPassed: 2,
-        measuredAmbiguityBehaviour: 4,
+        measuredAmbiguityBehaviour: 3,
       }),
     ])
 
@@ -1920,6 +1924,7 @@ describe('/v1/bench ingest (B2)', () => {
     const runPayload = {
       schema: 'tamma-benchmark-run/2',
       run_id: 's1__orch-astra__task-roombook-move__run-uiq',
+      run_kind: 'official',
       driver: 'ui',
       setup: { id: 1, label: 'Tamma' },
       orchestrator: { account: 'codex', model: 'gpt-6.2-astra', provider: 'codex' },
@@ -1972,6 +1977,7 @@ describe('/v1/bench ingest (B2)', () => {
     const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
     const base = {
       schema: 'tamma-benchmark-run/2',
+      run_kind: 'official',
       driver: 'ui',
       setup: { id: 1, label: 'Tamma' },
       orchestrator: { account: 'codex', model: 'gpt-6.2-astra', provider: 'codex' },
@@ -2026,6 +2032,7 @@ describe('/v1/bench ingest (B2)', () => {
     const batchId = ((await batchRes.json()) as { data: { id: string } }).data.id
     const run = (name: string, over: Record<string, unknown>) => ({
       schema: 'tamma-benchmark-run/2',
+      run_kind: 'official',
       driver: 'ui',
       run_id: `s1__orch-opus__task-roombook-move__run-${name}`,
       setup: { id: 1, label: 'Tamma' },
