@@ -383,7 +383,7 @@ export async function judgeRunAsync({
     if (Number.isFinite(deadlineMs) && remainingMs <= 5000) {
       const why = 'post-run time cap reached before judge started';
       base.attempts.push({ at: nowIso(), status: 'timeout', exit_code: null, seconds: 0, why });
-      out.judges[judge.name] = { ...base, status: 'timeout', why, seconds: 0 };
+      out.judges[judge.name] = { ...base, status: 'timeout', why, seconds: 0, raw_response: '' };
       log(`  post-run: skipped judge ${judge.name} (post-run time cap reached)`);
       continue;
     }

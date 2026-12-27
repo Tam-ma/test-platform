@@ -230,7 +230,7 @@ function readOpenCodeStream(streamFile) {
     }
     if (ev.type === 'step_finish' && ev.part) {
       const reason = String(ev.part.reason || '').toLowerCase();
-      if (reason === 'stop' || reason === 'end_turn' || reason === '') completed = true;
+      if (reason === 'stop' || reason === 'end_turn') completed = true;
       const t = ev.part.tokens || {};
       usage.input_tokens += Number(t.input) || 0;
       usage.output_tokens += Number(t.output) || 0;
@@ -640,6 +640,9 @@ async function oneRun({ taskId, n }) {
   // Hard cap: at most 3 valid runs per (task, test_version, setup, agent, model, effort),
   // checked across ALL saved result folders in the fixed store root (not just resultsDir).
   const effortVal = assertExplicitEffort(RESOLVED_EFFORT, `${AGENT}/${model}`);
+  if (IS_OPENCODE && effortVal !== 'normal') {
+    throw new Error(`Refused to start opencode/${model}: OpenCode has no configurable effort flag; effort must be "normal" (got "${effortVal}").`);
+  }
   const installedVersion = exec(cfg.cli, ['--version'], { timeoutMs: 15000 }).stdout.trim().split('\n')[0] || '';
   if (!args['allow-version-drift']) {
     assertFrozenToolVersion({ cli: cfg.cli, expectedVersion: cfg.frozen_version, actualVersion: installedVersion });
