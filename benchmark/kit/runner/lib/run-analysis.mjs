@@ -2,6 +2,7 @@
 // It reads what the run left behind (result file, app events, turn transcripts). A run that was cut,
 // failed or never started may have left only some of it: what is missing is named, never guessed.
 import { mergeSpans, timeBreakdown, turnsWithEvents, waitSpan } from './ui/person-waits.mjs';
+import { fmtTok, resolveRunModel, tokensByModelFromRun } from './metrics.mjs';
 
 const ms = (t) => (t == null ? NaN : typeof t === 'number' ? t : Date.parse(t));
 const sec = (m) => Number((m / 1000).toFixed(1));
@@ -155,18 +156,43 @@ function gaps([from, to], spans, min = 5000) {
  */
 export function whoDidWhat(result, turns) {
   const rows = new Map();
-  const add = (role, account, model, n, seconds, failed, source) => {
-    const key = JSON.stringify([role, account, model]);
-    const row = rows.get(key) ?? { role, account, model, turns: 0, failed: 0, seconds: 0, source };
+  const add = (role, account, model, n, seconds, failed, source, usage = null) => {
+    const realModel = resolveRunModel(result, { model, role, account });
+    const key = JSON.stringify([role, account, realModel]);
+    const row = rows.get(key) ?? { role, account, model: realModel, turns: 0, failed: 0, seconds: 0, input_tokens: null, cache_write_tokens: null, cache_read_tokens: null, output_tokens: null, cost_usd_est: null, source };
     row.turns += n; row.failed += failed; row.seconds = Number((row.seconds + seconds).toFixed(1));
+    if (usage) {
+      for (const f of ['input_tokens', 'cache_write_tokens', 'cache_read_tokens', 'output_tokens']) {
+        if (typeof usage[f] === 'number' && Number.isFinite(usage[f])) row[f] = (row[f] ?? 0) + usage[f];
+      }
+      if (typeof usage.cost_usd_est === 'number' && Number.isFinite(usage.cost_usd_est)) row.cost_usd_est = Number(((row.cost_usd_est ?? 0) + usage.cost_usd_est).toFixed(6));
+    }
     rows.set(key, row);
   };
-  if (turns.length) for (const x of turns) add(x.role ?? `${x.stage} (role not recorded)`, x.account, x.model, 1, sec(x.span[1] - x.span[0]), x.status === 'finished' ? 0 : 1, 'turn records');
-  else for (const u of result.ai?.by_role ?? []) add(u.role, u.account ?? null, u.model ?? null, u.turns ?? 0, u.seconds ?? 0, u.failed_turns ?? 0, 'usage in the result file');
+  const roleUsage = new Map();
+  for (const u of result.ai?.by_role ?? []) {
+    const rm = resolveRunModel(result, { model: u.model, role: u.role, account: u.account });
+    roleUsage.set(JSON.stringify([u.role, u.account ?? null, rm]), u);
+  }
+  if (turns.length) {
+    for (const x of turns) add(x.role ?? `${x.stage} (role not recorded)`, x.account, x.model, 1, sec(x.span[1] - x.span[0]), x.status === 'finished' ? 0 : 1, 'turn records');
+    for (const [k, row] of rows) {
+      const u = roleUsage.get(k);
+      if (u) {
+        row.input_tokens = u.input_tokens ?? null;
+        row.cache_write_tokens = u.cache_write_tokens ?? null;
+        row.cache_read_tokens = u.cache_read_tokens ?? null;
+        row.output_tokens = u.output_tokens ?? null;
+        row.cost_usd_est = typeof u.cost_usd_est === 'number' ? u.cost_usd_est : null;
+      }
+    }
+  } else {
+    for (const u of result.ai?.by_role ?? []) add(u.role, u.account ?? null, u.model ?? null, u.turns ?? 0, u.seconds ?? 0, u.failed_turns ?? 0, 'usage in the result file', u);
+  }
   const out = [...rows.values()];
   const person = result.person_agent;
-  if (person?.model) out.push({ role: 'simulated person', account: person.account ?? null, model: person.model, source: 'kit settings' });
-  for (const [name, j] of Object.entries(result.verdicts?.judges ?? {})) if (j?.model && j.status !== 'not_run') out.push({ role: `judge ${name}`, account: j.tool ?? null, model: j.model, source: `verdict: ${j.status ?? 'unknown'}` });
+  if (person?.model) out.push({ role: 'simulated person', account: person.account ?? null, model: person.model, input_tokens: person.input_tokens ?? null, cache_write_tokens: person.cache_write_tokens ?? null, cache_read_tokens: person.cache_read_tokens ?? null, output_tokens: person.output_tokens ?? null, cost_usd_est: typeof person.cost_usd === 'number' ? person.cost_usd : null, source: 'kit settings' });
+  for (const [name, j] of Object.entries(result.verdicts?.judges ?? {})) if (j?.model && j.status !== 'not_run') out.push({ role: `judge ${name}`, account: j.tool ?? null, model: j.model, input_tokens: j.usage?.input_tokens ?? null, cache_write_tokens: j.usage?.cache_creation_input_tokens ?? null, cache_read_tokens: j.usage?.cache_read_input_tokens ?? null, output_tokens: j.usage?.output_tokens ?? null, cost_usd_est: typeof j.usage?.cost_usd_reported === 'number' ? j.usage.cost_usd_reported : null, source: `verdict: ${j.status ?? 'unknown'}` });
   return out;
 }
 
@@ -286,6 +312,7 @@ export function analyseRun({ result, events = null, turns = null, previous = nul
     },
     machine: { ...(result.machine_load ?? {}), busy },
     models: result.stage_models ?? {},
+    tokens_by_model: tokensByModelFromRun(result),
     who: whoDidWhat(result, list),
     visual_check: events?.length ? visualCheck(events) : null,
     orchestrator_judge: { turns: judged.length, failed: judged.filter((t) => t.status === 'failed').length },
@@ -351,8 +378,14 @@ export function analysisMarkdown(a, cause = null) {
   if (T.opus_same_answers === false) out.push('- **Not a fair comparison with Opus:** its time was measured with other product answers');
   for (const f of a.failures) out.push(`- **Failure, ${f.stage ?? 'unknown stage'}:** ${f.reason || 'no reason recorded'}`);
   for (const m of a.missing) out.push(`- **Missing:** ${m}`);
-  out.push('', '## Who did what', '', 'Read from what ran, not from the settings.', '', '| Role | Account or tool | Model | Turns | Failed or cut | Time | Read from |', '|---|---|---|---|---|---|---|');
-  for (const w of a.who) out.push(`| ${cell(w.role)} | ${cell(w.account ?? 'not recorded')} | ${cell(w.model ?? 'not recorded')} | ${w.turns ?? '–'} | ${w.failed ?? '–'} | ${w.seconds == null ? '–' : t(w.seconds)} | ${cell(w.source)} |`);
+  const usd = (v) => (typeof v === 'number' && Number.isFinite(v) ? `$${v.toFixed(v < 1 ? 3 : 2)}` : '–');
+  if (a.tokens_by_model?.length) {
+    out.push('', '## Tokens per model', '', 'Cost is shown first as tokens per model (new input, written to cache, read from cache, output); dollar value is extra.', '');
+    out.push(...table(['Model', 'Turns', 'New input', 'Cache write', 'Cache read', 'Output', 'Est. cost (extra)'], a.tokens_by_model.map((m) => [
+      m.model, m.turns ?? '–', fmtTok(m.input_tokens), fmtTok(m.cache_write_tokens), fmtTok(m.cache_read_tokens), fmtTok(m.output_tokens), usd(m.cost_usd_est)])));
+  }
+  out.push('', '## Who did what', '', 'Read from what ran, not from the settings.', '', '| Role | Account or tool | Model | Turns | Failed or cut | Time | New input | Cache write | Cache read | Output | Read from | Est. cost (extra) |', '|---|---|---|---|---|---|---|---|---|---|---|---|');
+  for (const w of a.who) out.push(`| ${cell(w.role)} | ${cell(w.account ?? 'not recorded')} | ${cell(w.model ?? 'not recorded')} | ${w.turns ?? '–'} | ${w.failed ?? '–'} | ${w.seconds == null ? '–' : t(w.seconds)} | ${fmtTok(w.input_tokens)} | ${fmtTok(w.cache_write_tokens)} | ${fmtTok(w.cache_read_tokens)} | ${fmtTok(w.output_tokens)} | ${cell(w.source)} | ${usd(w.cost_usd_est)} |`);
   out.push('', '## Cause', '', (cause ?? CAUSE_TEMPLATE).trim(), '');
   if (a.steps.length) {
     out.push('## Steps in order', '', 'Each step lasts until the next one begins, so they add up to the wall time.', '');

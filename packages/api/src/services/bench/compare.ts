@@ -1,7 +1,43 @@
-import type { benchmarkResults } from '../../db/schema'
+import type { benchmarkResults, runRoleUsage } from '../../db/schema'
 import { taskHasAmbiguity } from './tasks'
 
 type Run = typeof benchmarkResults.$inferSelect
+type RoleUsage = typeof runRoleUsage.$inferSelect
+
+export interface ModelTokenRow {
+  model: string
+  newInputTokens: number
+  cacheWriteTokens: number
+  cacheReadTokens: number
+  outputTokens: number
+  costUsd: number | null
+}
+
+export interface RoleTokenRow {
+  role: string
+  model: string
+  turns: number
+  newInputTokens: number
+  cacheWriteTokens: number
+  cacheReadTokens: number
+  outputTokens: number
+  costUsd: number | null
+}
+
+function fmtTok(v: number) {
+  const n = Math.round(v)
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 100_000) return `${Math.round(n / 1000)}k`
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`
+  return String(n)
+}
+
+function formatModelTokens(rows: ModelTokenRow[]) {
+  if (!rows.length) return '—'
+  return rows
+    .map(r => `${r.model}: ${fmtTok(r.newInputTokens)} / ${fmtTok(r.cacheWriteTokens)} / ${fmtTok(r.cacheReadTokens)} / ${fmtTok(r.outputTokens)}`)
+    .join('; ')
+}
 
 function median(values: number[]) {
   if (!values.length) return null
@@ -11,7 +47,13 @@ function median(values: number[]) {
 }
 
 /** `leaked`: ids of runs whose leak audit failed (a failed `machine_leak` check). */
-export function compareRuns(runs: Run[], leaked: Set<string> = new Set()) {
+export function compareRuns(runs: Run[], leaked: Set<string> = new Set(), roleUsage: RoleUsage[] = []) {
+  const usageByResult = new Map<string, RoleUsage[]>()
+  for (const u of roleUsage) {
+    const list = usageByResult.get(u.benchmarkResultId)
+    if (list) list.push(u)
+    else usageByResult.set(u.benchmarkResultId, [u])
+  }
   const groups = new Map<string, Run[]>()
   for (const run of runs) {
     const key = JSON.stringify([run.taskId, run.modelProvider, run.setupId, run.modelId, run.agentVersion])
@@ -39,6 +81,63 @@ export function compareRuns(runs: Run[], leaked: Set<string> = new Set()) {
       }
       return false
     }
+    // Aggregate tokens per model and per role across the group (divided by group.length for per-run averages).
+    const modelMap = new Map<string, { model: string; inT: number; cwT: number; crT: number; outT: number; costMicros: number; costKnown: boolean }>()
+    const roleMap = new Map<string, { role: string; model: string; turns: number; inT: number; cwT: number; crT: number; outT: number; costMicros: number; costKnown: boolean }>()
+    const addModel = (model: string, inT: number, cwT: number, crT: number, outT: number, costMicros: number | null) => {
+      const m = model || '(unknown)'
+      const e = modelMap.get(m) ?? { model: m, inT: 0, cwT: 0, crT: 0, outT: 0, costMicros: 0, costKnown: true }
+      e.inT += inT; e.cwT += cwT; e.crT += crT; e.outT += outT
+      if (costMicros === null) e.costKnown = false
+      else e.costMicros += costMicros
+      modelMap.set(m, e)
+    }
+    const addRole = (role: string, model: string, turns: number, inT: number, cwT: number, crT: number, outT: number, costMicros: number | null) => {
+      const m = model || '(unknown)'
+      const k = `${role}\u0000${m}`
+      const e = roleMap.get(k) ?? { role, model: m, turns: 0, inT: 0, cwT: 0, crT: 0, outT: 0, costMicros: 0, costKnown: true }
+      e.turns += turns; e.inT += inT; e.cwT += cwT; e.crT += crT; e.outT += outT
+      if (costMicros === null) e.costKnown = false
+      else e.costMicros += costMicros
+      roleMap.set(k, e)
+    }
+    for (const r of group) {
+      const rows = usageByResult.get(r.id) ?? []
+      if (rows.length) {
+        for (const u of rows) {
+          const m = u.modelId || r.modelId
+          addModel(m, u.inputTokens ?? 0, u.cacheWriteTokens ?? 0, u.cacheReadTokens ?? 0, u.outputTokens ?? 0, u.costUsd)
+          addRole(u.role, m, u.turns ?? 0, u.inputTokens ?? 0, u.cacheWriteTokens ?? 0, u.cacheReadTokens ?? 0, u.outputTokens ?? 0, u.costUsd)
+        }
+      } else if (r.inputTokens !== null || r.outputTokens !== null || r.cacheReadTokens !== null || r.cacheWriteTokens !== null) {
+        addModel(r.modelId, r.inputTokens ?? 0, r.cacheWriteTokens ?? 0, r.cacheReadTokens ?? 0, r.outputTokens ?? 0, r.costUsd)
+        addRole(r.modelProvider || 'agent', r.modelId, r.turns ?? 0, r.inputTokens ?? 0, r.cacheWriteTokens ?? 0, r.cacheReadTokens ?? 0, r.outputTokens ?? 0, r.costUsd)
+      }
+    }
+    const n = group.length || 1
+    const tokensByModel: ModelTokenRow[] = [...modelMap.values()]
+      .map(e => ({
+        model: e.model,
+        newInputTokens: Math.round(e.inT / n),
+        cacheWriteTokens: Math.round(e.cwT / n),
+        cacheReadTokens: Math.round(e.crT / n),
+        outputTokens: Math.round(e.outT / n),
+        costUsd: e.costKnown ? Number((e.costMicros / n / 1e6).toFixed(4)) : null,
+      }))
+      .sort((a, b) => (b.outputTokens + b.newInputTokens) - (a.outputTokens + a.newInputTokens) || a.model.localeCompare(b.model))
+    const tokensByRole: RoleTokenRow[] = [...roleMap.values()]
+      .map(e => ({
+        role: e.role,
+        model: e.model,
+        turns: Number((e.turns / n).toFixed(1)),
+        newInputTokens: Math.round(e.inT / n),
+        cacheWriteTokens: Math.round(e.cwT / n),
+        cacheReadTokens: Math.round(e.crT / n),
+        outputTokens: Math.round(e.outT / n),
+        costUsd: e.costKnown ? Number((e.costMicros / n / 1e6).toFixed(4)) : null,
+      }))
+      .sort((a, b) => a.role.localeCompare(b.role) || a.model.localeCompare(b.model))
+
     return {
       task: first.taskId, agent: first.modelProvider, setup: first.setupId, model: first.modelId,
       agentVersion: first.agentVersion, runs: group.length,
@@ -69,6 +168,9 @@ export function compareRuns(runs: Run[], leaked: Set<string> = new Set()) {
         : 0,
       medianActiveSeconds,
       medianSeconds: medianActiveSeconds,
+      tokensPerModel: formatModelTokens(tokensByModel),
+      tokensByModel,
+      tokensByRole,
       knownCostUsd: costs.length ? costs.reduce((sum, cost) => sum + cost, 0) / 1e6 : null,
       partialCost: costs.length !== group.length || group.some(r => r.costIsPartial),
     }

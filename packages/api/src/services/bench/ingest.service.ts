@@ -1174,13 +1174,40 @@ export class BenchIngestService {
       }
     }
 
+    const isRealModel = (m: unknown): m is string =>
+      typeof m === 'string' && m.trim().length > 0 && m !== '(account default)' && m !== 'unknown' && m !== 'undefined'
+    const resolveIngestRoleModel = (role: string, account: string | null, model: string | null | undefined): string | null => {
+      if (isRealModel(model)) return model
+      const sm = (r as Record<string, unknown>).stage_models as Record<string, Record<string, unknown>> | undefined
+      const used = sm?.[role]
+      if (used && typeof used === 'object') {
+        const parsed = Object.keys(used).map((k) => {
+          const i = k.indexOf('/')
+          return i >= 0 ? { acct: k.slice(0, i), mod: k.slice(i + 1) } : { acct: null, mod: k }
+        }).filter((x) => isRealModel(x.mod))
+        if (account) {
+          const exact = parsed.filter((x) => x.acct === account)
+          if (exact.length === 1) return exact[0].mod
+        }
+        const uniq = [...new Set(parsed.map((x) => x.mod))]
+        if (uniq.length === 1) return uniq[0]
+      }
+      const rf = (r as Record<string, unknown>).role_fallbacks as { fallbacks?: Array<{ role?: string; ran_on?: string }> } | undefined
+      const fb = rf?.fallbacks?.find((f) => f?.role === role && f?.ran_on)
+      if (fb?.ran_on) {
+        const i = fb.ran_on.indexOf('/')
+        const mod = i >= 0 ? fb.ran_on.slice(i + 1) : fb.ran_on
+        if (isRealModel(mod)) return mod
+      }
+      return model ?? null
+    }
     const byRole = r.ai?.by_role ?? []
     pushChunkedInsert(runRoleUsage, byRole.map((x) => ({
             id: nanoid(),
             benchmarkResultId: id,
             role: x.role,
             accountLabel: x.account ?? null, // already a label: redactRun replaced it
-            modelId: x.model ?? null,
+            modelId: resolveIngestRoleModel(x.role, x.account ?? null, x.model),
             turns: int(x.turns),
             inputTokens: int(x.input_tokens),
             outputTokens: int(x.output_tokens),

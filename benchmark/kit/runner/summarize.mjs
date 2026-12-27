@@ -13,6 +13,7 @@ import { BENCH_ROOT, parseArgs, writeJson } from './lib/util.mjs';
 import { JUDGE_HEADINGS, QUALITY_HEADINGS } from './lib/quality.mjs';
 import { codingModelsFromResult, formatCodingModels } from './lib/role-fallbacks.mjs';
 import { correctButTooSlow, isTooSlow, isValid, passed, workPasses } from './lib/limits.mjs';
+import { aggregateTokensByModel, fmtTok, formatTokensByModel, resolveRunModel, tokensByModelFromRun } from './lib/metrics.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const dir = path.resolve(args.dir || path.join(BENCH_ROOT, 'results'));
@@ -150,7 +151,10 @@ function stats(all) {
     message_to_done_s_median: median(numbers(done.map((r) => r.wall_time_s))),
     ai_turns_mean: mean(numbers(rs.map((r) => totals(r).turns))),
     input_tokens_mean: mean(numbers(rs.map((r) => totals(r).input_tokens))),
+    cache_write_tokens_mean: mean(numbers(rs.map((r) => totals(r).cache_write_tokens ?? totals(r).cache_creation_input_tokens))),
+    cache_read_tokens_mean: mean(numbers(rs.map((r) => totals(r).cache_read_tokens ?? totals(r).cache_read_input_tokens))),
     output_tokens_mean: mean(numbers(rs.map((r) => totals(r).output_tokens))),
+    tokens_by_model_per_run: aggregateTokensByModel(rs.length ? rs : all, (rs.length || all.length) || 1),
     cost_usd_est_mean: mean(costKnown.map((r) => totals(r).cost_usd_est)),
     cost_usd_est_total: costKnown.length ? costKnown.reduce((a, r) => a + totals(r).cost_usd_est, 0) : null,
     cost_is_partial: all.some((r) => totals(r).cost_is_partial),
@@ -159,7 +163,7 @@ function stats(all) {
   };
 }
 
-const headStats = ['Runs', 'Orchestrator said done', ...judgeNames.flatMap((n) => [`${n}: task done`, `${n}: tests pass`, `${n}: quality`]), 'False "done"', 'Judges agreed', 'Kit checks pass', 'Too slow', 'Median message → done', 'Mean AI turns', 'Mean tokens in / out', 'Mean est. cost', 'Mean times it needed the person'];
+const headStats = ['Runs', 'Orchestrator said done', ...judgeNames.flatMap((n) => [`${n}: task done`, `${n}: tests pass`, `${n}: quality`]), 'False "done"', 'Judges agreed', 'Kit checks pass', 'Too slow', 'Median message → done', 'Mean AI turns', 'Tokens per model / run (new / cache-w / cache-r / out)', 'Mean times it needed the person', 'Mean est. cost (extra)'];
 const rowStats = (s) => [
   s.not_valid ? `${s.runs} (${s.not_valid} not valid, only in the cost)` : s.runs,
   frac(s.orchestrator_said_done, s.runs - s.not_valid),
@@ -173,9 +177,9 @@ const rowStats = (s) => [
   s.too_slow ? `${s.too_slow}${s.correct_but_too_slow ? ` (${s.correct_but_too_slow} correct but late)` : ''}` : '0',
   dur(s.message_to_done_s_median),
   num(s.ai_turns_mean, 1),
-  `${kTok(Math.round(s.input_tokens_mean ?? NaN))} / ${kTok(Math.round(s.output_tokens_mean ?? NaN))}`,
-  `${money(s.cost_usd_est_mean)}${s.cost_is_partial ? ' (part)' : ''}`,
+  formatTokensByModel(s.tokens_by_model_per_run),
   num(s.needed_person_mean, 1),
+  `${money(s.cost_usd_est_mean)}${s.cost_is_partial ? ' (part)' : ''}`,
 ];
 
 const bySetup = group((r) => `${r.setup?.id}|${r.orchestrator?.model}`).map(([k, rs]) => ({ key: k.split('|'), coding_model: groupCodingModels(rs), stats: stats(rs), sample: rs[0] }));
@@ -186,8 +190,9 @@ function roleStats() {
   const map = new Map();
   for (const r of runs) {
     for (const row of r.ai?.by_role || []) {
-      const k = `${r.setup?.id}|${r.orchestrator?.model}|${row.role}|${row.account}|${row.model}`;
-      if (!map.has(k)) map.set(k, { setup: r.setup?.id, orchestrator: r.orchestrator?.model, role: row.role, account: row.account, provider: row.provider, model: row.model, runs: new Set(), turns: 0, failed_turns: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, seconds: 0, cost: 0, cost_known: true });
+      const realModel = resolveRunModel(r, { model: row.model, role: row.role, account: row.account });
+      const k = `${r.setup?.id}|${r.orchestrator?.model}|${row.role}|${row.account}|${realModel}`;
+      if (!map.has(k)) map.set(k, { setup: r.setup?.id, orchestrator: r.orchestrator?.model, role: row.role, account: row.account, provider: row.provider, model: realModel, runs: new Set(), turns: 0, failed_turns: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, seconds: 0, cost: 0, cost_known: true });
       const g = map.get(k);
       g.runs.add(r.run_id);
       for (const f of ['turns', 'failed_turns', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'seconds']) g[f] += row[f] || 0;
@@ -218,6 +223,8 @@ function roleStats() {
         failed_turns_total: g.failed_turns,
         turns_per_run: g.turns / n,
         input_tokens_per_run: g.input_tokens / n,
+        cache_write_tokens_per_run: g.cache_write_tokens / n,
+        cache_read_tokens_per_run: g.cache_read_tokens / n,
         output_tokens_per_run: g.output_tokens / n,
         cache_read_tokens_total: g.cache_read_tokens,
         cache_write_tokens_total: g.cache_write_tokens,
@@ -241,8 +248,9 @@ function accountStats() {
   const map = new Map();
   for (const r of runs) {
     for (const a of r.ai?.by_account || []) {
-      const k = `${r.setup?.id}|${r.orchestrator?.model}|${a.account}|${a.model}`;
-      if (!map.has(k)) map.set(k, { setup: r.setup?.id, orchestrator_model: r.orchestrator?.model, account: a.account, provider: a.provider, model: a.model, roles: new Set(), turns: 0, failed_turns: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost: 0, cost_known: true, sources: new Set() });
+      const realModel = resolveRunModel(r, { model: a.model, role: a.roles?.[0] ?? null, account: a.account });
+      const k = `${r.setup?.id}|${r.orchestrator?.model}|${a.account}|${realModel}`;
+      if (!map.has(k)) map.set(k, { setup: r.setup?.id, orchestrator_model: r.orchestrator?.model, account: a.account, provider: a.provider, model: realModel, roles: new Set(), turns: 0, failed_turns: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, cost: 0, cost_known: true, sources: new Set() });
       const g = map.get(k);
       for (const role of a.roles || []) g.roles.add(role);
       for (const f of ['turns', 'failed_turns', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens']) g[f] += a[f] || 0;
@@ -315,18 +323,18 @@ const md = [
   '',
   '## By role (sub-agents), per setup',
   '',
-  'Each sub-agent is picked by the app from its role\'s ranking. Numbers are per run of the setup (total ÷ runs in the setup), so roles can be compared across setups.',
+  'Each sub-agent is picked by the app from its role\'s ranking. Numbers are per run of the setup (total ÷ runs in the setup), shown as tokens per model (new input, written to cache, read from cache, output) first, with estimated dollar cost as an extra column at the end.',
   '',
   table(
-    ['Setup', 'Orchestrator', 'Role', 'Account', 'Model', 'In runs', 'Turns / run', 'Tokens in / out per run', 'Time / run', 'Share of AI time', 'Est. cost / run', 'Failed turns'],
-    byRole.map((g) => [g.setup, g.orchestrator_model, g.role, g.account, g.model, frac(g.runs_it_appeared_in, g.runs_in_setup), num(g.turns_per_run, 1), `${kTok(Math.round(g.input_tokens_per_run))} / ${kTok(Math.round(g.output_tokens_per_run))}`, dur(g.seconds_per_run), pct(roleShare(g)), money(g.cost_usd_est_per_run), g.failed_turns_total]),
+    ['Setup', 'Orchestrator', 'Role', 'Account', 'Model', 'In runs', 'Turns / run', 'New input / run', 'Cache write / run', 'Cache read / run', 'Output / run', 'Time / run', 'Share of AI time', 'Failed turns', 'Est. cost / run (extra)'],
+    byRole.map((g) => [g.setup, g.orchestrator_model, g.role, g.account, g.model, frac(g.runs_it_appeared_in, g.runs_in_setup), num(g.turns_per_run, 1), fmtTok(g.input_tokens_per_run), fmtTok(g.cache_write_tokens_per_run), fmtTok(g.cache_read_tokens_per_run), fmtTok(g.output_tokens_per_run), dur(g.seconds_per_run), pct(roleShare(g)), g.failed_turns_total, money(g.cost_usd_est_per_run)]),
   ),
   '',
   '## By account and model (all runs)',
   '',
   table(
-    ['Setup', 'Orchestrator', 'Account', 'Model', 'Roles it served', 'AI turns', 'Failed turns', 'Tokens in', 'Tokens out', 'Cache read', 'Cache write', 'Est. cost', 'Cost source'],
-    byAccount.map((u) => [u.setup, u.orchestrator_model, u.account, u.model, [...u.roles].join(', ') || '–', u.turns, u.failed_turns, kTok(u.input_tokens), kTok(u.output_tokens), kTok(u.cache_read_tokens), kTok(u.cache_write_tokens), u.cost_known ? money(u.cost) : 'unknown', [...u.sources].join('; ') || '–']),
+    ['Setup', 'Orchestrator', 'Account', 'Model', 'Roles it served', 'AI turns', 'Failed turns', 'New input', 'Cache write', 'Cache read', 'Output', 'Cost source', 'Est. cost (extra)'],
+    byAccount.map((u) => [u.setup, u.orchestrator_model, u.account, u.model, [...u.roles].join(', ') || '–', u.turns, u.failed_turns, fmtTok(u.input_tokens), fmtTok(u.cache_write_tokens), fmtTok(u.cache_read_tokens), fmtTok(u.output_tokens), [...u.sources].join('; ') || '–', u.cost_known ? money(u.cost) : 'unknown']),
   ),
   '',
   'The judges\' own usage is not in these tables. It is in each results file under `verdicts.judges.<name>.usage`.',
@@ -336,7 +344,7 @@ const md = [
   'Pass/fail and quality are separate columns, never one score. **Passed** = the kit\'s checks on main all pass and the result was on time. **Too slow** = results later than the on-time limit; they are failures. Quality headings: **checks** = share of the hidden quality checks passed (for tests: share of known-bad variants the run\'s own tests catch); **judges** = mean 1-5 score of the judges. "–" = not measured (not judged yet, or the check does not apply).',
   '',
   table(
-    ['Task', 'Setup', 'Runs', 'Passed', 'Too slow', ...JUDGE_HEADINGS, 'Time (median)', 'Cost (mean)', 'Person interruptions (mean)', 'Roles used (mean distinct)', 'single_role_run'],
+    ['Task', 'Setup', 'Runs', 'Passed', 'Too slow', ...JUDGE_HEADINGS, 'Time (median)', 'Tokens per model / run (new / cache-w / cache-r / out)', 'Person interruptions (mean)', 'Roles used (mean distinct)', 'single_role_run', 'Cost (mean, extra)'],
     group((r) => `${r.task?.id}\u0000${String(r.setup?.id).padStart(3, '0')}\u0000${r.orchestrator?.model}`).map(([, rs]) => [
       rs[0].task?.id,
       `${rs[0].setup?.id} (${rs[0].orchestrator?.model})`,
@@ -345,17 +353,18 @@ const md = [
       rs.filter(isTooSlow).length,
       ...JUDGE_HEADINGS.map((h) => qualityCell(rs, h)),
       dur(median(numbers(rs.map((r) => r.wall_time_s)))),
-      money(mean(numbers(rs.map((r) => totals(r).cost_usd_est)))),
+      formatTokensByModel(aggregateTokensByModel(rs, rs.length || 1)),
       num(mean(numbers(rs.map((r) => r.needed_person?.total))), 1),
       num(mean(rs.map((r) => rolesUsed(r).distinct)), 1),
       rs.filter((r) => rolesUsed(r).single_role_run).length,
+      money(mean(numbers(rs.map((r) => totals(r).cost_usd_est)))),
     ]),
   ),
   '',
   '## Every run',
   '',
   table(
-    ['Setup', 'Orchestrator', 'Coding model', 'Task', 'Run', 'Orchestrator said done', ...judgeNames.map((n) => `Judge ${n}`), 'False "done"', 'Judges agree', 'Kit checks', 'Too slow', 'Message → done', 'AI turns', 'Tokens in / out', 'Est. cost', 'Needed the person', 'Roles used (turns)', 'Failures'],
+    ['Setup', 'Orchestrator', 'Coding model', 'Task', 'Run', 'Orchestrator said done', ...judgeNames.map((n) => `Judge ${n}`), 'False "done"', 'Judges agree', 'Kit checks', 'Too slow', 'Message → done', 'AI turns', 'Tokens per model (new / cache-w / cache-r / out)', 'Needed the person', 'Roles used (turns)', 'Failures', 'Est. cost (extra)'],
     runs.map((r) => [
       r.setup?.id,
       r.orchestrator?.model,
@@ -370,11 +379,11 @@ const md = [
       tooSlowCell(r),
       timeCell(r),
       num(totals(r).turns),
-      `${kTok(totals(r).input_tokens)} / ${kTok(totals(r).output_tokens)}`,
-      `${money(totals(r).cost_usd_est)}${totals(r).cost_is_partial ? ' (part)' : ''}`,
+      formatTokensByModel(tokensByModelFromRun(r)),
       num(r.needed_person?.total),
       rolesCell(r),
       (r.failures || []).map((f) => `${f.stage}: ${f.reason}`).join('; ') || '–',
+      `${money(totals(r).cost_usd_est)}${totals(r).cost_is_partial ? ' (part)' : ''}`,
     ]),
   ),
   '',
@@ -400,16 +409,16 @@ const md = [
   '',
 ].join('\n');
 
-const csvHead = ['run_id', 'setup', 'tamma_ai', 'jev', 'orchestrator_model', 'coding_model', 'ranking_id', 'task', 'run', 'orchestrator_said_done', 'outcome', ...judgeNames.flatMap((n) => [`${n}_task_done`, `${n}_tests_pass`, `${n}_quality`]), 'false_done', 'judges_agreed_on_done', 'kit_checks_pass', 'too_slow', 'passed', 'on_time_limit_minutes', 'ceiling_minutes', 'message_to_done_s', 'ai_turns', 'input_tokens', 'output_tokens', 'cost_usd_est', 'cost_is_partial', 'needed_person', 'distinct_roles', 'roles_used', 'single_role_run', 'failures'];
+const csvHead = ['run_id', 'setup', 'tamma_ai', 'jev', 'orchestrator_model', 'coding_model', 'ranking_id', 'task', 'run', 'orchestrator_said_done', 'outcome', ...judgeNames.flatMap((n) => [`${n}_task_done`, `${n}_tests_pass`, `${n}_quality`]), 'false_done', 'judges_agreed_on_done', 'kit_checks_pass', 'too_slow', 'passed', 'on_time_limit_minutes', 'ceiling_minutes', 'message_to_done_s', 'ai_turns', 'input_tokens', 'cache_write_tokens', 'cache_read_tokens', 'output_tokens', 'tokens_by_model', 'needed_person', 'distinct_roles', 'roles_used', 'single_role_run', 'failures', 'cost_usd_est', 'cost_is_partial'];
 const csv = [csvHead.join(',')]
   .concat(
     runs.map((r) =>
       [
         r.run_id, r.setup?.id, r.setup?.tamma_ai, r.setup?.jev, r.orchestrator?.model, codingModelCell(r), r.ranking?.id, r.task?.id, r.run_index, saidDone(r), r.outcome,
         ...judgeNames.flatMap((n) => (judged(r, n) ? [judge(r, n).task_done, judge(r, n).tests_pass, judge(r, n).quality] : ['', '', ''])),
-        r.verdicts?.false_done, r.verdicts?.agreed_on_task_done, r.kit_checks?.pass, isTooSlow(r), passed(r), onTimeLimit(r), r.ceiling_minutes, r.wall_time_s, totals(r).turns, totals(r).input_tokens, totals(r).output_tokens, totals(r).cost_usd_est, totals(r).cost_is_partial, r.needed_person?.total,
+        r.verdicts?.false_done, r.verdicts?.agreed_on_task_done, r.kit_checks?.pass, isTooSlow(r), passed(r), onTimeLimit(r), r.ceiling_minutes, r.wall_time_s, totals(r).turns, totals(r).input_tokens, totals(r).cache_write_tokens ?? totals(r).cache_creation_input_tokens ?? '', totals(r).cache_read_tokens ?? totals(r).cache_read_input_tokens ?? '', totals(r).output_tokens, formatTokensByModel(tokensByModelFromRun(r)), r.needed_person?.total,
         rolesUsed(r).distinct, rolesUsed(r).roles.map((x) => `${x.role}:${x.turns}`).join(' '), rolesUsed(r).single_role_run,
-        (r.failures || []).map((f) => `${f.stage}: ${f.reason}`).join('; '),
+        (r.failures || []).map((f) => `${f.stage}: ${f.reason}`).join('; '), totals(r).cost_usd_est, totals(r).cost_is_partial,
       ]
         .map((v) => (v === undefined || v === null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v)))
         .join(','),
