@@ -882,6 +882,7 @@ export class BenchIngestService {
       .select({
         id: benchmarkResults.id,
         rawRef: benchmarkResults.rawRef,
+        explicitExtra: benchmarkResults.explicitExtra,
         isExtra: benchmarkResults.isExtra,
       })
       .from(benchmarkResults)
@@ -1061,8 +1062,8 @@ export class BenchIngestService {
     if (this.raw) await this.raw.put(rawRef, rawText)
     const taskId = await this.taskFor(r, prov)
     const id = existing?.id ?? nanoid()
-    const initialExtra = Boolean(r.is_extra === true)
-    await this.writeRun(id, batchId, taskId, prov.starterSha256, rawRef, r, amb, Boolean(existing), initialExtra)
+    const explicitExtra = r.is_extra === true ? true : r.is_extra === false ? false : Boolean(existing?.explicitExtra)
+    await this.writeRun(id, batchId, taskId, prov.starterSha256, rawRef, r, amb, Boolean(existing), explicitExtra, explicitExtra)
     const isExtra = await this.reconcileExtraFlags(organizationId, batch.dryRun, taskId, id, r)
     await this.refreshBatch(batchId, r)
     return { status: existing ? 'replaced' : 'new', id, runKey: r.run_id, isExtra }
@@ -1192,6 +1193,7 @@ export class BenchIngestService {
     r: RunFile,
     amb: VerifiedAmbiguity,
     replacing: boolean,
+    explicitExtra: boolean,
     isExtra: boolean,
   ) {
     const t = r.ai?.totals ?? {}
@@ -1210,7 +1212,7 @@ export class BenchIngestService {
       testVersion: derived.testVersion,
       checksVersion: derived.checksVersion,
       effort: derived.effort,
-      explicitExtra: Boolean(r.is_extra === true),
+      explicitExtra,
       isExtra,
       modelId: r.orchestrator.model,
       modelName: r.orchestrator.model,

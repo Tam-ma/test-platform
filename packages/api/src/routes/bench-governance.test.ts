@@ -239,6 +239,26 @@ describe('bench governance rules (versions, Tamma import gate, max-3 cap)', () =
     expect(high2Res.status).toBe(201)
     expect(((await high2Res.json()) as { data: { isExtra: boolean } }).data.isExtra).toBe(false)
 
+    // A 3rd normal run also fits in the 3-run cap because the explicit extra consumed no slot.
+    const high3Res = await send(
+      plainKey,
+      'POST',
+      `/v1/bench/batches/${b2}/runs`,
+      baseRun({ run_id: 'r-high-3', effort: 'high', started_at: '2026-12-26T18:08:00.000Z' }),
+    )
+    expect(high3Res.status).toBe(201)
+    expect(((await high3Res.json()) as { data: { isExtra: boolean } }).data.isExtra).toBe(false)
+
+    // Re-ingesting the explicit extra with updated fields (e.g. re-score) and omitting is_extra preserves explicitExtra=true.
+    const expRescoreRes = await send(
+      plainKey,
+      'POST',
+      `/v1/bench/batches/${b2}/runs`,
+      baseRun({ run_id: 'r-high-exp', effort: 'high', wall_time_s: 321, started_at: '2026-12-26T18:05:30.000Z' }),
+    )
+    expect(expRescoreRes.status).toBe(200)
+    expect(((await expRescoreRes.json()) as { data: { isExtra: boolean } }).data.isExtra).toBe(true)
+
     const [expAfter] = await h.db.select().from(benchmarkResults).where(eq(benchmarkResults.runKey, 'r-high-exp'))
     expect(expAfter?.explicitExtra).toBe(true)
     expect(expAfter?.isExtra).toBe(true)
