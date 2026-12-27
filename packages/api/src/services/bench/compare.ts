@@ -56,7 +56,8 @@ export function compareRuns(runs: Run[], leaked: Set<string> = new Set(), roleUs
   }
   const groups = new Map<string, Run[]>()
   for (const run of runs) {
-    const key = JSON.stringify([run.taskId, run.modelProvider, run.setupId, run.modelId, run.agentVersion])
+    // Never mix different test versions (starter hash) in one average or table row.
+    const key = JSON.stringify([run.taskId, run.starterSha256 ?? null, run.modelProvider, run.setupId, run.modelId, run.agentVersion])
     const group = groups.get(key)
     if (group) group.push(run)
     else groups.set(key, [run])
@@ -139,7 +140,9 @@ export function compareRuns(runs: Run[], leaked: Set<string> = new Set(), roleUs
       .sort((a, b) => a.role.localeCompare(b.role) || a.model.localeCompare(b.model))
 
     return {
-      task: first.taskId, agent: first.modelProvider, setup: first.setupId, model: first.modelId,
+      task: first.taskId,
+      testVersion: first.starterSha256 ? first.starterSha256.slice(0, 12) : 'unversioned',
+      agent: first.modelProvider, setup: first.setupId, model: first.modelId,
       agentVersion: first.agentVersion, runs: group.length,
       // Matches kit scoring: a run only counts as passed when checks pass AND it was not too_slow/timeout.
       passed: valid.filter(r => r.compiles === true && !isTooSlow(r)).length,

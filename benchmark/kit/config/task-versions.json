@@ -1,0 +1,109 @@
+{
+  "_about": "Plain version history (v1, v2, ...) for each benchmark task. A new version is required whenever anything the tested model receives changes: the task text, the starter repo, the person's answers, or the model playing the simulated person. Hidden checks and judge rubrics are versioned separately and never bump the test version. Every version needs a one-sentence reason.",
+  "tasks": {
+    "roombook-move": [
+      {
+        "version": "v1",
+        "starter_sha256": null,
+        "request_sha256": "0efc37c26b20",
+        "answers_version": "v0",
+        "person_model": "claude-sonnet-5-5",
+        "reason": "Initial roombook-move benchmark task with Sonnet 5.5 as the simulated person."
+      },
+      {
+        "version": "v2",
+        "starter_sha256": "23ce8c43431b",
+        "request_sha256": "2d84a0a231dd",
+        "answers_version": "v0",
+        "person_model": "claude-sonnet-5-5",
+        "reason": "Updated request wording and froze the starter repository hash."
+      },
+      {
+        "version": "v3",
+        "starter_sha256": "23ce8c43431b",
+        "request_sha256": "2d84a0a231dd",
+        "answers_version": "roombook-move/2",
+        "person_model": "claude-sonnet-5-5",
+        "reason": "Added versioned product answers (roombook-move/2) with Sonnet 5.5 as the simulated person."
+      },
+      {
+        "version": "v4",
+        "starter_sha256": "23ce8c43431b",
+        "request_sha256": "2d84a0a231dd",
+        "answers_version": "roombook-move/2",
+        "person_model": "gemini-4-neon-medium",
+        "reason": "Switched the simulated person model from Sonnet 5.5 to Gemini 4 Neon (fixed by setup, not by outcome)."
+      }
+    ],
+    "tabby-currency": [
+      {
+        "version": "v1",
+        "starter_sha256": null,
+        "request_sha256": "8168aae5bb4a",
+        "answers_version": "v0",
+        "person_model": "claude-sonnet-5-5",
+        "reason": "Initial tabby-currency benchmark task with Sonnet 5.5 as the simulated person."
+      }
+    ],
+    "gridcalc-sort": [
+      {
+        "version": "v1",
+        "starter_sha256": null,
+        "request_sha256": "e28d50efe937",
+        "answers_version": "v0",
+        "person_model": "claude-sonnet-5-5",
+        "reason": "Initial gridcalc-sort benchmark task with Sonnet 5.5 as the simulated person."
+      }
+    ],
+    "gridcalc-workbook": [
+      {
+        "version": "v1",
+        "starter_sha256": null,
+        "request_sha256": "ddb16841594e",
+        "answers_version": "v0",
+        "person_model": "claude-sonnet-5-5",
+        "reason": "Initial gridcalc-workbook benchmark task with Sonnet 5.5 as the simulated person."
+      }
+    ],
+    "roombook-platform": [
+      {
+        "version": "v1",
+        "starter_sha256": null,
+        "request_sha256": "8b2448745d55",
+        "answers_version": "v0",
+        "person_model": "claude-sonnet-5-5",
+        "reason": "Initial roombook-platform benchmark task with Sonnet 5.5 as the simulated person."
+      }
+    ],
+    "expense-split": [
+      {
+        "version": "v1",
+        "starter_sha256": null,
+        "request_sha256": "c6b4a46f18a0",
+        "answers_version": "v0",
+        "person_model": null,
+        "reason": "Initial expense-split benchmark task."
+      }
+    ],
+    "sheet-ops": [
+      {
+        "version": "v1",
+        "starter_sha256": null,
+        "request_sha256": "9cda0f72170c",
+        "answers_version": "v0",
+        "person_model": null,
+        "reason": "Initial sheet-ops benchmark task."
+      }
+    ],
+    "room-recurring": [
+      {
+        "version": "v1",
+        "starter_sha256": null,
+        "request_sha256": "a3de48eef390",
+        "answers_version": "v0",
+        "person_model": null,
+        "reason": "Initial room-recurring benchmark task."
+      }
+    ]
+  }
+}

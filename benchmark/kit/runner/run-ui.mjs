@@ -62,6 +62,7 @@ import { VIDEO_METHOD, WindowRecorder } from './lib/ui/recorder.mjs';
 import { ensurePlacer, placeAndCheck, placementAllowed } from './lib/ui/placement.mjs';
 import { Observer } from './lib/ui/observer.mjs';
 import { buildPersonPrompt, resolvePersonCfg, runPerson } from './lib/ui/person.mjs';
+import { assertTaskVersionCurrent, recordInDevArchive, resolveChecksVersion, resolveRunKind } from './lib/run-governance.mjs';
 import { buildTimeline, neededPersonFromEvents, personActions, readJsonl, summarizeDefects } from './lib/ui/ui-results.mjs';
 import { applyTestsEdited, storeOf, testsEditedRefusals } from './lib/tests-edited.mjs';
 import { applyRequirementsFaults, PERSON_RULES } from './lib/ui/requirements-card.mjs';
@@ -127,6 +128,7 @@ const roles = resolveRoles(readJson(args.roles || path.join(KIT_DIR, 'config', '
 const rankingFile = args.ranking || path.join(KIT_DIR, 'config', 'ranking.json');
 const ranking = readJson(rankingFile);
 const setup = findSetup(setups, args.setup ?? 1);
+const runKind = CHECK ? { kind: 'development', isDevelopment: true, label: 'development, not a result' } : resolveRunKind({ kindArg: args.kind ?? process.env.BENCH_RUN_KIND ?? 'development', setupId: setup.id });
 // Which of the benchmark's test seats this setup signs in with (null: no Tamma AI).
 const seatKind = seatKindFor(setup);
 const orchestratorModel = roles.orchestrator.model;
@@ -404,6 +406,15 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     starter_sha256: pulled.starter_sha256,
     ...(pulled.acceptance_total !== null ? { acceptance_total: pulled.acceptance_total } : {}),
   };
+  const testVer = CHECK
+    ? null
+    : assertTaskVersionCurrent({
+        taskId: task.id,
+        starterSha256: task.starter_sha256,
+        requestText: task.request,
+        answersVersion: answersVersion(task) ?? 'v0',
+        personModel: personBase().model,
+      });
 
   const videoFile = path.join(resultsDir, `${id}.mov`);
   const timelineFile = path.join(resultsDir, `${id}.timeline.json`);
@@ -413,6 +424,11 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
     schema: 'tamma-benchmark-run/2',
     driver: 'ui',
     run_id: id,
+    run_kind: runKind.kind,
+    run_kind_label: runKind.label,
+    test_version: testVer?.version ?? null,
+    test_version_reason: testVer?.reason ?? null,
+    checks_version: resolveChecksVersion({ task: { tests_version: testsVersion(task) } }),
     dry_run: false,
     setup: { id: setup.id, label: setup.label, tamma_ai: setup.tamma_ai, jev: setup.jev, jev_context: jevContextRecord(setup), workflows: setup.workflows },
     orchestrator: { account: roles.orchestrator.account, model: roles.orchestrator.model, provider: ranking.accounts.find((a) => a.account === roles.orchestrator.account)?.driver ?? null },
@@ -1277,7 +1293,14 @@ async function oneRunInner({ taskId, n }, ctx, onSandbox = () => {}) {
       scoring_budget_s: Math.round(scoring.budgetMs / 1000),
       total_elapsed_s: totalElapsedS,
     };
+    result.run_kind = runKind.kind;
+    result.run_kind_label = runKind.label;
+    result.test_version = result.test_version ?? null;
+    result.checks_version = resolveChecksVersion(result);
     writeJson(resultFile, result);
+    if (runKind.isDevelopment && !CHECK) {
+      try { recordInDevArchive({ result, resultFile }); } catch (e) { log(`  warning: could not update dev archive index: ${e.message}`); }
+    }
     try { fs.rmSync(checkpointFile, { force: true }); } catch {}
   }
   const t = result.ai?.totals;

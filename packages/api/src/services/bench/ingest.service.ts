@@ -843,6 +843,9 @@ export class BenchIngestService {
       throw new IngestError('Not a tamma-benchmark-run/2 file', 400, parsed.success ? undefined : parsed.error.issues)
     }
     const r = parsed.data
+    if ((r as Record<string, unknown>).run_kind === 'development') {
+      throw new IngestError('Development runs are not imported into test-platform benchmarks; keep them in the local development archive.', 400)
+    }
     if (r.dry_run !== batch.dryRun) {
       throw new IngestError(`A ${r.dry_run ? 'dry' : 'real'} run cannot go into a ${batch.dryRun ? 'dry' : 'real'} batch`, 409)
     }
