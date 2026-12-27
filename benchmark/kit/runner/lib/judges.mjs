@@ -214,7 +214,7 @@ export function commandFor(judge, prompt, { cwd = null } = {}) {
     case 'claude':
       return {
         cmd: judge.bin || 'claude',
-        args: ['-p', '--model', judge.model, '--output-format', 'json', '--json-schema', schema, '--permission-mode', 'dontAsk', '--allowedTools', CLAUDE_ALLOWED.join(' '), '--strict-mcp-config', '--no-session-persistence', ...(judge.extra_args || [])],
+        args: ['-p', '--model', judge.model, ...(judge.effort ? ['--effort', String(judge.effort)] : []), '--output-format', 'json', '--json-schema', schema, '--permission-mode', 'dontAsk', '--allowedTools', CLAUDE_ALLOWED.join(' '), '--strict-mcp-config', '--no-session-persistence', ...(judge.extra_args || [])],
         input: prompt,
       };
     case 'agy': {
@@ -230,9 +230,10 @@ export function commandFor(judge, prompt, { cwd = null } = {}) {
   }
 }
 
-/** A judge's own copy of the repository as the run left it. It has no remote. */
-function copyForJudge(projectDir, dest) {
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
+/** A judge's own blinded copy of the repository as the run left it. Neutral path, no remote. */
+function copyForJudge(projectDir) {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'mithqal-judge-'));
+  const dest = path.join(parent, 'repo');
   const clone = run('git', ['clone', '--quiet', '--no-hardlinks', projectDir, dest]);
   if (!clone.ok) throw new Error(`could not copy the project for the judge: ${clone.out.trim()}`);
   git(dest, 'remote', 'remove', 'origin');
@@ -252,7 +253,7 @@ export function judgeRun({ task, projectDir, baseline, judges, workDir, enabled,
   const hasEvidence = Boolean(evidenceDir) && fs.existsSync(evidenceDir);
   const evidenceFiles = hasEvidence ? fs.readdirSync(evidenceDir).sort() : [];
   const prompt = buildJudgePrompt({ task, baselineSha: baseline?.sha ?? 'unknown', evidence: hasEvidence ? '.judge-evidence' : null });
-  const promptSha256 = crypto.createHash('sha256').update(prompt).digest('hex').slice(0, 12);
+  const promptSha256 = crypto.createHash('sha256').update(prompt).digest('hex');
   fs.mkdirSync(workDir, { recursive: true });
   const promptFile = path.join(workDir, 'judge-prompt.txt');
   fs.writeFileSync(promptFile, prompt);
@@ -283,8 +284,7 @@ export function judgeRun({ task, projectDir, baseline, judges, workDir, enabled,
     }
     const attemptAt = nowIso();
     try {
-      const stamp = Date.now().toString(36);
-      const cwd = copyForJudge(projectDir, path.join(workDir, `judge-${judge.name}-${stamp}`, 'repo'));
+      const cwd = copyForJudge(projectDir);
       const spec = commandFor(judge, prompt, { cwd });
       if (hasEvidence) {
         fs.cpSync(evidenceDir, path.join(cwd, '.judge-evidence'), { recursive: true });
@@ -324,7 +324,7 @@ export function judgeRun({ task, projectDir, baseline, judges, workDir, enabled,
     } catch (e) {
       const why = mask(String(e.message)).slice(0, 400);
       base.attempts.push({ at: attemptAt, status: 'error', exit_code: null, seconds: 0, why });
-      out.judges[judge.name] = { ...base, status: 'error', why };
+      out.judges[judge.name] = { ...base, status: 'error', why, raw_response: '' };
     }
   }
   return { ...out, ...compareVerdicts(out, kit) };
@@ -351,7 +351,7 @@ export async function judgeRunAsync({
   const hasEvidence = Boolean(evidenceDir) && fs.existsSync(evidenceDir);
   const evidenceFiles = hasEvidence ? fs.readdirSync(evidenceDir).sort() : [];
   const prompt = buildJudgePrompt({ task, baselineSha: baseline?.sha ?? 'unknown', evidence: hasEvidence ? '.judge-evidence' : null });
-  const promptSha256 = crypto.createHash('sha256').update(prompt).digest('hex').slice(0, 12);
+  const promptSha256 = crypto.createHash('sha256').update(prompt).digest('hex');
   fs.mkdirSync(workDir, { recursive: true });
   fs.writeFileSync(path.join(workDir, 'judge-prompt.txt'), prompt);
   const out = {
@@ -390,8 +390,7 @@ export async function judgeRunAsync({
     const timeoutMs = Math.min(configuredMs, remainingMs);
     const attemptAt = nowIso();
     try {
-      const stamp = Date.now().toString(36);
-      const cwd = copyForJudge(projectDir, path.join(workDir, `judge-${judge.name}-${stamp}`, 'repo'));
+      const cwd = copyForJudge(projectDir);
       const spec = commandFor(judge, prompt, { cwd });
       if (hasEvidence) {
         fs.cpSync(evidenceDir, path.join(cwd, '.judge-evidence'), { recursive: true });
@@ -410,7 +409,7 @@ export async function judgeRunAsync({
       if (r.timedOut) {
         const why = `judge timed out after ${secs}s (post-run time cap)`;
         base.attempts.push({ at: attemptAt, status: 'timeout', exit_code: r.status ?? null, seconds: secs, why });
-        out.judges[judge.name] = { ...base, status: 'timeout', why, seconds: secs };
+        out.judges[judge.name] = { ...base, status: 'timeout', why, seconds: secs, raw_response: mask(r.stdout).slice(0, 12000) };
         continue;
       }
       const verdict = r.ok ? parseVerdict(r.stdout) : null;
@@ -438,7 +437,7 @@ export async function judgeRunAsync({
     } catch (e) {
       const why = mask(String(e.message)).slice(0, 400);
       base.attempts.push({ at: attemptAt, status: 'error', exit_code: null, seconds: 0, why });
-      out.judges[judge.name] = { ...base, status: 'error', why };
+      out.judges[judge.name] = { ...base, status: 'error', why, raw_response: '' };
     }
   }
   return { ...out, ...compareVerdicts(out, kit) };

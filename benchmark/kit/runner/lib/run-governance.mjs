@@ -39,13 +39,19 @@ export function extractEffort(r) {
   return 'default';
 }
 
-/** Refuse to start a new run without an explicit non-"default" effort level. */
+/** Refuse to start a new run without an explicit valid non-"default" effort level. */
 export function assertExplicitEffort(effort, label = 'run') {
-  const val = typeof effort === 'string' ? effort.trim() : '';
+  if (typeof effort !== 'string') {
+    throw new Error(`Refused to start ${label}: effort must be set explicitly (got ${typeof effort}); "default" is not allowed.`);
+  }
+  const val = effort.trim();
   if (!val || val.toLowerCase() === 'default') {
     throw new Error(`Refused to start ${label}: effort must be set explicitly (got "${val || 'missing'}"); "default" is not allowed.`);
   }
-  return val;
+  if (!/^(minimal|low|medium|normal|high|xhigh|max)$/i.test(val)) {
+    throw new Error(`Refused to start ${label}: invalid effort "${val}" (use one of: minimal, low, medium, normal, high, xhigh, max).`);
+  }
+  return val.toLowerCase();
 }
 
 /** Refuse to start if the installed CLI version drifted from the frozen round version. */
@@ -53,7 +59,9 @@ export function assertFrozenToolVersion({ cli, expectedVersion, actualVersion })
   const expected = typeof expectedVersion === 'string' ? expectedVersion.trim() : '';
   if (!expected) return { ok: true, expected: null, actual: actualVersion ?? null };
   const actual = typeof actualVersion === 'string' ? actualVersion.trim() : '';
-  if (!actual || !actual.includes(expected)) {
+  const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tokenRe = new RegExp(`(?:^|[^0-9A-Za-z._-])v?${escaped}(?=$|[^0-9A-Za-z._-])`);
+  if (!actual || !tokenRe.test(actual)) {
     throw new Error(
       `Refused to start: frozen tool version mismatch for "${cli}" (expected "${expected}", installed "${actual || 'unknown'}"). ` +
       `Stop the round and report the tool update before running more tests.`,

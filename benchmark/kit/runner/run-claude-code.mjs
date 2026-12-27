@@ -123,17 +123,35 @@ const GIT_ENV = {
 };
 const QUOTA = /usage limit|rate limit|out of (extra )?usage|limit reached|credit balance/i;
 
-const effortArgIdx = (cfg.extra_args || []).indexOf('--effort');
-const RESOLVED_EFFORT = String(
-  args.effort ??
-  (effortArgIdx >= 0 ? cfg.extra_args[effortArgIdx + 1] : null) ??
-  cfg.effort ??
-  '',
-).trim();
+function extractEffortFromExtraArgs(extraArgs = []) {
+  for (let i = 0; i < extraArgs.length; i++) {
+    const a = String(extraArgs[i]);
+    if (a === '--effort' && i + 1 < extraArgs.length) return String(extraArgs[i + 1]).trim();
+    const m = /^model_reasoning_effort\s*=\s*"?([^"\s]+)"?$/.exec(a);
+    if (m) return m[1].trim();
+  }
+  return null;
+}
+
+function stripEffortArgs(extraArgs = []) {
+  const out = [];
+  for (let i = 0; i < extraArgs.length; i++) {
+    const a = String(extraArgs[i]);
+    if (a === '--effort') { i++; continue; }
+    if (a === '-c' && i + 1 < extraArgs.length && /^model_reasoning_effort\s*=/.test(String(extraArgs[i + 1]))) { i++; continue; }
+    if (/^model_reasoning_effort\s*=/.test(a)) continue;
+    out.push(extraArgs[i]);
+  }
+  return out;
+}
+
+const RESOLVED_EFFORT = args.effort !== undefined
+  ? args.effort
+  : (extractEffortFromExtraArgs(cfg.extra_args || []) ?? cfg.effort ?? '');
 
 /** The exact command line, minus the message text (recorded separately). */
 function claudeArgs(message, sessionArgs, settingsFile = null) {
-  const hasEffort = (cfg.extra_args || []).includes('--effort');
+  const cleanExtra = stripEffortArgs(cfg.extra_args || []);
   return [
     '-p', message,
     '--model', model,
@@ -143,18 +161,18 @@ function claudeArgs(message, sessionArgs, settingsFile = null) {
     ...sessionArgs,
     ...(cfg.allowed_tools.length ? ['--allowedTools', ...cfg.allowed_tools] : []),
     ...(cfg.disallowed_tools.length ? ['--disallowedTools', ...cfg.disallowed_tools] : []),
-    ...(!hasEffort && RESOLVED_EFFORT ? ['--effort', RESOLVED_EFFORT] : []),
-    ...(cfg.extra_args || []),
+    ...(typeof RESOLVED_EFFORT === 'string' && RESOLVED_EFFORT.trim() ? ['--effort', RESOLVED_EFFORT.trim()] : []),
+    ...cleanExtra,
   ];
 }
 
 /** Codex: the first call starts a session, each reply resumes it (`threadId` from the first call). */
 function codexArgs(message, threadId, cwd) {
-  const hasEffort = (cfg.extra_args || []).some((a) => String(a).includes('model_reasoning_effort'));
+  const cleanExtra = stripEffortArgs(cfg.extra_args || []);
   const common = [
     '--json', '-m', model,
-    ...(!hasEffort && RESOLVED_EFFORT ? ['-c', `model_reasoning_effort="${RESOLVED_EFFORT}"`] : []),
-    ...(cfg.extra_args || []),
+    ...(typeof RESOLVED_EFFORT === 'string' && RESOLVED_EFFORT.trim() ? ['-c', `model_reasoning_effort="${RESOLVED_EFFORT.trim()}"`] : []),
+    ...cleanExtra,
   ];
   return threadId
     ? ['exec', 'resume', threadId, ...common, '-c', `sandbox_mode="${cfg.sandbox}"`, message]
@@ -201,16 +219,18 @@ function readOpenCodeStream(streamFile) {
     }
     if (ev.type === 'tool_use' && ev.part) {
       const name = String(ev.part.tool || 'tool');
+      const status = String(ev.part.state?.status || '').toLowerCase();
       tools[name] = (tools[name] || 0) + 1;
       const input = ev.part.state?.input || {};
       if (name === 'bash' && input.command) bash.push(String(input.command).slice(0, 200));
-      if (['edit', 'write', 'patch', 'multiedit'].includes(name.toLowerCase())) {
+      if (['edit', 'write', 'patch', 'multiedit'].includes(name.toLowerCase()) && status !== 'error' && status !== 'failed') {
         const p = input.filePath || input.file_path || input.path;
         if (typeof p === 'string' && p.trim()) editedFiles.push(p.trim());
       }
     }
     if (ev.type === 'step_finish' && ev.part) {
-      completed = true;
+      const reason = String(ev.part.reason || '').toLowerCase();
+      if (reason === 'stop' || reason === 'end_turn' || reason === '') completed = true;
       const t = ev.part.tokens || {};
       usage.input_tokens += Number(t.input) || 0;
       usage.output_tokens += Number(t.output) || 0;
@@ -522,7 +542,7 @@ function land(projectDir) {
   record.committed_by_claude = Number(g('rev-list', '--count', 'HEAD').stdout.trim()) > 1;
   if (g('status', '--porcelain').stdout.trim()) {
     g('add', '-A');
-    const c = g('commit', '--quiet', '--no-verify', '-m', 'Claude Code: changes left in the working tree (committed by the runner)');
+    const c = g('commit', '--quiet', '--no-verify', '-m', 'Agent: changes left in the working tree (committed by the runner)');
     record.committed_by_runner = c.ok;
     if (!c.ok) record.problems.push(`commit failed: ${c.out.trim().slice(0, 300)}`);
   }
