@@ -69,6 +69,7 @@ import { estimateCost, loadPricing } from './lib/metrics.mjs';
 import { codingModels, formatCodingModels } from './lib/role-fallbacks.mjs';
 import { findSetup, loadSetups } from './lib/setups.mjs';
 import { resolvePersonCfg } from './lib/ui/person.mjs';
+import { assertTaskVersionCurrent, checkModelRunCap, collectSavedModelRuns, modelAloneRunKey, resolveChecksVersion } from './lib/run-governance.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const setups = loadSetups(args.setups);
@@ -502,15 +503,34 @@ async function oneRun({ taskId, n }) {
     starter_sha256: pulled.starter_sha256,
     ...(pulled.acceptance_total !== null ? { acceptance_total: pulled.acceptance_total } : {}),
   };
+  const testVer = assertTaskVersionCurrent({
+    taskId: task.id,
+    starterSha256: task.starter_sha256,
+    requestText: task.request,
+    answersVersion: answersVersion(localTask) ?? (localTask.clarification_answer ? 'v0' : null),
+    personModel: personCfg.model,
+  });
+  // Hard cap: at most 3 valid runs per (task, test_version, setup, agent, model, effort),
+  // checked across ALL saved result folders in the fixed store root (not just resultsDir).
+  const effortArgIdx = (cfg.extra_args || []).indexOf('--effort');
+  const effortVal = effortArgIdx >= 0 ? String(cfg.extra_args[effortArgIdx + 1] ?? 'default') : 'default';
+  const existingSaved = collectSavedModelRuns({ resultsRoot: process.env.BENCH_RESULTS_ROOT || BENCH_ROOT, extraDirs: [resultsDir] });
+  const capKey = modelAloneRunKey({ task: { id: task.id }, test_version: testVer.version, setup: { id: 0, agent: AGENT }, orchestrator: { model }, claude_code: { effort: effortVal } });
+  const cap = checkModelRunCap({ key: capKey, existingRuns: existingSaved, requestedRuns: 1 });
+  if (cap.allowed <= 0) throw new Error(cap.reason);
   const personLog = path.join(workDir, 'person.jsonl');
   const sessionId = crypto.randomUUID();
   const timeLimitS = Math.round(timeoutMin * 60);
   const onTimeLimitS = Math.round(limits.on_time_minutes * 60);
-  log(`=== ${id}  (work folder ${workDir}, pulled ${pulled.reference})`);
+  log(`=== ${id}  (${task.id} ${testVer.version}, work folder ${workDir}, pulled ${pulled.reference})`);
 
   const result = {
     schema: 'tamma-benchmark-run/2',
     run_id: id,
+    run_kind: 'official',
+    test_version: testVer.version,
+    test_version_reason: testVer.reason,
+    checks_version: resolveChecksVersion({ task: { tests_version: testsVersion(localTask) } }),
     driver: AGENT === 'claude' ? 'claude-code-with-person' : `${AGENT}-with-person`,
     dry_run: false,
     setup: { id: 0, label: AGENT === 'claude' ? setup.label : `${NAME} with the same person`, agent: AGENT, tamma_ai: setup.tamma_ai, jev: false, jev_context: null, workflows: AGENT === 'claude' ? setup.workflows : `none: plain ${NAME} CLI gets the request once, with the same simulated person` },
@@ -525,6 +545,7 @@ async function oneRun({ taskId, n }) {
       permission_mode: IS_CODEX ? `sandbox ${cfg.sandbox}` : IS_AGY ? `mode ${cfg.mode}, session settings (allow/deny)` : cfg.permission_mode,
       allowed_tools: cfg.allowed_tools ?? null,
       disallowed_tools: cfg.disallowed_tools ?? null,
+      effort: effortVal,
       timeout_minutes: timeoutMin,
       on_time_minutes: limits.on_time_minutes,
       session_id: sessionId,

@@ -15,6 +15,8 @@ export interface Env {
   ENVIRONMENT: string
   /** Private bucket for redacted benchmark results files. Optional: without it only the rows are kept. */
   BENCH_RAW?: R2Bucket
+  /** Set to '1' only when official Tamma (setup != 0) benchmark runs are explicitly released for import. */
+  BENCH_ALLOW_OFFICIAL_TAMMA?: string
 }
 
 /**

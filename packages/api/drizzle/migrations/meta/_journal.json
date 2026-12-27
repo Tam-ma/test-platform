@@ -57,6 +57,13 @@
       "when": 1797494554478,
       "tag": "0007_bench_ambiguity_scoring",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798354800000,
+      "tag": "0008_bench_versions_and_extra",
+      "breakpoints": true
     }
   ]
 }

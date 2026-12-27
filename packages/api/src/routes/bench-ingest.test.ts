@@ -63,7 +63,7 @@ function makeRunFile(runId: string) {
     run_id: runId,
     dry_run: false,
     driver: 'cli',
-    setup: { id: 1, label: 'No playbook, Jev off' },
+    setup: { id: 0, label: 'with person' },
     orchestrator: { account: 'codex', model: 'test-model', provider: 'codex' },
     task_version: tabby.version,
     starter_sha256: tabby.sha256,

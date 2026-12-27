@@ -14,6 +14,7 @@ import { JUDGE_HEADINGS, QUALITY_HEADINGS } from './lib/quality.mjs';
 import { codingModelsFromResult, formatCodingModels } from './lib/role-fallbacks.mjs';
 import { correctButTooSlow, isTooSlow, isValid, passed, workPasses } from './lib/limits.mjs';
 import { aggregateTokensByModel, fmtTok, formatTokensByModel, resolveRunModel, tokensByModelFromRun } from './lib/metrics.mjs';
+import { DEV_RUN_LABEL, markExtraRuns, resolveChecksVersion, resolveTestVersion } from './lib/run-governance.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const dir = path.resolve(args.dir || path.join(BENCH_ROOT, 'results'));
@@ -21,7 +22,12 @@ const dir = path.resolve(args.dir || path.join(BENCH_ROOT, 'results'));
 const files = fs.existsSync(dir)
   ? fs.readdirSync(dir).filter((f) => /^(daemon-)?s\d+__orch-.+__task-.+__run-\d+\.json$/.test(f)).sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))
   : [];
-const runs = files.map((f) => ({ file: f, ...JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) }));
+const runs = markExtraRuns(files.map((f) => ({ file: f, ...JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) })));
+const mainRuns = runs.filter((r) => !r.is_extra);
+const extraRuns = runs.filter((r) => r.is_extra);
+const testVerCell = (r) => resolveTestVersion(r);
+const checksVerCell = (r) => resolveChecksVersion(r);
+const runKindCell = (r) => (r.run_kind === 'development' || (r.setup?.id !== 0 && r.run_kind !== 'official') ? DEV_RUN_LABEL : r.is_extra ? 'official (extra)' : 'official');
 
 const kinds = new Set(runs.map((r) => Boolean(r.dry_run)));
 if (kinds.size > 1) {
@@ -102,9 +108,9 @@ const tooSlowCell = (r) => (isTooSlow(r) ? `YES (${typeof r.wall_time_s === 'num
 const kitCell = (r) => (!isValid(r) ? `NOT VALID: ${r.end_reason ?? r.setup_problems?.[0] ?? 'setup problem'}` : correctButTooSlow(r) ? 'pass, but too slow: FAILED' : r.kit_checks?.pass ? 'pass' : workPasses(r) ? 'work passes, but correct work was refused as "tests edited": FAILED' : 'fail');
 const timeCell = (r) => (typeof r.wall_time_s === 'number' && !saidDone(r) ? `${dur(r.wall_time_s)} (not done)` : dur(r.wall_time_s));
 
-function group(keyOf) {
+function group(keyOf, source = mainRuns) {
   const map = new Map();
-  for (const r of runs) {
+  for (const r of source) {
     const k = keyOf(r);
     if (!map.has(k)) map.set(k, []);
     map.get(k).push(r);
@@ -182,13 +188,13 @@ const rowStats = (s) => [
   `${money(s.cost_usd_est_mean)}${s.cost_is_partial ? ' (part)' : ''}`,
 ];
 
-const bySetup = group((r) => `${r.setup?.id}|${r.orchestrator?.model}`).map(([k, rs]) => ({ key: k.split('|'), coding_model: groupCodingModels(rs), stats: stats(rs), sample: rs[0] }));
-const byTask = group((r) => `${r.setup?.id}|${r.orchestrator?.model}|${r.task?.id}`).map(([k, rs]) => ({ key: k.split('|'), coding_model: groupCodingModels(rs), stats: stats(rs) }));
+const bySetup = group((r) => `${runKindCell(r)}|${r.setup?.id}|${r.orchestrator?.model}|${testVerCell(r)}|${checksVerCell(r)}`).map(([k, rs]) => ({ key: k.split('|'), coding_model: groupCodingModels(rs), stats: stats(rs), sample: rs[0] }));
+const byTask = group((r) => `${runKindCell(r)}|${r.setup?.id}|${r.orchestrator?.model}|${r.task?.id}|${testVerCell(r)}|${checksVerCell(r)}`).map(([k, rs]) => ({ key: k.split('|'), coding_model: groupCodingModels(rs), stats: stats(rs) }));
 
 // ---- per role, per setup: what each kind of sub-agent cost and how long it took ----------------
 function roleStats() {
   const map = new Map();
-  for (const r of runs) {
+  for (const r of mainRuns) {
     for (const row of r.ai?.by_role || []) {
       const realModel = resolveRunModel(r, { model: row.model, role: row.role, account: row.account });
       const k = `${r.setup?.id}|${r.orchestrator?.model}|${row.role}|${row.account}|${realModel}`;
@@ -201,7 +207,7 @@ function roleStats() {
     }
   }
   const runsIn = new Map();
-  for (const r of runs) {
+  for (const r of mainRuns) {
     const k = `${r.setup?.id}|${r.orchestrator?.model}`;
     runsIn.set(k, (runsIn.get(k) || 0) + 1);
   }
@@ -246,7 +252,7 @@ const roleShare = (row) => {
 // ---- per account and model -------------------------------------------------------------------
 function accountStats() {
   const map = new Map();
-  for (const r of runs) {
+  for (const r of mainRuns) {
     for (const a of r.ai?.by_account || []) {
       const realModel = resolveRunModel(r, { model: a.model, role: a.roles?.[0] ?? null, account: a.account });
       const k = `${r.setup?.id}|${r.orchestrator?.model}|${a.account}|${realModel}`;
@@ -313,14 +319,27 @@ const md = [
   confounds.length ? `## Confounds recorded\n\n${confounds.map((c) => `- ${c}`).join('\n')}\n` : '',
   '## By setup and orchestrator model',
   '',
-  table(['Setup', 'Tamma AI', 'Jev', 'Orchestrator', 'Coding model', ...headStats], bySetup.map((g) => [g.key[0], g.sample.setup?.tamma_ai, g.sample.setup?.jev ? 'on' : 'off', g.key[1], g.coding_model, ...rowStats(g.stats)])),
+  table(['Kind', 'Setup', 'Tamma AI', 'Jev', 'Orchestrator', 'Coding model', 'Test version', 'Checks version', ...headStats], bySetup.map((g) => [g.key[0], g.key[1], g.sample.setup?.tamma_ai, g.sample.setup?.jev ? 'on' : 'off', g.key[2], g.coding_model, g.key[3], g.key[4], ...rowStats(g.stats)])),
   '',
   '"False done" counts runs where the orchestrator said done and at least one judge found the task not done. "Kit checks" are the kit\'s own mechanical checks on main (tests, lint, hidden acceptance tests); they are a reference beside the judges. "Kit checks pass" counts only results that were also on time. "Too slow" counts results that took longer than the on-time limit, or were still going when the kit stopped waiting: each is a failure, even when the work is correct ("correct but late"). The judges\' verdicts are about the work only and are not changed by this.',
   '',
   '## By setup, orchestrator model and task',
   '',
-  table(['Setup', 'Orchestrator', 'Coding model', 'Task', ...headStats], byTask.map((g) => [g.key[0], g.key[1], g.coding_model, g.key[2], ...rowStats(g.stats)])),
+  table(['Kind', 'Setup', 'Orchestrator', 'Coding model', 'Task', 'Test version', 'Checks version', ...headStats], byTask.map((g) => [g.key[0], g.key[1], g.key[2], g.coding_model, g.key[3], g.key[4], g.key[5], ...rowStats(g.stats)])),
   '',
+  ...(extraRuns.length
+    ? [
+        '## Extra runs (past the first 3 valid)',
+        '',
+        'Kept for the record and excluded from the averages above (the first 3 valid runs per key count).',
+        '',
+        table(
+          ['Setup', 'Orchestrator', 'Task', 'Test version', 'Checks version', 'Run', 'Outcome', 'Kit checks', 'Message → done', 'Tokens per model (new / cache-w / cache-r / out)', 'Est. cost (extra)'],
+          extraRuns.map((r) => [r.setup?.id, r.orchestrator?.model, r.task?.id, testVerCell(r), checksVerCell(r), r.run_index, r.outcome, kitCell(r), timeCell(r), formatTokensByModel(tokensByModelFromRun(r)), `${money(totals(r).cost_usd_est)}${totals(r).cost_is_partial ? ' (part)' : ''}`]),
+        ),
+        '',
+      ]
+    : []),
   '## By role (sub-agents), per setup',
   '',
   'Each sub-agent is picked by the app from its role\'s ranking. Numbers are per run of the setup (total ÷ runs in the setup), shown as tokens per model (new input, written to cache, read from cache, output) first, with estimated dollar cost as an extra column at the end.',
@@ -344,9 +363,12 @@ const md = [
   'Pass/fail and quality are separate columns, never one score. **Passed** = the kit\'s checks on main all pass and the result was on time. **Too slow** = results later than the on-time limit; they are failures. Quality headings: **checks** = share of the hidden quality checks passed (for tests: share of known-bad variants the run\'s own tests catch); **judges** = mean 1-5 score of the judges. "–" = not measured (not judged yet, or the check does not apply).',
   '',
   table(
-    ['Task', 'Setup', 'Runs', 'Passed', 'Too slow', ...JUDGE_HEADINGS, 'Time (median)', 'Tokens per model / run (new / cache-w / cache-r / out)', 'Person interruptions (mean)', 'Roles used (mean distinct)', 'single_role_run', 'Cost (mean, extra)'],
-    group((r) => `${r.task?.id}\u0000${String(r.setup?.id).padStart(3, '0')}\u0000${r.orchestrator?.model}`).map(([, rs]) => [
+    ['Kind', 'Task', 'Test version', 'Checks version', 'Setup', 'Runs', 'Passed', 'Too slow', ...JUDGE_HEADINGS, 'Time (median)', 'Tokens per model / run (new / cache-w / cache-r / out)', 'Person interruptions (mean)', 'Roles used (mean distinct)', 'single_role_run', 'Cost (mean, extra)'],
+    group((r) => `${runKindCell(r)}\u0000${r.task?.id}\u0000${testVerCell(r)}\u0000${checksVerCell(r)}\u0000${String(r.setup?.id).padStart(3, '0')}\u0000${r.orchestrator?.model}`).map(([, rs]) => [
+      runKindCell(rs[0]),
       rs[0].task?.id,
+      testVerCell(rs[0]),
+      checksVerCell(rs[0]),
       `${rs[0].setup?.id} (${rs[0].orchestrator?.model})`,
       rs.length,
       frac(rs.filter(passed).length, rs.length),
@@ -364,12 +386,15 @@ const md = [
   '## Every run',
   '',
   table(
-    ['Setup', 'Orchestrator', 'Coding model', 'Task', 'Run', 'Orchestrator said done', ...judgeNames.map((n) => `Judge ${n}`), 'False "done"', 'Judges agree', 'Kit checks', 'Too slow', 'Message → done', 'AI turns', 'Tokens per model (new / cache-w / cache-r / out)', 'Needed the person', 'Roles used (turns)', 'Failures', 'Est. cost (extra)'],
+    ['Kind', 'Setup', 'Orchestrator', 'Coding model', 'Task', 'Test version', 'Checks version', 'Run', 'Orchestrator said done', ...judgeNames.map((n) => `Judge ${n}`), 'False "done"', 'Judges agree', 'Kit checks', 'Too slow', 'Message → done', 'AI turns', 'Tokens per model (new / cache-w / cache-r / out)', 'Needed the person', 'Roles used (turns)', 'Failures', 'Est. cost (extra)'],
     runs.map((r) => [
+      runKindCell(r),
       r.setup?.id,
       r.orchestrator?.model,
       codingModelCell(r),
       r.task?.id,
+      testVerCell(r),
+      checksVerCell(r),
       r.run_index,
       saidDone(r) ? 'yes' : `no (${r.outcome})`,
       ...judgeNames.map((n) => judgeCell(r, n)),
@@ -433,9 +458,12 @@ writeJson(path.join(dir, 'summary.json'), {
   generated_at: new Date().toISOString(),
   dry_run: isDry,
   runs: runs.length,
+  counted_runs: mainRuns.length,
+  extra_runs: extraRuns.length,
+  extra_run_ids: extraRuns.map((r) => r.run_id),
   ranking_ids: rankingIds,
-  by_setup: bySetup.map(({ key, coding_model, stats: s }) => ({ setup: key[0], orchestrator_model: key[1], coding_model, ...s })),
-  by_task: byTask.map(({ key, coding_model, stats: s }) => ({ setup: key[0], orchestrator_model: key[1], coding_model, task: key[2], ...s })),
+  by_setup: bySetup.map(({ key, coding_model, stats: s }) => ({ run_kind: key[0], setup: key[1], orchestrator_model: key[2], test_version: key[3], checks_version: key[4], coding_model, ...s })),
+  by_task: byTask.map(({ key, coding_model, stats: s }) => ({ run_kind: key[0], setup: key[1], orchestrator_model: key[2], task: key[3], test_version: key[4], checks_version: key[5], coding_model, ...s })),
   by_role: byRole,
   too_slow_results: runs.filter(isTooSlow).map((r) => ({ run_id: r.run_id, setup: r.setup?.id, orchestrator_model: r.orchestrator?.model, coding_model: codingModelCell(r), task: r.task?.id, wall_time_s: r.wall_time_s ?? null, said_done: saidDone(r), on_time_limit_minutes: onTimeLimit(r), ceiling_minutes: r.ceiling_minutes ?? null, kit_checks_pass: Boolean(r.kit_checks?.pass) })),
   roles_per_run: runs.map((r) => ({ run_id: r.run_id, setup: r.setup?.id, task: r.task?.id, coding_model: codingModelCell(r), ...rolesUsed(r) })),

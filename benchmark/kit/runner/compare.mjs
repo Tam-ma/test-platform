@@ -11,6 +11,7 @@ import { codingModelsFromResult, fallbackCell, formatCodingModels, roleFallbacks
 import { engineCell, engineRecord } from './lib/engine.mjs';
 import { correctButTooSlow, isTooSlow, isValid, passed, workPasses } from './lib/limits.mjs';
 import { aggregateTokensByModel, formatTokensByModel, tokensByModelFromRun } from './lib/metrics.mjs';
+import { DEV_RUN_LABEL, markExtraRuns, resolveChecksVersion, resolveTestVersion } from './lib/run-governance.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const dirs = String(args.dirs).split(',').map((d) => path.resolve(d.trim()));
@@ -127,14 +128,14 @@ const cause = (r) => {
   return f ? `${f.stage}: ${String(f.reason).slice(0, 160)}` : String(r.outcome);
 };
 
-const head = ['Tool', 'Model', 'Coding model', 'Run', 'Outcome', 'Kit pass', 'Hidden checks', 'Asked by', 'Open questions hit', 'Roles', 'Role fallbacks', 'Engine', 'Time', 'Tokens per model (new / cache-w / cache-r / out)', 'Interruptions', 'Said done but failed', 'Server done, not verified', 'Video', 'Failure cause', 'Cost (extra: AI / person / judges)'];
+const head = ['Kind', 'Tool', 'Model', 'Coding model', 'Test version', 'Checks version', 'Run', 'Outcome', 'Kit pass', 'Hidden checks', 'Asked by', 'Open questions hit', 'Roles', 'Role fallbacks', 'Engine', 'Time', 'Tokens per model (new / cache-w / cache-r / out)', 'Interruptions', 'Said done but failed', 'Server done, not verified', 'Video', 'Failure cause', 'Cost (extra: AI / person / judges)'];
 const esc = (c) => String(c ?? '–').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n/g, ' ');
 const table = (rows) => [`| ${head.join(' | ')} |`, `| ${head.map(() => '---').join(' | ')} |`, ...rows.map((r) => `| ${r.map(esc).join(' | ')} |`)].join('\n');
 
 const out = ['# Per-task comparison', '', `Folders: ${dirs.join(', ')}`, '', 'Asked by: where each clarifying question came from (workflow stage / Orchestrator / agent on its own; see runner/asked-by.mjs). "Open questions hit" is a keyword check against the task\'s open questions. **pass_by_llm_initiative** = passed, and the questions that hit the open questions came only from a model asking on its own.', ''];
 const json = [];
 for (const t of TASKS) {
-  const rs = runs.filter((r) => r.task.id === t).sort((a, b) => MODEL_ORDER.indexOf(model(a)) - MODEL_ORDER.indexOf(model(b)) || tool(a).localeCompare(tool(b)) || a.run_index - b.run_index);
+  const rs = markExtraRuns(runs.filter((r) => r.task.id === t)).sort((a, b) => resolveTestVersion(a).localeCompare(resolveTestVersion(b), 'en', { numeric: true }) || MODEL_ORDER.indexOf(model(a)) - MODEL_ORDER.indexOf(model(b)) || tool(a).localeCompare(tool(b)) || a.run_index - b.run_index);
   out.push(`## ${t}`, '');
   const rows = [];
   const groups = new Map();
@@ -145,20 +146,24 @@ for (const t of TASKS) {
     const cm = formatCodingModels(codingModelsFromResult(r));
     const falseDone = isValid(r) && saidDone(r) && !workPasses(r);
     const tokensByModel = tokensByModelFromRun(r);
-    rows.push([tool(r), model(r), cm, r.run_index, r.outcome, !isValid(r) ? 'not valid' : correctButTooSlow(r) ? 'pass, but TOO SLOW: FAILED' : r.kit_checks?.pass ? 'pass' : isTooSlow(r) ? 'FAIL, and too slow' : 'FAIL', hidden(r), `${ab.asked_by}${ab.pass_by_llm_initiative ? ' **pass_by_llm_initiative**' : ''}`, ab.open_questions_hit, ro.cell, r.setup?.id === 0 ? 'n/a' : fallbackCell(fallbacks(r)), engineCol(r), dur(r.wall_time_s), formatTokensByModel(tokensByModel), interruptions(r), falseDone ? 'YES' : 'no', serverDoneNotVerified(r) ? 'YES' : 'no', r.video?.path ?? r.video?.file ?? (typeof r.video === 'string' ? r.video : '–'), cause(r), `${money(c.total)} (${r.antigravity ? 'AI unknown' : money(c.ai)} / ${money(c.person)} / ${money(c.judges)})${quotaUsed(r)}`]);
-    json.push({ task: t, tool: tool(r), model: model(r), coding_model: cm, run: r.run_index, file: r._file, outcome: r.outcome, kit_pass: Boolean(r.kit_checks?.pass), too_slow: isTooSlow(r), passed: passed(r), on_time_limit_minutes: r.on_time_limit_minutes ?? null, ceiling_minutes: r.ceiling_minutes ?? null, hidden: hidden(r), asked_by: ab.asked_by, open_questions: ab.open_questions, pass_by_llm_initiative: ab.pass_by_llm_initiative, questions: ab.questions, steps: ab.steps, roles: ro, role_fallbacks: fallbacks(r), engine: engine(r), engine_mismatch: Boolean(engine(r)?.engine_mismatch), wall_time_s: r.wall_time_s, tokens_by_model: tokensByModel, cost: c, interruptions: r.needed_person ?? null, said_done_but_failed: falseDone, server_done_not_verified: serverDoneNotVerified(r), cause: cause(r) });
-    const k = `${tool(r)}|${model(r)}`;
+    const tv = resolveTestVersion(r);
+    const cv = resolveChecksVersion(r);
+    const kind = r.run_kind === 'development' || (r.setup?.id !== 0 && r.run_kind !== 'official') ? DEV_RUN_LABEL : r.is_extra ? 'official (extra)' : 'official';
+    rows.push([kind, tool(r), model(r), cm, tv, cv, r.run_index, r.outcome, !isValid(r) ? 'not valid' : correctButTooSlow(r) ? 'pass, but TOO SLOW: FAILED' : r.kit_checks?.pass ? 'pass' : isTooSlow(r) ? 'FAIL, and too slow' : 'FAIL', hidden(r), `${ab.asked_by}${ab.pass_by_llm_initiative ? ' **pass_by_llm_initiative**' : ''}`, ab.open_questions_hit, ro.cell, r.setup?.id === 0 ? 'n/a' : fallbackCell(fallbacks(r)), engineCol(r), dur(r.wall_time_s), formatTokensByModel(tokensByModel), interruptions(r), falseDone ? 'YES' : 'no', serverDoneNotVerified(r) ? 'YES' : 'no', r.video?.path ?? r.video?.file ?? (typeof r.video === 'string' ? r.video : '–'), cause(r), `${money(c.total)} (${r.antigravity ? 'AI unknown' : money(c.ai)} / ${money(c.person)} / ${money(c.judges)})${quotaUsed(r)}`]);
+    json.push({ task: t, test_version: tv, checks_version: cv, run_kind: kind, is_extra: Boolean(r.is_extra), tool: tool(r), model: model(r), coding_model: cm, run: r.run_index, file: r._file, outcome: r.outcome, kit_pass: Boolean(r.kit_checks?.pass), too_slow: isTooSlow(r), passed: passed(r), on_time_limit_minutes: r.on_time_limit_minutes ?? null, ceiling_minutes: r.ceiling_minutes ?? null, hidden: hidden(r), asked_by: ab.asked_by, open_questions: ab.open_questions, pass_by_llm_initiative: ab.pass_by_llm_initiative, questions: ab.questions, steps: ab.steps, roles: ro, role_fallbacks: fallbacks(r), engine: engine(r), engine_mismatch: Boolean(engine(r)?.engine_mismatch), wall_time_s: r.wall_time_s, tokens_by_model: tokensByModel, cost: c, interruptions: r.needed_person ?? null, said_done_but_failed: falseDone, server_done_not_verified: serverDoneNotVerified(r), cause: cause(r) });
+    // Never mix different test versions or checks versions in one summary row.
+    const k = `${kind}|${tool(r)}|${model(r)}|${tv}|${cv}`;
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push({ r, c, falseDone, ab });
   }
   out.push(table(rows), '', '**Summary**', '');
-  const sh = ['Tool', 'Model', 'Runs', 'Passed', 'Too slow', 'Said done but failed', 'pass_by_llm_initiative', 'Median time', 'Tokens per model / run (new / cache-w / cache-r / out)', 'Interruptions (total)', 'Total cost (extra)'];
+  const sh = ['Kind', 'Tool', 'Model', 'Test version', 'Checks version', 'Runs', 'Passed', 'Too slow', 'Said done but failed', 'pass_by_llm_initiative', 'Median time', 'Tokens per model / run (new / cache-w / cache-r / out)', 'Interruptions (total)', 'Total cost (extra)'];
   const srows = [...groups].map(([k, g]) => {
-    const [tl, m] = k.split('|');
+    const [kd, tl, m, tv, cv] = k.split('|');
     const ok = g.filter((x) => isValid(x.r));
     const times = ok.map((x) => x.r.wall_time_s).filter((x) => typeof x === 'number').sort((a, b) => a - b);
     const tokRows = aggregateTokensByModel(ok.length ? ok.map((x) => x.r) : g.map((x) => x.r), (ok.length || g.length) || 1);
-    return [tl, m, ok.length < g.length ? `${g.length} (${g.length - ok.length} not valid, only in the cost)` : g.length, `${ok.filter((x) => passed(x.r)).length}/${ok.length}`, ok.filter((x) => isTooSlow(x.r)).length, g.filter((x) => x.falseDone).length, ok.filter((x) => x.ab.pass_by_llm_initiative).length, dur(times[Math.floor(times.length / 2)]), formatTokensByModel(tokRows), ok.reduce((a, x) => a + (x.r.needed_person?.total ?? 0), 0), money(g.reduce((a, x) => a + x.c.total, 0))];
+    return [kd, tl, m, tv, cv, ok.length < g.length ? `${g.length} (${g.length - ok.length} not valid, only in the cost)` : g.length, `${ok.filter((x) => passed(x.r)).length}/${ok.length}`, ok.filter((x) => isTooSlow(x.r)).length, g.filter((x) => x.falseDone).length, ok.filter((x) => x.ab.pass_by_llm_initiative).length, dur(times[Math.floor(times.length / 2)]), formatTokensByModel(tokRows), ok.reduce((a, x) => a + (x.r.needed_person?.total ?? 0), 0), money(g.reduce((a, x) => a + x.c.total, 0))];
   });
   out.push([`| ${sh.join(' | ')} |`, `| ${sh.map(() => '---').join(' | ')} |`, ...srows.map((r) => `| ${r.map(esc).join(' | ')} |`)].join('\n'), '');
 }
