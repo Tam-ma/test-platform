@@ -1,8 +1,43 @@
-import type { benchmarkResults, runRoleUsage } from '../../db/schema'
+import type { benchmarkResults, judgeReviews, runRoleUsage } from '../../db/schema'
 import { taskHasAmbiguity } from './tasks'
 
 type Run = typeof benchmarkResults.$inferSelect
 type RoleUsage = typeof runRoleUsage.$inferSelect
+type JudgeReviewRow = typeof judgeReviews.$inferSelect
+
+export const TASK_DESCRIPTIONS: Record<string, string> = {
+  'roombook-move': 'Move single and recurring room bookings across times, days, and time zones while keeping calendar UIDs intact, and fix two London night-desk bugs.',
+  'tabby-currency': 'Add multi-currency expense conversion and rounding to an expense splitter and fix two bugs, including stale reads on Cloudflare Workers.',
+  'gridcalc-sort': 'Add Excel-like A→Z / Z→A row sorting with header detection and stable ties to a spreadsheet app, and fix two reported formula bugs.',
+  'gridcalc-workbook': 'Extend a spreadsheet app to multi-sheet workbooks with cross-sheet formulas, named ranges, and repair of a broken customer file migration.',
+  'roombook-platform': 'Add room approvals, waitlists, weekly quotas, legacy import, and utilization reporting to Roombook, and fix a Monday double-booking race.',
+  'expense-split': 'Split shared expenses with exact amounts and leftover-cent rules.',
+  'sheet-ops': 'Implement core spreadsheet operations and formula evaluation.',
+  'room-recurring': 'Add recurring room bookings and RFC 5545 calendar feeds.',
+}
+
+export function taskDescriptionOf(taskId: string): string | null {
+  const slug = taskId.split('@')[0]
+  return TASK_DESCRIPTIONS[slug] ?? null
+}
+
+function modelVendor(model: string | null | undefined): string | null {
+  const m = String(model ?? '').toLowerCase()
+  if (!m) return null
+  if (m.includes('claude') || m.includes('opus') || m.includes('sonnet') || m.includes('haiku') || m.includes('fable')) return 'anthropic'
+  if (m.includes('gemini') || m.includes('neon') || m.includes('carbon') || m.includes('hydrogen') || m.includes('helium')) return 'google'
+  if (m.includes('gpt') || m.includes('codex') || m.includes('astra') || m.includes('sol') || m.includes('terra') || m.includes('luna')) return 'openai'
+  if (m.includes('kimi')) return 'moonshot'
+  if (m.includes('glm')) return 'zhipu'
+  if (m.includes('deepseek')) return 'deepseek'
+  return null
+}
+
+export function isSelfJudged(testedModel: string | null | undefined, judgeModel: string | null | undefined): boolean {
+  const tv = modelVendor(testedModel)
+  const jv = modelVendor(judgeModel)
+  return Boolean(tv && jv && tv === jv)
+}
 
 export interface ModelTokenRow {
   model: string
@@ -47,12 +82,23 @@ function median(values: number[]) {
 }
 
 /** `leaked`: ids of runs whose leak audit failed (a failed `machine_leak` check). */
-export function compareRuns(runs: Run[], leaked: Set<string> = new Set(), roleUsage: RoleUsage[] = []) {
+export function compareRuns(
+  runs: Run[],
+  leaked: Set<string> = new Set(),
+  roleUsage: RoleUsage[] = [],
+  judges: JudgeReviewRow[] = [],
+) {
   const usageByResult = new Map<string, RoleUsage[]>()
   for (const u of roleUsage) {
     const list = usageByResult.get(u.benchmarkResultId)
     if (list) list.push(u)
     else usageByResult.set(u.benchmarkResultId, [u])
+  }
+  const judgesByResult = new Map<string, JudgeReviewRow[]>()
+  for (const j of judges) {
+    const list = judgesByResult.get(j.benchmarkResultId)
+    if (list) list.push(j)
+    else judgesByResult.set(j.benchmarkResultId, [j])
   }
   const groups = new Map<string, Run[]>()
   for (const run of runs) {
@@ -150,16 +196,30 @@ export function compareRuns(runs: Run[], leaked: Set<string> = new Set(), roleUs
       }))
       .sort((a, b) => a.role.localeCompare(b.role) || a.model.localeCompare(b.model))
 
+    // Judges evaluate correctness of the work, not speed; compare against checks correctness (`compiles`).
+    const checkJudgeDisagreements = valid.filter((r) => {
+      if (r.compiles === null) return false
+      const checksCorrect = r.compiles === true
+      const js = (judgesByResult.get(r.id) ?? []).filter((j) => j.status === 'judged' && j.taskDone !== null)
+      return js.some((j) => j.taskDone !== checksCorrect)
+    }).length
+    const selfJudgedRuns = valid.filter((r) =>
+      (judgesByResult.get(r.id) ?? []).some((j) => j.status === 'judged' && isSelfJudged(r.modelId, j.judgeModel)),
+    ).length
+
     return {
       runKind: 'official',
       task: first.taskId,
+      taskDescription: taskDescriptionOf(first.taskId),
       testVersion: first.testVersion ?? 'unversioned',
       checksVersion: first.checksVersion ?? 'unversioned',
       agent: first.modelProvider, setup: first.setupId, model: first.modelId,
       agentVersion: first.agentVersion, runs: group.length, extraRuns,
-      // Matches kit scoring: a run only counts as passed when checks pass AND it was not too_slow/timeout.
+      // Checks decide "passed"; judges give quality. Disagreements are tracked separately.
       passed: valid.filter(r => r.compiles === true && !isTooSlow(r)).length,
       checksPassed: valid.filter(r => r.compiles === true).length,
+      checkJudgeDisagreements,
+      selfJudgedRuns,
       onTime: valid.filter(r => r.tooSlow === false && !isTooSlow(r)).length,
       tooSlow: valid.filter(r => isTooSlow(r)).length,
       measuredPasses: valid.filter(r => r.compiles !== null).length,

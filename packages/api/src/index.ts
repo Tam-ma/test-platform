@@ -11,12 +11,19 @@ export interface Env {
   DB: D1Database
   KV: KVNamespace
   JWT_SECRET: string
-  RESEND_API_KEY?: string
   ENVIRONMENT: string
   /** Private bucket for redacted benchmark results files. Optional: without it only the rows are kept. */
   BENCH_RAW?: R2Bucket
   /** Set to '1' only when official Tamma (setup != 0) benchmark runs are explicitly released for import. */
   BENCH_ALLOW_OFFICIAL_TAMMA?: string
+  /** Hamza Labs Auth OIDC settings (values set per environment / Worker secret, never in public code). */
+  OIDC_ISSUER?: string
+  OIDC_CLIENT_ID?: string
+  OIDC_CLIENT_SECRET?: string
+  APP_ORIGIN?: string
+  API_ORIGIN?: string
+  ALLOWED_OIDC_SUBS?: string
+  DEFAULT_ORG_ID?: string
 }
 
 /**
@@ -35,19 +42,26 @@ export interface HonoContext {
 
 const app = new Hono<HonoContext>()
 
-// CORS configuration for frontend
+// CORS configuration: allow only APP_ORIGIN; allow localhost only in development.
 app.use('/*', cors({
-  origin: (origin) => {
-    // Allow requests from frontend dev server and production
-    const allowedOrigins = [
-      'http://localhost:3100',
-      'http://localhost:3000',
-      'http://localhost:5173',
-      'http://localhost:5174',
-    ]
-    return allowedOrigins.includes(origin) ? origin : allowedOrigins[0]
+  origin: (origin, c) => {
+    if (!origin) return ''
+    const allowed = new Set<string>()
+    const configured = c.env?.APP_ORIGIN?.trim()
+    if (configured) {
+      try {
+        allowed.add(new URL(configured).origin)
+      } catch {
+        // ignore invalid APP_ORIGIN
+      }
+    }
+    if ((c.env?.ENVIRONMENT || 'development') === 'development') {
+      allowed.add('http://localhost:3100')
+      allowed.add('http://localhost:3000')
+    }
+    return allowed.has(origin) ? origin : ''
   },
-  credentials: true, // Enable cookies for JWT refresh tokens
+  credentials: true, // Enable cookies for OIDC session
   allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowHeaders: ['Content-Type', 'Authorization', 'X-API-Key'],
   exposeHeaders: ['Set-Cookie'],
@@ -63,14 +77,9 @@ app.use('*', async (c, next) => {
 // Health check endpoint
 app.get('/', (c) => {
   return c.json({
-    message: 'AIBaaS API - AI Benchmarking as a Service',
+    message: 'Mithqal API',
     version: '1.0.0',
     environment: c.env.ENVIRONMENT || 'development',
-    endpoints: {
-      auth: '/auth',
-      apiKeys: '/api-keys',
-      models: '/models',
-    },
     status: 'healthy',
   })
 })

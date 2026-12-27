@@ -1,9 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  output: 'export',
   reactStrictMode: true,
-  typedRoutes: true,
+  images: { unoptimized: true },
   env: {
-    API_BASE_URL: process.env.API_BASE_URL || 'http://localhost:3000/api',
+    NEXT_PUBLIC_API_BASE_URL: process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:3187',
   },
 }
 

@@ -11,11 +11,11 @@ import { Hono, type Context } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import { createHash } from 'node:crypto'
 import { and, eq, inArray } from 'drizzle-orm'
-import { benchmarkResults, benchmarkRuns, runChecks, runMedia, runRoleUsage } from '../db/schema'
+import { benchmarkResults, benchmarkRuns, judgeReviews, runChecks, runEvents, runMedia, runRoleUsage } from '../db/schema'
 import { z } from 'zod'
 import { requireScope } from '../middleware/auth.middleware'
 import { getFrozenTask } from '../services/bench/tasks'
-import { compareRuns } from '../services/bench/compare'
+import { compareRuns, isSelfJudged, taskDescriptionOf } from '../services/bench/compare'
 import { BenchIngestService, IngestError } from '../services/bench/ingest.service'
 import type { HonoContext } from '../index'
 
@@ -47,6 +47,7 @@ benchRoutes.post('/batches', requireScope('bench:ingest'), zValidator('json', ba
 })
 
 benchRoutes.get('/batches', requireScope('bench:read'), async (c) => {
+  c.header('Cache-Control', 'private, no-store')
   return c.json({ data: await service(c).listBatches(c.get('activeOrgId')!) })
 })
 
@@ -107,6 +108,7 @@ benchRoutes.post('/batches/:id/runs', requireScope('bench:ingest'), async (c) =>
 
 benchRoutes.get('/batches/:id/runs', requireScope('bench:read'), async (c) => {
   try {
+    c.header('Cache-Control', 'private, no-store')
     return c.json({ data: await service(c).listRuns(c.get('activeOrgId')!, c.req.param('id')) })
   } catch (e) {
     if (e instanceof IngestError) return c.json({ error: e.message }, e.status)
@@ -132,10 +134,64 @@ benchRoutes.get('/batches/:id/comparison', requireScope('bench:read'), async (c)
         .where(and(inArray(benchmarkResults.runId, batchIds), eq(runChecks.kind, 'machine_leak'), eq(runChecks.pass, false)))).map(x => x.id))
       : new Set<string>()
     const selectedIds = selected.map(r => r.id)
-    const roleUsage = selectedIds.length
-      ? await c.get('db').select().from(runRoleUsage).where(inArray(runRoleUsage.benchmarkResultId, selectedIds))
-      : []
-    return c.json({ data: compareRuns(selected, leaked, roleUsage) })
+    // Chunk IN(...) queries below D1's 100-bind-parameter limit.
+    const CHUNK = 90
+    const roleUsage: Array<typeof runRoleUsage.$inferSelect> = []
+    const judges: Array<typeof judgeReviews.$inferSelect> = []
+    for (let i = 0; i < selectedIds.length; i += CHUNK) {
+      const slice = selectedIds.slice(i, i + CHUNK)
+      const [ru, jr] = await Promise.all([
+        c.get('db').select().from(runRoleUsage).where(inArray(runRoleUsage.benchmarkResultId, slice)),
+        c.get('db').select().from(judgeReviews).where(inArray(judgeReviews.benchmarkResultId, slice)),
+      ])
+      roleUsage.push(...ru)
+      judges.push(...jr)
+    }
+    c.header('Cache-Control', 'private, no-store')
+    return c.json({ data: compareRuns(selected, leaked, roleUsage, judges) })
+  } catch (e) {
+    if (e instanceof IngestError) return c.json({ error: e.message }, e.status)
+    throw e
+  }
+})
+
+/** Full detail for a single run: checks, role usage, events, and complete judge verdicts. */
+benchRoutes.get('/batches/:id/runs/:resultId', requireScope('bench:read'), async (c) => {
+  try {
+    const orgId = c.get('activeOrgId')!
+    const batchId = c.req.param('id')
+    const resultId = c.req.param('resultId')
+    const batch = await service(c).getBatch(orgId, batchId)
+    if (!batch) return c.json({ error: 'Batch not found' }, 404)
+    const [run] = await c.get('db').select().from(benchmarkResults)
+      .where(and(eq(benchmarkResults.id, resultId), eq(benchmarkResults.runId, batchId)))
+    if (!run) return c.json({ error: 'Run not found' }, 404)
+    const [checks, roleUsage, events, rawJudges] = await Promise.all([
+      c.get('db').select().from(runChecks).where(eq(runChecks.benchmarkResultId, run.id)),
+      c.get('db').select().from(runRoleUsage).where(eq(runRoleUsage.benchmarkResultId, run.id)),
+      c.get('db').select().from(runEvents).where(eq(runEvents.benchmarkResultId, run.id)),
+      c.get('db').select().from(judgeReviews).where(eq(judgeReviews.benchmarkResultId, run.id)),
+    ])
+    // Judges evaluate correctness of the work, not speed; compare against checks correctness (`compiles`).
+    const checksCorrect = run.compiles === true
+    const judges = rawJudges.map((j) => ({
+      ...j,
+      quality: typeof j.score === 'number' ? j.score / 100 : null,
+      scores: j.criticalIssues ? (() => { try { return JSON.parse(j.criticalIssues) } catch { return null } })() : null,
+      selfJudged: isSelfJudged(run.modelId, j.judgeModel),
+      disagreesWithChecks: run.compiles !== null && j.status === 'judged' && j.taskDone !== null ? j.taskDone !== checksCorrect : null,
+    }))
+    c.header('Cache-Control', 'private, no-store')
+    return c.json({
+      data: {
+        run: { ...run, taskDescription: taskDescriptionOf(run.taskId) },
+        checks,
+        roleUsage,
+        events,
+        judges,
+        checkJudgeDisagreement: judges.some((j) => j.disagreesWithChecks === true),
+      },
+    })
   } catch (e) {
     if (e instanceof IngestError) return c.json({ error: e.message }, e.status)
     throw e
