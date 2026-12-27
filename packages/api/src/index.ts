@@ -11,7 +11,6 @@ export interface Env {
   DB: D1Database
   KV: KVNamespace
   JWT_SECRET: string
-  RESEND_API_KEY?: string
   ENVIRONMENT: string
   /** Private bucket for redacted benchmark results files. Optional: without it only the rows are kept. */
   BENCH_RAW?: R2Bucket

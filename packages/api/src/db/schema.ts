@@ -626,3 +626,28 @@ export type InsertModelUsage = typeof modelUsage.$inferInsert
 
 export type SystemConfig = typeof systemConfig.$inferSelect
 export type InsertSystemConfig = typeof systemConfig.$inferInsert
+
+/**
+ * Mithqal OIDC pending sign-in requests (strongly consistent in D1; single-use via DELETE ... RETURNING).
+ */
+export const oidcRequests = sqliteTable('oidc_requests', {
+  stateSha256: text('state_sha256').primaryKey(),
+  browserSha256: text('browser_sha256').notNull(),
+  issuer: text('issuer').notNull(),
+  verifier: text('verifier').notNull(),
+  nonce: text('nonce').notNull(),
+  createdAt: integer('created_at').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+})
+
+/**
+ * Mithqal OIDC sessions (strongly consistent in D1 for immediate revocation on logout).
+ */
+export const oidcSessions = sqliteTable('oidc_sessions', {
+  tokenSha256: text('token_sha256').primaryKey(),
+  sub: text('sub').notNull(),
+  issuer: text('issuer').notNull(),
+  orgId: text('org_id').notNull(),
+  createdAt: integer('created_at').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+})

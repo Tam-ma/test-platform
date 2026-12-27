@@ -35,7 +35,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser({
           id: data.user.id,
           email: data.user.id,
-          fullName: 'Mithqal Owner',
+          name: 'Mithqal Owner',
           emailVerified: true,
           createdAt: '',
           updatedAt: '',

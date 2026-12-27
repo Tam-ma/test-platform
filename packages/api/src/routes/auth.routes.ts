@@ -2,8 +2,8 @@
  * Authentication routes — Hamza Labs Auth (OpenID Connect) only.
  *
  * Local email/password login, registration, password reset, and email verification
- * are intentionally removed. Only Hamza Labs Auth subjects listed in ALLOWED_OIDC_SUBS
- * receive a Mithqal session.
+ * are intentionally removed. Pending OIDC state and sessions are stored in strongly
+ * consistent D1 tables (`oidc_requests`, `oidc_sessions`).
  */
 
 import { Hono } from 'hono'
@@ -27,7 +27,6 @@ const authRoutes = new Hono<HonoContext>()
  * Starts an OIDC Authorization Code + PKCE sign-in with Hamza Labs Auth.
  */
 authRoutes.get('/oidc/start', async (c) => {
-  if (!c.env.KV) return c.json({ error: 'Session storage unavailable' }, 503)
   let config
   try {
     config = loadOidcConfig(c.env)
@@ -36,7 +35,7 @@ authRoutes.get('/oidc/start', async (c) => {
   }
   try {
     const existingBrowser = readCookie(c.req.header('Cookie'), oidcBrowserCookieName(config.apiOrigin))
-    const { url, browserCookie } = await buildAuthorizationRedirect(config, c.env.KV, existingBrowser)
+    const { url, browserCookie } = await buildAuthorizationRedirect(config, c.get('db'), existingBrowser)
     c.header('Set-Cookie', browserCookie)
     c.header('Cache-Control', 'no-store')
     return c.redirect(url, 303)
@@ -50,7 +49,6 @@ authRoutes.get('/oidc/start', async (c) => {
  * Handles the top-level redirect back from Hamza Labs Auth.
  */
 authRoutes.get('/oidc/callback', async (c) => {
-  if (!c.env.KV) return c.json({ error: 'Session storage unavailable' }, 503)
   let config
   try {
     config = loadOidcConfig(c.env)
@@ -60,7 +58,7 @@ authRoutes.get('/oidc/callback', async (c) => {
   const secure = config.apiOrigin.startsWith('https:')
   const clearBrowser = buildCookie(oidcBrowserCookieName(config.apiOrigin), '', 0, secure)
   const browserCookie = readCookie(c.req.header('Cookie'), oidcBrowserCookieName(config.apiOrigin))
-  const res = await completeOidcCallback(config, c.env.KV, {
+  const res = await completeOidcCallback(config, c.get('db'), {
     state: c.req.query('state') ?? null,
     code: c.req.query('code') ?? null,
     error: c.req.query('error') ?? null,
@@ -82,7 +80,7 @@ authRoutes.get('/oidc/callback', async (c) => {
  * Returns the active Hamza Labs Auth session, or 401 when signed out.
  */
 authRoutes.get('/me', async (c) => {
-  const session = await readSessionFromRequest(c.req.header('Cookie'), c.env)
+  const session = await readSessionFromRequest(c.req.header('Cookie'), c.env, c.get('db'))
   if (!session) return c.json({ error: 'Authentication required' }, 401)
   c.header('Cache-Control', 'private, no-store')
   return c.json({
@@ -97,15 +95,15 @@ authRoutes.get('/me', async (c) => {
 
 /**
  * POST /auth/logout
- * Revokes the active session cookie in KV. Requires matching Origin for CSRF protection.
+ * Revokes the active session in D1. Requires matching Origin when APP_ORIGIN is configured (CSRF protection).
  */
 authRoutes.post('/logout', async (c) => {
   const origin = c.req.header('Origin')
   const appOrigin = c.env.APP_ORIGIN?.trim()
-  if (appOrigin && origin && origin !== appOrigin) {
+  if (appOrigin && origin !== appOrigin) {
     return c.json({ error: 'Cross-origin logout rejected' }, 403)
   }
-  await revokeSessionFromRequest(c.req.header('Cookie'), c.env)
+  await revokeSessionFromRequest(c.req.header('Cookie'), c.env, c.get('db'))
   const apiOrigin = c.env.API_ORIGIN?.trim() || 'http://localhost:3187'
   const secure = apiOrigin.startsWith('https:')
   c.header('Set-Cookie', buildCookie(sessionCookieName(apiOrigin), '', 0, secure))

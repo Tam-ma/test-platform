@@ -196,11 +196,12 @@ export function compareRuns(
       }))
       .sort((a, b) => a.role.localeCompare(b.role) || a.model.localeCompare(b.model))
 
+    // Judges evaluate correctness of the work, not speed; compare against checks correctness (`compiles`).
     const checkJudgeDisagreements = valid.filter((r) => {
       if (r.compiles === null) return false
-      const runPassed = r.compiles === true && !isTooSlow(r)
+      const checksCorrect = r.compiles === true
       const js = (judgesByResult.get(r.id) ?? []).filter((j) => j.status === 'judged' && j.taskDone !== null)
-      return js.some((j) => j.taskDone !== runPassed)
+      return js.some((j) => j.taskDone !== checksCorrect)
     }).length
     const selfJudgedRuns = valid.filter((r) =>
       (judgesByResult.get(r.id) ?? []).some((j) => j.status === 'judged' && isSelfJudged(r.modelId, j.judgeModel)),

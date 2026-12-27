@@ -176,7 +176,20 @@ describe('Mithqal Hamza Labs Auth OIDC & fail-closed access control', () => {
     )
     expect(ingestRes.status).toBe(403)
 
-    // Logout revokes session
+    // Missing Origin header on POST /auth/logout is rejected (CSRF protection)
+    const missingOriginOut = await app().request('/auth/logout', { method: 'POST', headers: { Cookie: sessionCookie } }, env)
+    expect(missingOriginOut.status).toBe(403)
+
+    // Replaying the same OIDC callback state is rejected (strongly consistent single-use D1)
+    const replayRes = await app().request(
+      `/auth/oidc/callback?state=${encodeURIComponent(state)}&code=good-code`,
+      { headers: { Cookie: browserCookie } },
+      env,
+    )
+    expect(replayRes.status).toBe(303)
+    expect(replayRes.headers.get('Location')).toBe('https://qa.mithqal.dev/login?signin=expired')
+
+    // Logout with matching Origin revokes session immediately in D1
     const outRes = await app().request(
       '/auth/logout',
       { method: 'POST', headers: { Cookie: sessionCookie, Origin: 'https://qa.mithqal.dev' } },

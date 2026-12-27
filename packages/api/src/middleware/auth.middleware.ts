@@ -188,7 +188,7 @@ export async function requireAPIKeyOrOidcSession(c: Ctx, next: Next) {
   if (c.req.header('X-API-Key')) {
     return requireAPIKey(c, next)
   }
-  const session = await readSessionFromRequest(c.req.header('Cookie'), c.env)
+  const session = await readSessionFromRequest(c.req.header('Cookie'), c.env, c.get('db'))
   if (!session) {
     return c.json({ error: 'Authentication required' }, 401)
   }

@@ -132,12 +132,19 @@ benchRoutes.get('/batches/:id/comparison', requireScope('bench:read'), async (c)
         .where(and(inArray(benchmarkResults.runId, batchIds), eq(runChecks.kind, 'machine_leak'), eq(runChecks.pass, false)))).map(x => x.id))
       : new Set<string>()
     const selectedIds = selected.map(r => r.id)
-    const roleUsage = selectedIds.length
-      ? await c.get('db').select().from(runRoleUsage).where(inArray(runRoleUsage.benchmarkResultId, selectedIds))
-      : []
-    const judges = selectedIds.length
-      ? await c.get('db').select().from(judgeReviews).where(inArray(judgeReviews.benchmarkResultId, selectedIds))
-      : []
+    // Chunk IN(...) queries below D1's 100-bind-parameter limit.
+    const CHUNK = 90
+    const roleUsage: Array<typeof runRoleUsage.$inferSelect> = []
+    const judges: Array<typeof judgeReviews.$inferSelect> = []
+    for (let i = 0; i < selectedIds.length; i += CHUNK) {
+      const slice = selectedIds.slice(i, i + CHUNK)
+      const [ru, jr] = await Promise.all([
+        c.get('db').select().from(runRoleUsage).where(inArray(runRoleUsage.benchmarkResultId, slice)),
+        c.get('db').select().from(judgeReviews).where(inArray(judgeReviews.benchmarkResultId, slice)),
+      ])
+      roleUsage.push(...ru)
+      judges.push(...jr)
+    }
     return c.json({ data: compareRuns(selected, leaked, roleUsage, judges) })
   } catch (e) {
     if (e instanceof IngestError) return c.json({ error: e.message }, e.status)
@@ -162,13 +169,14 @@ benchRoutes.get('/batches/:id/runs/:resultId', requireScope('bench:read'), async
       c.get('db').select().from(runEvents).where(eq(runEvents.benchmarkResultId, run.id)),
       c.get('db').select().from(judgeReviews).where(eq(judgeReviews.benchmarkResultId, run.id)),
     ])
-    const runPassed = run.compiles === true && run.tooSlow !== true && run.outcome !== 'timeout'
+    // Judges evaluate correctness of the work, not speed; compare against checks correctness (`compiles`).
+    const checksCorrect = run.compiles === true
     const judges = rawJudges.map((j) => ({
       ...j,
       quality: typeof j.score === 'number' ? j.score / 100 : null,
       scores: j.criticalIssues ? (() => { try { return JSON.parse(j.criticalIssues) } catch { return null } })() : null,
       selfJudged: isSelfJudged(run.modelId, j.judgeModel),
-      disagreesWithChecks: run.compiles !== null && j.status === 'judged' && j.taskDone !== null ? j.taskDone !== runPassed : null,
+      disagreesWithChecks: run.compiles !== null && j.status === 'judged' && j.taskDone !== null ? j.taskDone !== checksCorrect : null,
     }))
     return c.json({
       data: {

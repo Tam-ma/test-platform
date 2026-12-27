@@ -9,6 +9,13 @@
  *   new accounts get no access by themselves.
  */
 
+import { and, eq, gt } from 'drizzle-orm'
+import type { DrizzleD1Database } from 'drizzle-orm/d1'
+import type * as schema from '../db/schema'
+import { oidcRequests, oidcSessions } from '../db/schema'
+
+type DB = DrizzleD1Database<typeof schema>
+
 export interface OidcEnv {
   OIDC_ISSUER?: string
   OIDC_CLIENT_ID?: string
@@ -17,7 +24,6 @@ export interface OidcEnv {
   API_ORIGIN?: string
   ALLOWED_OIDC_SUBS?: string
   DEFAULT_ORG_ID?: string
-  KV?: KVNamespace
 }
 
 export interface OidcConfig {
@@ -47,7 +53,9 @@ export interface MithqalSession {
 export class OidcError extends Error {}
 
 const MINUTES_5 = 300_000
+const TEN_MINUTES_MS = 600_000
 const TEN_MINUTES_S = 600
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000
 const SESSION_TTL_S = 24 * 60 * 60
 const SKEW_MS = 60_000
 const MAX_TOKEN_AGE_MS = 600_000
@@ -367,7 +375,7 @@ export async function exchangeCodeForSubject(
 
 export async function buildAuthorizationRedirect(
   config: OidcConfig,
-  kv: KVNamespace,
+  db: DB,
   existingBrowserCookie: string | null,
 ): Promise<{ url: string; browserCookie: string }> {
   const provider = await discoverProvider(config)
@@ -375,13 +383,16 @@ export async function buildAuthorizationRedirect(
   const state = randomToken()
   const nonce = randomToken()
   const verifier = randomToken()
-  const stateKey = `oidc_req:${await sha256Hex(state)}`
-  const browserHash = await sha256Hex(browser)
-  await kv.put(
-    stateKey,
-    JSON.stringify({ browserHash, issuer: config.issuer, verifier, nonce, createdAt: Date.now() }),
-    { expirationTtl: TEN_MINUTES_S },
-  )
+  const now = Date.now()
+  await db.insert(oidcRequests).values({
+    stateSha256: await sha256Hex(state),
+    browserSha256: await sha256Hex(browser),
+    issuer: config.issuer,
+    verifier,
+    nonce,
+    createdAt: now,
+    expiresAt: now + TEN_MINUTES_MS,
+  })
   const redirectUri = `${config.apiOrigin}/auth/oidc/callback`
   const authUrl = new URL(provider.authorization)
   authUrl.searchParams.set('response_type', 'code')
@@ -401,25 +412,21 @@ export async function buildAuthorizationRedirect(
 
 export async function completeOidcCallback(
   config: OidcConfig,
-  kv: KVNamespace,
+  db: DB,
   params: { state: string | null; code: string | null; error: string | null; browserCookie: string | null },
 ): Promise<{ ok: true; sessionCookie: string; session: MithqalSession } | { ok: false; outcome: 'expired' | 'cancelled' | 'failed' | 'no_account' }> {
   if (!params.state || !TOKEN_RE.test(params.state)) return { ok: false, outcome: 'expired' }
-  const stateKey = `oidc_req:${await sha256Hex(params.state)}`
-  const raw = await kv.get(stateKey)
-  // Always delete single-use state immediately.
-  await kv.delete(stateKey)
-  if (!raw) return { ok: false, outcome: 'expired' }
-  let reqRow: { browserHash: string; issuer: string; verifier: string; nonce: string }
-  try {
-    reqRow = JSON.parse(raw)
-  } catch {
-    return { ok: false, outcome: 'expired' }
-  }
+  const now = Date.now()
+  // Atomic single-use consumption in strongly consistent D1.
+  const [reqRow] = await db
+    .delete(oidcRequests)
+    .where(and(eq(oidcRequests.stateSha256, await sha256Hex(params.state)), gt(oidcRequests.expiresAt, now)))
+    .returning()
+  if (!reqRow) return { ok: false, outcome: 'expired' }
   if (
     !params.browserCookie ||
     !TOKEN_RE.test(params.browserCookie) ||
-    !equalInConstantTime(await sha256Hex(params.browserCookie), reqRow.browserHash) ||
+    !equalInConstantTime(await sha256Hex(params.browserCookie), reqRow.browserSha256) ||
     reqRow.issuer !== config.issuer
   ) {
     return { ok: false, outcome: 'expired' }
@@ -455,10 +462,15 @@ export async function completeOidcCallback(
     sub,
     issuer: config.issuer,
     orgId: config.defaultOrgId,
-    createdAt: Date.now(),
+    createdAt: now,
   }
-  await kv.put(`session:${await sha256Hex(sessionToken)}`, JSON.stringify(session), {
-    expirationTtl: SESSION_TTL_S,
+  await db.insert(oidcSessions).values({
+    tokenSha256: await sha256Hex(sessionToken),
+    sub: session.sub,
+    issuer: session.issuer,
+    orgId: session.orgId,
+    createdAt: now,
+    expiresAt: now + SESSION_TTL_MS,
   })
   const secure = config.apiOrigin.startsWith('https:')
   return {
@@ -471,41 +483,41 @@ export async function completeOidcCallback(
 export async function readSessionFromRequest(
   cookieHeader: string | undefined,
   env: OidcEnv,
+  db: DB,
 ): Promise<MithqalSession | null> {
-  if (!env.KV) return null
   const apiOrigin = env.API_ORIGIN?.trim() || 'http://localhost:3187'
   const token =
     readCookie(cookieHeader, sessionCookieName(apiOrigin)) ??
     readCookie(cookieHeader, '__Host-mithqal-session') ??
     readCookie(cookieHeader, 'mithqal-session-local')
   if (!token || !TOKEN_RE.test(token)) return null
-  const raw = await env.KV.get(`session:${await sha256Hex(token)}`)
-  if (!raw) return null
-  try {
-    const parsed = JSON.parse(raw) as MithqalSession
-    if (!parsed?.sub || !parsed?.orgId) return null
-    // Re-check allowlist on every request so removing a sub revokes access immediately.
-    const allowed = new Set(
-      (env.ALLOWED_OIDC_SUBS ?? '')
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    )
-    if (!allowed.has(parsed.sub)) return null
-    return parsed
-  } catch {
-    return null
-  }
+  const [row] = await db
+    .select()
+    .from(oidcSessions)
+    .where(and(eq(oidcSessions.tokenSha256, await sha256Hex(token)), gt(oidcSessions.expiresAt, Date.now())))
+  if (!row) return null
+  // Re-check allowlist on every request so removing a sub revokes access immediately.
+  const allowed = new Set(
+    (env.ALLOWED_OIDC_SUBS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  )
+  if (!allowed.has(row.sub)) return null
+  return { sub: row.sub, issuer: row.issuer, orgId: row.orgId, createdAt: row.createdAt }
 }
 
-export async function revokeSessionFromRequest(cookieHeader: string | undefined, env: OidcEnv): Promise<void> {
-  if (!env.KV) return
+export async function revokeSessionFromRequest(
+  cookieHeader: string | undefined,
+  env: OidcEnv,
+  db: DB,
+): Promise<void> {
   const apiOrigin = env.API_ORIGIN?.trim() || 'http://localhost:3187'
   const token =
     readCookie(cookieHeader, sessionCookieName(apiOrigin)) ??
     readCookie(cookieHeader, '__Host-mithqal-session') ??
     readCookie(cookieHeader, 'mithqal-session-local')
   if (token && TOKEN_RE.test(token)) {
-    await env.KV.delete(`session:${await sha256Hex(token)}`)
+    await db.delete(oidcSessions).where(eq(oidcSessions.tokenSha256, await sha256Hex(token)))
   }
 }
