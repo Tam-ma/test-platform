@@ -6,7 +6,7 @@
  * as the underlying features come online.
  */
 import { Hono } from 'hono'
-import { requireAPIKey } from '../middleware/auth.middleware'
+import { requireAPIKey, requireAPIKeyOrOidcSession } from '../middleware/auth.middleware'
 import { ModelConfigService } from '../services/model-config.service'
 import { OrganizationService } from '../services/organization.service'
 import type { HonoContext } from '../index'
@@ -14,12 +14,17 @@ import { benchRoutes } from './bench.routes'
 
 const v1Routes = new Hono<HonoContext>()
 
-// Authenticate every v1 request with an API key...
-v1Routes.use('*', requireAPIKey)
-// ...and fail closed if the key is not tied to an organization.
+// Authenticate /v1/bench with either API key or Hamza Labs Auth OIDC session;
+// other programmatic v1 endpoints require an API key.
+v1Routes.use('/bench/*', requireAPIKeyOrOidcSession)
+v1Routes.use('/me', requireAPIKey)
+v1Routes.use('/models', requireAPIKey)
+v1Routes.use('/models/*', requireAPIKey)
+v1Routes.use('/usage', requireAPIKey)
+// ...and fail closed if the credential is not tied to an organization.
 v1Routes.use('*', async (c, next) => {
   if (!c.get('activeOrgId')) {
-    return c.json({ error: 'API key is not associated with an organization' }, 403)
+    return c.json({ error: 'Credential is not associated with an organization' }, 403)
   }
   return next()
 })

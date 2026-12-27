@@ -1,35 +1,31 @@
 'use client';
 
-import { AuthProvider } from '@/contexts/AuthContext';
+import { AuthProvider, useAuth } from '@/contexts/AuthContext';
 import { ProtectedRoute } from '@/components/auth/ProtectedRoute';
-import { AuthIndicator } from '@/components/layout/AuthIndicator';
-import { SessionWarningModal } from '@/components/modals/SessionWarningModal';
-import { useAuth } from '@/contexts/AuthContext';
 
 function DashboardHeader() {
-  const { refreshToken, logout } = useAuth();
+  const { user, logout } = useAuth();
 
   return (
     <header className="bg-white shadow-xs">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex justify-between items-center h-16">
           <div className="flex items-center">
-            <img
-              src="/logo.png"
-              alt="Logo"
-              className="h-8 w-8 object-contain"
-            />
-            <span className="ml-2 text-xl font-semibold text-gray-900">
-              Tamma Test Platform
-            </span>
+            <img src="/logo.png" alt="Mithqal" className="h-8 w-8 object-contain" />
+            <span className="ml-2 text-xl font-semibold text-gray-900">Mithqal</span>
           </div>
-          <AuthIndicator />
+          <div className="flex items-center gap-4 text-sm text-gray-700">
+            {user && <span className="font-mono text-xs text-gray-500">{user.id}</span>}
+            <button
+              type="button"
+              onClick={logout}
+              className="rounded-sm border px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50"
+            >
+              Sign out
+            </button>
+          </div>
         </div>
       </div>
-      <SessionWarningModal
-        onStaySignedIn={refreshToken}
-        onSignOut={logout}
-      />
     </header>
   );
 }

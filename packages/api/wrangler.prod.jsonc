@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mithqal-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "routes": [
+    { "pattern": "api.mithqal.dev", "custom_domain": true }
+  ],
+  "vars": {
+    "ENVIRONMENT": "production",
+    "OIDC_ISSUER": "https://auth.hamzalabs.dev",
+    "OIDC_CLIENT_ID": "f6a7b8c9-0d1e-4f2a-b3c4-d5e6f7a8b910",
+    "APP_ORIGIN": "https://mithqal.dev",
+    "API_ORIGIN": "https://api.mithqal.dev"
+  },
+  "r2_buckets": [
+    { "binding": "BENCH_RAW", "bucket_name": "mithqal-raw" }
+  ],
+  "kv_namespaces": [
+    { "binding": "KV", "id": "REPLACE_WITH_PROD_KV_ID" }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "mithqal-d1",
+      "database_id": "REPLACE_WITH_PROD_D1_ID",
+      "migrations_dir": "drizzle/migrations"
+    }
+  ]
+}

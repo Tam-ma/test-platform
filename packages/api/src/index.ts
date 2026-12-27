@@ -17,6 +17,14 @@ export interface Env {
   BENCH_RAW?: R2Bucket
   /** Set to '1' only when official Tamma (setup != 0) benchmark runs are explicitly released for import. */
   BENCH_ALLOW_OFFICIAL_TAMMA?: string
+  /** Hamza Labs Auth OIDC settings (values set per environment / Worker secret, never in public code). */
+  OIDC_ISSUER?: string
+  OIDC_CLIENT_ID?: string
+  OIDC_CLIENT_SECRET?: string
+  APP_ORIGIN?: string
+  API_ORIGIN?: string
+  ALLOWED_OIDC_SUBS?: string
+  DEFAULT_ORG_ID?: string
 }
 
 /**
@@ -37,17 +45,20 @@ const app = new Hono<HonoContext>()
 
 // CORS configuration for frontend
 app.use('/*', cors({
-  origin: (origin) => {
-    // Allow requests from frontend dev server and production
+  origin: (origin, c) => {
     const allowedOrigins = [
+      'https://mithqal.dev',
+      'https://qa.mithqal.dev',
       'http://localhost:3100',
       'http://localhost:3000',
       'http://localhost:5173',
       'http://localhost:5174',
     ]
-    return allowedOrigins.includes(origin) ? origin : allowedOrigins[0]
+    const configured = c.env?.APP_ORIGIN?.trim()
+    if (configured && !allowedOrigins.includes(configured)) allowedOrigins.push(configured)
+    return origin && allowedOrigins.includes(origin) ? origin : ''
   },
-  credentials: true, // Enable cookies for JWT refresh tokens
+  credentials: true, // Enable cookies for OIDC session
   allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowHeaders: ['Content-Type', 'Authorization', 'X-API-Key'],
   exposeHeaders: ['Set-Cookie'],
@@ -63,14 +74,9 @@ app.use('*', async (c, next) => {
 // Health check endpoint
 app.get('/', (c) => {
   return c.json({
-    message: 'AIBaaS API - AI Benchmarking as a Service',
+    message: 'Mithqal API',
     version: '1.0.0',
     environment: c.env.ENVIRONMENT || 'development',
-    endpoints: {
-      auth: '/auth',
-      apiKeys: '/api-keys',
-      models: '/models',
-    },
     status: 'healthy',
   })
 })

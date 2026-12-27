@@ -6,6 +6,7 @@
 import type { Context, Next } from 'hono'
 import { extractTokenFromHeader, verifyToken, type DecodedToken } from '../utils/jwt'
 import { APIKeyService } from '../services/api-key.service'
+import { readSessionFromRequest, type MithqalSession } from '../services/oidc.service'
 import type { HonoContext } from '../index'
 
 // `c` must accept every route's Context<HonoContext, P, I>. Using `string`
@@ -17,6 +18,7 @@ declare module 'hono' {
   interface ContextVariableMap {
     user?: DecodedToken
     apiKey?: any
+    oidcSession?: MithqalSession
   }
 }
 
@@ -179,20 +181,40 @@ export async function requireAuthOrAPIKey(c: Ctx, next: Next) {
 }
 
 /**
+ * Accepts either a scoped API key (`X-API-Key`) or a valid Hamza Labs Auth OIDC session cookie.
+ * OIDC browser sessions are read-only (`bench:read`); ingest and pull still require scoped API keys.
+ */
+export async function requireAPIKeyOrOidcSession(c: Ctx, next: Next) {
+  if (c.req.header('X-API-Key')) {
+    return requireAPIKey(c, next)
+  }
+  const session = await readSessionFromRequest(c.req.header('Cookie'), c.env)
+  if (!session) {
+    return c.json({ error: 'Authentication required' }, 401)
+  }
+  c.set('oidcSession', session)
+  c.set('activeOrgId', session.orgId)
+  await next()
+}
+
+/**
  * Check if user has required scope
- * Must be used after requireAuth or requireAPIKey
+ * Must be used after requireAuth, requireAPIKey, or requireAPIKeyOrOidcSession
  */
 export function requireScope(scope: string) {
   return async (c: Ctx, next: Next) => {
     const user = c.get('user')
     const apiKey = c.get('apiKey')
+    const oidcSession = c.get('oidcSession')
 
-    if (user) {
-      // For JWT auth, we might store scopes in the token or fetch from DB
-      // For now, we'll assume all authenticated users have access
+    if (oidcSession) {
+      if (scope !== 'bench:read') {
+        return c.json({ error: `Insufficient permissions. Required scope: ${scope}` }, 403)
+      }
+      await next()
+    } else if (user) {
       await next()
     } else if (apiKey) {
-      // Check if API key has the required scope
       const apiKeyService = new APIKeyService({
         db: c.get('db'),
       })
