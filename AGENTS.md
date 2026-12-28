@@ -104,8 +104,8 @@ the benchmark judges remain Fable and Neon, and saved benchmark runs are not re-
 - **Documentation:** drafted with OpenCode (`opencode-go/glm-5.4` by default) and checked by Kimi
   (`opencode-go/kimi-k3.1-pro`) and the author.
 - **OpenCode safety:** OpenCode acts without asking for confirmation, so run it only inside a
-  throwaway copy: no git remotes, read-only for reviews, no push, no credentials, and never pass
-  hidden benchmark answers in prompts.
+  throwaway copy: no git remotes, read-only for reviews, no push, no credentials, and never give
+  OpenCode access to hidden benchmark answers (neither in prompts nor in the throwaway copy).
 - **Unavailable model:** if a required model is unavailable or out of quota, stop and report, or
   wait. Never swap models silently.
 
