@@ -70,6 +70,19 @@ export function assertFrozenToolVersion({ cli, expectedVersion, actualVersion })
   return { ok: true, expected, actual };
 }
 
+/** Build OpenCode CLI args; always includes --standalone so it never attaches to a shared OpenCode service. */
+export function buildOpenCodeArgs({ model, message, sessionId = null, extraArgs = [] }) {
+  return [
+    'run',
+    '--standalone',
+    '--format', 'json',
+    '--model', model,
+    ...(sessionId ? ['--session', sessionId] : []),
+    ...extraArgs,
+    message,
+  ];
+}
+
 export function loadTaskVersions(file = DEFAULT_VERSIONS_FILE) {
   if (!fs.existsSync(file)) return { tasks: {} };
   return readJson(file);
