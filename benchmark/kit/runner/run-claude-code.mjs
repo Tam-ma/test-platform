@@ -69,7 +69,7 @@ import { estimateCost, loadPricing } from './lib/metrics.mjs';
 import { codingModels, formatCodingModels } from './lib/role-fallbacks.mjs';
 import { findSetup, loadSetups } from './lib/setups.mjs';
 import { resolvePersonCfg } from './lib/ui/person.mjs';
-import { assertExplicitEffort, assertFrozenToolVersion, assertTaskVersionCurrent, checkModelRunCap, collectSavedModelRuns, modelAloneRunKey, resolveChecksVersion } from './lib/run-governance.mjs';
+import { assertExplicitEffort, assertFrozenToolVersion, assertTaskVersionCurrent, buildOpenCodeArgs, checkModelRunCap, collectSavedModelRuns, modelAloneRunKey, resolveChecksVersion } from './lib/run-governance.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const setups = loadSetups(args.setups);
@@ -179,16 +179,9 @@ function codexArgs(message, threadId, cwd) {
     : ['exec', ...common, '-s', cfg.sandbox, '-C', cwd, message];
 }
 
-/** OpenCode: first call starts a session, each reply continues it via --session <id>. */
+/** OpenCode: first call starts a session, each reply continues it via --session <id>. Always --standalone so it never attaches to a shared OpenCode service. */
 function opencodeArgs(message, sessionId) {
-  return [
-    'run',
-    '--format', 'json',
-    '--model', model,
-    ...(sessionId ? ['--session', sessionId] : []),
-    ...(cfg.extra_args || []),
-    message,
-  ];
+  return buildOpenCodeArgs({ model, message, sessionId, extraArgs: cfg.extra_args || [] });
 }
 
 /** Read one `opencode run --format json` transcript into readStream's shape. */
@@ -643,7 +636,8 @@ async function oneRun({ taskId, n }) {
   if (IS_OPENCODE && effortVal !== 'normal') {
     throw new Error(`Refused to start opencode/${model}: OpenCode has no configurable effort flag; effort must be "normal" (got "${effortVal}").`);
   }
-  const installedVersion = exec(cfg.cli, ['--version'], { timeoutMs: 15000 }).stdout.trim().split('\n')[0] || '';
+  const versionArgs = IS_OPENCODE ? ['--standalone', '--version'] : ['--version'];
+  const installedVersion = exec(cfg.cli, versionArgs, { timeoutMs: 15000 }).stdout.trim().split('\n')[0] || '';
   if (!args['allow-version-drift']) {
     assertFrozenToolVersion({ cli: cfg.cli, expectedVersion: cfg.frozen_version, actualVersion: installedVersion });
   }

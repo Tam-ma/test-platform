@@ -9,6 +9,7 @@ import {
   assertExplicitEffort,
   assertFrozenToolVersion,
   assertTaskVersionCurrent,
+  buildOpenCodeArgs,
   checkModelRunCap,
   collectSavedModelRuns,
   extractEffort,
@@ -305,4 +306,9 @@ test('Finding 6: legacy driver/provider names and --effort in command produce id
     () => assertFrozenToolVersion({ cli: 'claude', expectedVersion: '2.1.358', actualVersion: '2.1.360 (Claude Code)' }),
     /frozen tool version mismatch/,
   );
+
+  const initial = buildOpenCodeArgs({ model: 'opencode-go/glm-5.4', message: 'hello' });
+  assert.deepEqual(initial, ['run', '--standalone', '--format', 'json', '--model', 'opencode-go/glm-5.4', 'hello']);
+  const resumed = buildOpenCodeArgs({ model: 'opencode-go/glm-5.4', message: 'reply', sessionId: 'ses_123' });
+  assert.deepEqual(resumed, ['run', '--standalone', '--format', 'json', '--model', 'opencode-go/glm-5.4', '--session', 'ses_123', 'reply']);
 });
