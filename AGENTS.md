@@ -91,3 +91,33 @@ command, the installed copy is too old: `uv tool install --force git+https://git
 Before any benchmark work (running, judging, adding tasks, reporting results), read
 `docs/trail/events/d20261216-benchmark-rules.md`. It holds the owner's rules: levels, gated
 runs, UI runs only for Tamma, the task types, the 5-test suite and the model sweep.
+
+## Code reviews and documentation
+
+These rules apply to our own changes to this repository. They do not apply to benchmark judging:
+the benchmark judges remain Fable and Neon, and saved benchmark runs are not re-judged.
+
+- **Code reviews:** every change is reviewed by three independent reviewers, each working alone:
+  Astra (Codex, `gpt-6.3-astra`), GLM (OpenCode, `opencode-go/glm-5.4`) and Kimi (OpenCode,
+  `opencode-go/kimi-k3.1-pro`). Fix every finding or answer it with a clear reason. There is no
+  fixed number of rounds.
+- **Documentation:** drafted with OpenCode (`opencode-go/glm-5.4` by default) and checked by Kimi
+  (`opencode-go/kimi-k3.1-pro`) and the author.
+- **OpenCode safety:** OpenCode acts without asking for confirmation, so run it only inside a
+  throwaway copy: no git remotes, read-only for reviews, no push, no credentials, and never pass
+  hidden benchmark answers in prompts.
+- **Unavailable model:** if a required model is unavailable or out of quota, stop and report, or
+  wait. Never swap models silently.
+
+## Running list of taste and design choices
+
+- Keep a running list of the taste and design decisions you make that the owner's prompt did not
+  specify: looks, layout, wording, names, defaults, order of steps, limits, omissions, behavior,
+  or structures that are hard to change later. With each one, write the other options you
+  actually considered, or "none considered". Never invent options.
+- Write each entry when you make the choice, not from memory at the end.
+- Include this rule in every brief you give to helpers or delegated reviewers and agents, so that
+  they report their choices back to the parent thread.
+- Hand the new entries over at the end of a piece of work. This does not replace asking the owner
+  first for owner decisions: levels, consent, spending, deleting, going live and flow approvals.
+- Keep the scratch list private (out of Git) and free of secrets, keys and personal data.

@@ -93,3 +93,8 @@ Work is planned as numbered epics/stories. Before building a feature, check whet
 This repository keeps an agent trail (see `AGENTS.md` and `.trail.toml`): run
 `trail recall "<topic>"` at the start of a session. Before any benchmark work, read
 `docs/trail/events/d20261216-benchmark-rules.md`.
+
+Two more standing rules for our own changes to this repository (not benchmark judging)
+are at the end of `AGENTS.md`: **code reviews and documentation** (three independent
+reviewers: Astra, GLM and Kimi; OpenCode only inside a throwaway copy) and a
+**running list of taste and design choices**.
