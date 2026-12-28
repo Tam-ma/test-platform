@@ -88,7 +88,9 @@ Work is planned as numbered epics/stories. Before building a feature, check whet
 - **Model-config endpoints** are authenticated + org-aware but their queries are still user-scoped (org-scoping them is a noted follow-up).
 - **Zod v4** and **TypeScript 6** — APIs differ from older majors; verify against installed versions.
 
-## Agent trail, benchmark, and review rules
+## Agent trail, benchmark, and standing rules
+
+@./AGENTS.md
 
 This repository keeps an agent trail (see `AGENTS.md` and `.trail.toml`): run
 `trail recall "<topic>"` at the start of a session. Before any benchmark work, read

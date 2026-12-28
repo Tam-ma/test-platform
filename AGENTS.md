@@ -98,14 +98,26 @@ These rules apply to our own changes to this repository. They do not apply to be
 the benchmark judges remain Fable and Neon, and saved benchmark runs are not re-judged.
 
 - **Code reviews:** every change is reviewed by three independent reviewers, each working alone:
-  Astra (Codex, `gpt-6.3-astra`), GLM (OpenCode, `opencode-go/glm-5.4`) and Kimi (OpenCode,
-  `opencode-go/kimi-k3.1-pro`). Fix every finding or answer it with a clear reason. There is no
-  fixed number of rounds.
-- **Documentation:** drafted with OpenCode (`opencode-go/glm-5.4` by default) and checked by Kimi
+  Astra (Codex, `gpt-6.3-astra`), GLM (OpenCode, `opencode-go/glm-5.4` for code; `opencode-go/glm-5.3`
+  for documentation and flows) and Kimi (OpenCode, `opencode-go/kimi-k3.1-pro`). Run GLM and Kimi
+  once on the final commit after Astra has passed it, and write the exact GLM version in the
+  report. Fix every finding or answer it with a clear reason. There is no fixed number of rounds.
+  - All three reviews exist for the exact commit being merged, and none has an open serious finding. A missing, broken-off or refused review counts as not passed.
+  - An empty review output or non-zero exit counts as a review that did not happen.
+  - If Astra refuses a review, report which review is missing and ask the coordinator. Do not
+    switch models and do not reword the brief to get around the refusal; GLM and Kimi carry on
+    meanwhile.
+  - A read-only reviewer without a shell cannot run startup commands such as `trail recall`, so
+    the responsible agent runs them and includes the relevant result in the review brief.
+- **Documentation:** drafted with OpenCode (`opencode-go/glm-5.3` by default) and checked by Kimi
   (`opencode-go/kimi-k3.1-pro`) and the author.
 - **OpenCode safety:** OpenCode acts without asking for confirmation, so run it only inside a
-  throwaway copy: no git remotes, read-only for reviews, no push, no credentials, and never give
-  OpenCode access to hidden benchmark answers (neither in prompts nor in the throwaway copy).
+  throwaway copy. The throwaway-copy rules are no git remotes, no credentials, no push, no
+  server, and never giving OpenCode access to hidden benchmark answers (neither in prompts nor
+  in the throwaway copy). They apply to both reviews (read-only, no shell or web) and writing
+  documentation. Pass `--standalone` on every OpenCode call (including `models`, `auth list`,
+  `stats` and `debug`), and never run OpenCode from the home folder, so it never attaches to a
+  shared OpenCode service.
 - **Unavailable model:** if a required model is unavailable or out of quota, stop and report, or
   wait. Never swap models silently.
 
