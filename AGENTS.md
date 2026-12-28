@@ -114,7 +114,9 @@ the benchmark judges remain Fable and Neon, and saved benchmark runs are not re-
   throwaway copy. The throwaway-copy rules are no git remotes, no credentials, no push, no
   server, and never giving OpenCode access to hidden benchmark answers (neither in prompts nor
   in the throwaway copy). They apply to both reviews (read-only, no shell or web) and writing
-  documentation.
+  documentation. Pass `--standalone` on every OpenCode call (including `models`, `auth list`,
+  `stats` and `debug`), and never run OpenCode from the home folder, so it never attaches to a
+  shared OpenCode service.
 - **Unavailable model:** if a required model is unavailable or out of quota, stop and report, or
   wait. Never swap models silently.
 

@@ -10,9 +10,9 @@ agent: antigravity
 
 ## What happened
 Follow-up to PR #116 in `AGENTS.md` and `CLAUDE.md`:
-- Added the exact merge wording across Tamma repositories ("All three reviews exist for the exact commit being merged, and none has an open serious finding. A missing, broken-off or refused review counts as not passed.").
+- Added the exact merge wording in this repository ("All three reviews exist for the exact commit being merged, and none has an open serious finding. A missing, broken-off or refused review counts as not passed.").
 - Added empty-output/non-zero-exit failure handling, Astra refusal handling (ask coordinator, never switch models or reword brief to work around the limit), and the requirement that the responsible agent run startup commands like `trail recall` and include results in read-only reviewer briefs.
-- Extended OpenCode throwaway-copy safety ("no credentials, no push, no server", no hidden answers) explicitly to documentation writing as well as reviews.
+- Extended OpenCode throwaway-copy safety ("no credentials, no push, no server", no hidden answers) explicitly to documentation writing as well as reviews, and required `--standalone` on every OpenCode call (never from the home folder).
 - Added `@./AGENTS.md` to `CLAUDE.md` so Claude Code loads `AGENTS.md` directly, and updated the section heading to cover all standing rules.
 
 Drafted with OpenCode (`opencode-go/glm-5.4`) in a sandboxed throwaway folder and reviewed independently by Astra, GLM, and Kimi.
